@@ -5,7 +5,7 @@
 //! and emitting streaming chat events.
 
 use crate::config::LlmConfig;
-use crate::llm::{self, ChatInput, Image, SseEvent};
+use crate::llm::{self, ChatEndpoint, ChatInput, Image, SseEvent};
 use crate::paths::AssetKind;
 use crate::service::AppState;
 use crate::settings::ManualOverride;
@@ -120,6 +120,11 @@ enum ChatEvent {
     Chunk { text: String },
     /// The answer was cut off by the model's output-token limit.
     Truncated,
+    /// Chat is rotating to another provider because the current one errored.
+    /// Always paired with either a subsequent `Chunk` (the retry succeeded)
+    /// or a terminal `Error` (the retry also failed).
+    #[serde(rename_all = "camelCase")]
+    Switched { provider_name: String, model: String },
     Done,
     Error { message: String },
 }
@@ -149,48 +154,174 @@ pub async fn chat(
     state: State<'_, AppState>,
     request: ChatRequest,
 ) -> Result<(), String> {
-    let endpoint = state.chat_endpoint()?;
     let input: ChatInput = request.into();
-
-    // Spawn the streaming work so the command resolves promptly; chunks are
-    // delivered as events.
+    let max_attempts = state.effective_providers().len().max(1);
     eprintln!(
-        "[chat] -> {} model={} vision={} question_len={}",
-        endpoint.base_url,
-        endpoint.model,
-        endpoint.vision,
-        input.question.len()
+        "[chat] request question_len={} max_attempts={}",
+        input.question.len(), max_attempts
     );
+
+    // The retry loop lives in a spawned task. We re-acquire the managed
+    // state inside the task via `app.state::<AppState>()` because the
+    // borrowed `state: State<'_, AppState>` from the command arg is not
+    // `'static`. AppHandle owns the managed state, so a fresh borrow is
+    // valid for the rest of the spawned future.
     tokio::spawn(async move {
-        let stream = match llm::stream_chat(&endpoint, &input).await {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("[chat] stream setup failed: {e}");
-                let _ = app.emit("chat://event", ChatEvent::Error { message: e });
-                return;
-            }
-        };
-        futures_util::pin_mut!(stream);
-        use futures_util::StreamExt;
-        while let Some(item) = stream.next().await {
-            let event = match item {
-                Ok(SseEvent::TextDelta(text)) => ChatEvent::Chunk { text },
-                Ok(SseEvent::Truncated) => ChatEvent::Truncated,
-                Ok(SseEvent::Done) => ChatEvent::Done,
-                Ok(SseEvent::Error(message)) => ChatEvent::Error { message },
-                Err(message) => ChatEvent::Error { message },
+        for attempt in 0..max_attempts {
+            let endpoint = {
+                let state = app.state::<AppState>();
+                match state.next_endpoint() {
+                    Ok((p, _idx, all_failed)) => {
+                        if all_failed && attempt > 0 {
+                            // Every provider in the failover list has been
+                            // tried and marked failed. Stop looping and
+                            // surface a terminal error.
+                            let msg = format!(
+                                "{} 个 provider 都不可用，请检查网络或额度后点击 ↻ 重试",
+                                max_attempts
+                            );
+                            let _ = app
+                                .emit("chat://event", ChatEvent::Error { message: msg });
+                            return;
+                        }
+                        p
+                    }
+                    Err(e) => {
+                        let _ = app
+                            .emit("chat://event", ChatEvent::Error { message: e });
+                        return;
+                    }
+                }
             };
-            let is_done = matches!(event, ChatEvent::Done | ChatEvent::Error { .. });
-            if app.emit("chat://event", event).is_err() {
-                break; // frontend went away
+            eprintln!(
+                "[chat] attempt={} provider={} model={}",
+                attempt, endpoint.provider_name, endpoint.model
+            );
+
+            // If this isn't the first attempt, announce the switch to the UI.
+            if attempt > 0 {
+                let _ = app.emit(
+                    "chat://event",
+                    ChatEvent::Switched {
+                        provider_name: endpoint.provider_name.clone(),
+                        model: endpoint.model.clone(),
+                    },
+                );
             }
-            if is_done {
-                break;
+
+            let vision = {
+                let state = app.state::<AppState>();
+                state
+                    .manual_override_vision()
+                    .unwrap_or_else(|| crate::config::guess_vision(&endpoint.model))
+            };
+
+            let stream = match llm::stream_chat(
+                &ChatEndpoint {
+                    base_url: endpoint.base_url.clone(),
+                    auth_token: endpoint.auth_token.clone(),
+                    model: endpoint.model.clone(),
+                    system: crate::service::SYSTEM_PROMPT.to_string(),
+                    vision,
+                },
+                &input,
+            )
+            .await
+            {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("[chat] attempt {attempt} setup failed: {e}");
+                    // Mark this index failed (we re-derive the index from
+                    // effective_providers by name match; simpler: just mark
+                    // by scanning).
+                    let state = app.state::<AppState>();
+                    if let Ok((_, idx, _)) = state.next_endpoint() {
+                        state.mark_failed(idx);
+                    }
+                    continue;
+                }
+            };
+
+            // Stream is open; record this as the live selection.
+            app.state::<AppState>().set_last_selection(endpoint.clone());
+
+            let mut had_success = false;
+            futures_util::pin_mut!(stream);
+            use futures_util::StreamExt;
+            while let Some(item) = stream.next().await {
+                let event = match item {
+                    Ok(SseEvent::TextDelta(text)) => ChatEvent::Chunk { text },
+                    Ok(SseEvent::Truncated) => ChatEvent::Truncated,
+                    Ok(SseEvent::Done) => ChatEvent::Done,
+                    Ok(SseEvent::Error(message)) => ChatEvent::Error { message },
+                    Err(message) => ChatEvent::Error { message },
+                };
+                let is_terminal =
+                    matches!(event, ChatEvent::Done | ChatEvent::Error { .. });
+                if matches!(event, ChatEvent::Chunk { .. } | ChatEvent::Truncated) {
+                    had_success = true;
+                }
+                if app.emit("chat://event", event).is_err() {
+                    return; // frontend went away
+                }
+                if is_terminal {
+                    return;
+                }
             }
+
+            // Stream ended without a Done/Error (rare: connection drop mid-stream).
+            // Treat as a failure for failover purposes.
+            if !had_success {
+                eprintln!("[chat] attempt {attempt} produced no chunks; marking failed");
+                let state = app.state::<AppState>();
+                if let Ok((_, idx, _)) = state.next_endpoint() {
+                    state.mark_failed(idx);
+                }
+                continue;
+            }
+            return;
         }
     });
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chat_event_switched_serializes_camel_case() {
+        let ev = ChatEvent::Switched {
+            provider_name: "doubao-seed-2.0-lite".to_string(),
+            model: "doubao-seed-2.0-lite".to_string(),
+        };
+        let json = serde_json::to_string(&ev).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["type"], "switched");
+        assert_eq!(v["providerName"], "doubao-seed-2.0-lite");
+        assert_eq!(v["model"], "doubao-seed-2.0-lite");
+        // provider_name must be camelCased, not snake_cased.
+        assert!(v.get("provider_name").is_none(), "got: {json}");
+    }
+
+    #[test]
+    fn chat_event_other_variants_still_serialize_camel_case() {
+        // Regression check: the new Switched variant must not break the
+        // existing tag/camelCase contract that the frontend depends on.
+        let chunk = serde_json::to_value(ChatEvent::Chunk { text: "hi".into() }).unwrap();
+        assert_eq!(chunk["type"], "chunk");
+        let truncated = serde_json::to_value(ChatEvent::Truncated).unwrap();
+        assert_eq!(truncated["type"], "truncated");
+        let done = serde_json::to_value(ChatEvent::Done).unwrap();
+        assert_eq!(done["type"], "done");
+        let err = serde_json::to_value(ChatEvent::Error {
+            message: "boom".into(),
+        })
+        .unwrap();
+        assert_eq!(err["type"], "error");
+        assert_eq!(err["message"], "boom");
+    }
 }
 
 /// Builds production state, honoring environment overrides for the media and

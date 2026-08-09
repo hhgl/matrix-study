@@ -200,7 +200,7 @@ impl AppState {
     }
 
     /// Manual-override vision flag, if an enabled override specifies one.
-    fn manual_override_vision(&self) -> Option<bool> {
+    pub fn manual_override_vision(&self) -> Option<bool> {
         match ManualOverride::load(&self.override_path()) {
             Ok(Some(ov)) if ov.enabled => Some(ov.vision),
             _ => None,
