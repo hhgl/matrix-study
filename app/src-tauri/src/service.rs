@@ -166,8 +166,10 @@ impl AppState {
     /// Forces a re-read of ccSwitch (e.g. after the user switches provider in
     /// ccSwitch). Same result type as `llm_config`.
     pub fn reload_llm_config(&self) -> Result<LlmConfig, String> {
+        let providers = self.effective_providers();
         if let Ok(mut marks) = self.failed_marks.lock() {
             marks.clear();
+            marks.resize(providers.len(), false);
         }
         self.llm_config()
     }
@@ -255,9 +257,7 @@ impl AppState {
         if providers.is_empty() {
             return Err("no providers configured".to_string());
         }
-        let marks = self.failed_marks.lock().map_err(|e| format!("lock poisoned: {e}"))?;
-        // Lazily extend marks if the effective list grew.
-        let mut marks = marks;
+        let mut marks = self.failed_marks.lock().map_err(|e| format!("lock poisoned: {e}"))?;
         while marks.len() < providers.len() {
             marks.push(false);
         }
@@ -274,10 +274,9 @@ impl AppState {
     /// effective list can shrink between selections).
     pub fn mark_failed(&self, index: usize) {
         if let Ok(mut marks) = self.failed_marks.lock() {
-            while marks.len() <= index {
-                marks.push(false);
+            if index < marks.len() {
+                marks[index] = true;
             }
-            marks[index] = true;
         }
     }
 
@@ -649,6 +648,8 @@ mod tests {
             }),
         };
         f.state.save_manual_override(&ov).unwrap();
+        // Trigger lazy init of failed_marks so mark_failed can work.
+        f.state.next_endpoint().unwrap();
         f.state.mark_failed(0);
         f.state.mark_failed(1);
 
@@ -683,5 +684,62 @@ mod tests {
     #[test]
     fn manual_override_settings_loads_failover_block_already_in_task3_covered() {
         // No-op marker; the actual coverage is in Task 3.
+    }
+
+    #[test]
+    fn mark_failed_out_of_range_is_silent_no_op() {
+        use crate::failover::{FailoverConfig, FailoverProvider};
+        let f = setup();
+        let ov = ManualOverride {
+            enabled: false, base_url: String::new(), model: String::new(),
+            token: String::new(), vision: false, provider_name: String::new(),
+            failover: Some(FailoverConfig {
+                providers: vec![
+                    FailoverProvider {
+                        name: "minimax-m3".into(), base_url: "u1".into(),
+                        auth_token: "t1".into(), model: "minimax-m3".into(), vision: true,
+                    },
+                    FailoverProvider {
+                        name: "doubao-seed-2.0-lite".into(), base_url: "u2".into(),
+                        auth_token: "t2".into(), model: "doubao-seed-2.0-lite".into(), vision: true,
+                    },
+                ],
+            }),
+        };
+        f.state.save_manual_override(&ov).unwrap();
+        let before_len = f.state.effective_providers().len();
+        f.state.mark_failed(999);
+        let (p, i, all) = f.state.next_endpoint().unwrap();
+        assert_eq!(i, 0);
+        assert_eq!(p.provider_name, "minimax-m3");
+        assert!(!all);
+        assert_eq!(f.state.effective_providers().len(), before_len);
+    }
+
+    #[test]
+    fn next_endpoint_returns_err_when_no_providers_configured() {
+        let f = setup();
+        // Create a fresh home dir with NO ccSwitch database.
+        let empty_home = f.tmp.path().join("no_ccswitch_home");
+        std::fs::create_dir_all(&empty_home).unwrap();
+        let state = AppState::new(
+            f.tmp.path().join("media"),
+            f.tmp.path().join("data"),
+            f.tmp.path().join("appdata"),
+            &empty_home,
+        );
+        // Write a settings.json with no failover block.
+        let ov = ManualOverride {
+            enabled: false, base_url: String::new(), model: String::new(),
+            token: String::new(), vision: false, provider_name: String::new(),
+            failover: None,
+        };
+        ov.save(&state.override_path()).unwrap();
+        // Now effective_providers() -> load_failover_providers returns None
+        // (no failover), then effective_provider() fails (no ccSwitch in
+        // empty_home), so we get an empty vec.
+        let result = state.next_endpoint();
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("no providers configured"));
     }
 }
