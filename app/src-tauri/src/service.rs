@@ -1,0 +1,396 @@
+//! Application state and the core operations the Tauri command layer calls.
+//!
+//! Keeping this logic in a plain struct (instead of inside `#[tauri::command]`
+//! functions) lets us unit-test every operation with temp directories, with no
+//! running WebView and no dependency on the user's real ccSwitch database.
+
+use crate::config::{self, ActiveProvider, LlmConfig};
+use crate::llm::ChatEndpoint;
+use crate::media::MediaServer;
+use crate::models::{Episode, Index};
+use crate::paths::{AssetKind, MediaRoots};
+use crate::settings::ManualOverride;
+use crate::transcript::Transcript;
+use std::path::PathBuf;
+
+/// System prompt for the study assistant.
+pub const SYSTEM_PROMPT: &str = "你是工程矩阵理论课程助教，依据东南大学周建华教授讲课内容和教材回答学生问题。\
+回答用中文，推导清晰；若问题超出课程范围或你不确定，明确说明，不要编造。\
+所有数学公式、符号和推导步骤必须用 LaTeX 书写，并用分隔符包裹：行内公式用 $...$，\
+独立成行的公式用 $$...$$。即使是单个符号（如希腊字母、向量、矩阵，例如 $\\alpha$、$\\boldsymbol{x}$）\
+也要放在 $...$ 中；$\\boxed{}$ 等命令同样必须位于分隔符内，不要输出裸露的反斜杠命令。";
+
+/// Injected filesystem locations, so tests can point every path at a temp dir.
+pub struct AppState {
+    roots: MediaRoots,
+    /// Directory containing the read-only `index.json`.
+    data_dir: PathBuf,
+    /// Writable per-app directory for `settings.json` (manual override).
+    app_data_dir: PathBuf,
+    /// HOME directory, used to locate ccSwitch's config and database.
+    home: PathBuf,
+    /// Loopback HTTP server for media (videos). WKWebView's native media
+    /// pipeline does not reliably support the `asset://` custom scheme for
+    /// large files, so videos are served over 127.0.0.1 with Range support.
+    /// `None` in tests that don't need it.
+    media_server: Option<MediaServer>,
+}
+
+impl AppState {
+    /// Test-only constructor (no loopback media server). Production uses
+    /// [`AppState::with_media_server`].
+    #[allow(dead_code)]
+    pub fn new(
+        media_dir: impl Into<PathBuf>,
+        data_dir: impl Into<PathBuf>,
+        app_data_dir: impl Into<PathBuf>,
+        home: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            roots: MediaRoots::new(media_dir),
+            data_dir: data_dir.into(),
+            app_data_dir: app_data_dir.into(),
+            home: home.into(),
+            media_server: None,
+        }
+    }
+
+    /// Like [`new`], but also starts the loopback HTTP media server rooted at
+    /// the media directory. Used in production (see `commands::build_state`).
+    pub fn with_media_server(
+        media_dir: impl Into<PathBuf>,
+        data_dir: impl Into<PathBuf>,
+        app_data_dir: impl Into<PathBuf>,
+        home: impl Into<PathBuf>,
+    ) -> Result<Self, String> {
+        let media_dir: PathBuf = media_dir.into();
+        let server = MediaServer::start(media_dir.clone())?;
+        Ok(Self {
+            roots: MediaRoots::new(media_dir),
+            data_dir: data_dir.into(),
+            app_data_dir: app_data_dir.into(),
+            home: home.into(),
+            media_server: Some(server),
+        })
+    }
+
+    /// Base URL of the loopback media server (e.g. `http://127.0.0.1:54321`),
+    /// or `None` if no server was started (tests).
+    pub fn media_base_url(&self) -> Option<&str> {
+        self.media_server.as_ref().map(|s| s.base_url.as_str())
+    }
+
+    /// Validates the filename lives under the media root and returns an HTTP
+    /// URL on the loopback media server for it. The filename is verified to
+    /// exist via [`resolve_asset`], preventing the server from being asked
+    /// for arbitrary paths.
+    pub fn media_server_url(&self, filename: &str) -> Result<String, String> {
+        // Validate existence / scope first.
+        let _ = self.resolve_asset(filename, AssetKind::Video)?;
+        let server = self
+            .media_server
+            .as_ref()
+            .ok_or_else(|| "media server not started".to_string())?;
+        Ok(server.url_for(filename))
+    }
+
+    fn index_path(&self) -> PathBuf {
+        self.data_dir.join("index.json")
+    }
+
+    fn override_path(&self) -> PathBuf {
+        self.app_data_dir.join("settings.json")
+    }
+
+    /// Reads and parses the bundled index.
+    pub fn load_index(&self) -> Result<Index, String> {
+        let path = self.index_path();
+        let json = std::fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        Index::from_json(&json)
+    }
+
+    /// Validates a filename against the media root and returns its absolute
+    /// filesystem path. The command layer converts this to an asset URL.
+    pub fn resolve_asset(&self, filename: &str, kind: AssetKind) -> Result<PathBuf, String> {
+        self.roots.resolve(filename, kind)
+    }
+
+    /// Returns concatenated transcript text overlapping the window around
+    /// `center_sec` for a given episode.
+    pub fn transcript_window(
+        &self,
+        episode_id: &str,
+        center_sec: f64,
+        before_sec: f64,
+        after_sec: f64,
+    ) -> Result<String, String> {
+        let index = self.load_index()?;
+        let episode = index
+            .episode(episode_id)
+            .ok_or_else(|| format!("unknown episode: {episode_id}"))?;
+        let path = self.resolve_transcript(episode)?;
+        let json = std::fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read transcript {}: {e}", path.display()))?;
+        let transcript = Transcript::from_json(&json)
+            .map_err(|e| format!("invalid transcript {}: {e}", path.display()))?;
+        Ok(transcript.window_text(center_sec, before_sec, after_sec))
+    }
+
+    fn resolve_transcript(&self, episode: &Episode) -> Result<PathBuf, String> {
+        self.roots
+            .resolve(&episode.transcript_file, AssetKind::Transcript)
+    }
+
+    /// Returns the effective LLM config (ccSwitch active provider, merged with
+    /// any enabled manual override), without exposing the token.
+    pub fn llm_config(&self) -> Result<LlmConfig, String> {
+        let provider = self.effective_provider()?;
+        let vision = self.manual_override_vision();
+        Ok(provider.to_public(vision))
+    }
+
+    /// Forces a re-read of ccSwitch (e.g. after the user switches provider in
+    /// ccSwitch). Same result type as `llm_config`.
+    pub fn reload_llm_config(&self) -> Result<LlmConfig, String> {
+        self.llm_config()
+    }
+
+    /// Persists a manual override and returns the resulting public config.
+    pub fn save_manual_override(&self, ov: &ManualOverride) -> Result<LlmConfig, String> {
+        ov.save(&self.override_path())?;
+        self.llm_config()
+    }
+
+    /// Builds a fully-resolved chat endpoint (including the token and system
+    /// prompt) for the streaming `chat` command. Token stays backend-only.
+    pub fn chat_endpoint(&self) -> Result<ChatEndpoint, String> {
+        let provider = self.effective_provider()?;
+        let vision = self
+            .manual_override_vision()
+            .unwrap_or_else(|| config::guess_vision(&provider.model));
+        Ok(ChatEndpoint {
+            base_url: provider.base_url,
+            auth_token: provider.auth_token,
+            model: provider.model,
+            system: SYSTEM_PROMPT.to_string(),
+            vision,
+        })
+    }
+
+    /// Manual-override vision flag, if an enabled override specifies one.
+    fn manual_override_vision(&self) -> Option<bool> {
+        match ManualOverride::load(&self.override_path()) {
+            Ok(Some(ov)) if ov.enabled => Some(ov.vision),
+            _ => None,
+        }
+    }
+
+    /// Loads ccSwitch's active provider and applies any enabled override.
+    fn effective_provider(&self) -> Result<ActiveProvider, String> {
+        let ccswitch = config::load_active_provider(&self.home)?;
+        let ov = ManualOverride::load(&self.override_path())
+            .map_err(|e| format!("cannot read manual override: {e}"))?;
+        Ok(config::resolve_provider(ccswitch, ov))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn system_prompt_instructs_latex_delimiters() {
+        // The renderer (markdown-it-katex) only typesets math wrapped in
+        // $...$ / $$...$$. Bare commands like \alpha or \boxed{} would show as
+        // raw text, so the prompt must require delimiters around all math.
+        assert!(SYSTEM_PROMPT.contains('$'), "prompt should mention $ delimiters");
+        assert!(SYSTEM_PROMPT.contains("公式") || SYSTEM_PROMPT.contains("数学"));
+    }
+
+    const INDEX_JSON: &str = r#"{
+        "textbook": {"title":"T","author":"A","pdfFile":"book.pdf","pageOffset":10},
+        "chapters":[{"number":"1","title":"C","sections":[
+            {"number":"1.1","title":"S","bookPage":1,"pdfPage":11}
+        ]}],
+        "episodes":[{"id":"p01","title":"E1","videoFile":"p01.mp4",
+            "transcriptFile":"transcripts/p01_result.json","durationSec":100.0,
+            "segments":[{"section":"1.1","videoStart":0,"videoEnd":50,
+            "bookPage":1,"pdfPage":11,"summary":"","confidence":"high",
+            "evidence":""}]}]
+    }"#;
+
+    struct Fixture {
+        tmp: tempfile::TempDir,
+        state: AppState,
+    }
+
+    fn setup() -> Fixture {
+        let tmp = tempfile::tempdir().unwrap();
+        let media = tmp.path().join("media");
+        let data = tmp.path().join("data");
+        let appdata = tmp.path().join("appdata");
+        let home = tmp.path().join("home");
+        fs::create_dir_all(media.join("transcripts")).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&appdata).unwrap();
+        fs::create_dir_all(&home).unwrap();
+
+        fs::write(data.join("index.json"), INDEX_JSON).unwrap();
+
+        // Minimal fake ccSwitch layout.
+        fs::create_dir_all(home.join(".claude")).unwrap();
+        fs::create_dir_all(home.join(".cc-switch")).unwrap();
+        fs::write(
+            home.join(".claude").join("settings.json"),
+            r#"{"env":{"ANTHROPIC_BASE_URL":"https://ccswitch/api",
+                       "ANTHROPIC_AUTH_TOKEN":"ccswitch-token",
+                       "ANTHROPIC_MODEL":"ark-code-latest"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            home.join(".cc-switch").join("settings.json"),
+            r#"{"currentProviderClaude":"uuid-1"}"#,
+        )
+        .unwrap();
+        let conn = rusqlite::Connection::open(
+            home.join(".cc-switch").join("cc-switch.db"),
+        )
+        .unwrap();
+        conn.execute_batch(
+            "CREATE TABLE providers (id TEXT, app_type TEXT, name TEXT,
+             settings_config TEXT, website_url TEXT, category TEXT,
+             created_at INTEGER, sort_index INTEGER, notes TEXT, icon TEXT,
+             icon_color TEXT, meta TEXT DEFAULT '{}', is_current INTEGER DEFAULT 0,
+             in_failover_queue INTEGER DEFAULT 0, cost_multiplier DEFAULT '1.0',
+             limit_daily_usd TEXT, limit_monthly_usd TEXT, provider_type TEXT,
+             PRIMARY KEY (id, app_type));",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO providers (id, app_type, name) VALUES ('uuid-1','claude','ccswitch-provider')",
+            [],
+        )
+        .unwrap();
+
+        let state = AppState::new(media, data, appdata, home);
+        Fixture { tmp, state }
+    }
+
+    #[test]
+    fn loads_index_from_data_dir() {
+        let f = setup();
+        let idx = f.state.load_index().unwrap();
+        assert_eq!(idx.episodes[0].id, "p01");
+        assert_eq!(idx.textbook.page_offset, 10);
+    }
+
+    #[test]
+    fn resolves_video_path_inside_media_root() {
+        let f = setup();
+        let path = f.state.resolve_asset("p01.mp4", AssetKind::Video).unwrap();
+        assert!(path.ends_with("p01.mp4"));
+    }
+
+    #[test]
+    fn transcript_window_reads_episode_transcript_and_windows_it() {
+        let f = setup();
+        let media = f.tmp.path().join("media");
+        let transcript = r#"{"segments":[
+            {"start":0.0,"end":10.0,"text":"alpha "},
+            {"start":10.0,"end":20.0,"text":"beta "},
+            {"start":20.0,"end":30.0,"text":"gamma "}
+        ]}"#;
+        fs::write(
+            media.join("transcripts").join("p01_result.json"),
+            transcript,
+        )
+        .unwrap();
+        // center 15, ±2 -> [13,17) -> only "beta"
+        let out = f
+            .state
+            .transcript_window("p01", 15.0, 2.0, 2.0)
+            .unwrap();
+        assert_eq!(out, "beta ");
+    }
+
+    #[test]
+    fn transcript_window_errors_for_unknown_episode() {
+        let f = setup();
+        let err = f
+            .state
+            .transcript_window("p99", 0.0, 1.0, 1.0)
+            .unwrap_err();
+        assert!(err.contains("unknown episode"));
+    }
+
+    #[test]
+    fn llm_config_uses_ccswitch_provider_by_default() {
+        let f = setup();
+        let cfg = f.state.llm_config().unwrap();
+        assert_eq!(cfg.provider_name, "ccswitch-provider");
+        assert_eq!(cfg.model, "ark-code-latest");
+        assert_eq!(cfg.has_token, true);
+        assert_eq!(cfg.vision, false);
+    }
+
+    #[test]
+    fn llm_config_reflects_enabled_manual_override() {
+        let f = setup();
+        let ov = ManualOverride {
+            enabled: true,
+            base_url: "https://manual/api".into(),
+            model: "gpt-4o".into(),
+            token: "manual-token".into(),
+            vision: true,
+            provider_name: "Manual".into(),
+        };
+        f.state.save_manual_override(&ov).unwrap();
+        let cfg = f.state.llm_config().unwrap();
+        assert_eq!(cfg.provider_name, "Manual");
+        assert_eq!(cfg.model, "gpt-4o");
+        assert_eq!(cfg.vision, true);
+    }
+
+    #[test]
+    fn save_manual_override_writes_to_app_data_dir() {
+        let f = setup();
+        f.state
+            .save_manual_override(&ManualOverride {
+                enabled: false,
+                base_url: String::new(),
+                model: String::new(),
+                token: String::new(),
+                vision: false,
+                provider_name: String::new(),
+            })
+            .unwrap();
+        assert!(f.tmp.path().join("appdata").join("settings.json").exists());
+    }
+
+    #[test]
+    fn chat_endpoint_includes_token_and_system_prompt() {
+        let f = setup();
+        let ep = f.state.chat_endpoint().unwrap();
+        assert_eq!(ep.model, "ark-code-latest");
+        assert_eq!(ep.auth_token, "ccswitch-token");
+        assert!(ep.system.contains("工程矩阵理论"));
+    }
+
+    #[test]
+    fn chat_endpoint_vision_follows_override() {
+        let f = setup();
+        let ov = ManualOverride {
+            enabled: true,
+            base_url: "https://manual/api".into(),
+            model: "ark-code-latest".into(), // heuristic says false
+            token: "t".into(),
+            vision: true,
+            provider_name: "M".into(),
+        };
+        f.state.save_manual_override(&ov).unwrap();
+        let ep = f.state.chat_endpoint().unwrap();
+        assert_eq!(ep.vision, true);
+    }
+}

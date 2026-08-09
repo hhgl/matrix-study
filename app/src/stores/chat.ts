@@ -1,0 +1,171 @@
+// Chat panel store. Owns the message list, streaming state, and the rule that
+// each question is sent with the ±2-minute transcript window around the
+// current playhead (when autoContext is on and an episode is playing).
+//
+// The backend adapter is injected so the store is fully unit-testable without
+// Tauri; production wiring passes the real api functions in App.vue.
+
+import { defineStore } from "pinia";
+import {
+  chat as apiChat,
+  getTranscriptWindow as apiGetTranscriptWindow,
+  onChatEvent as apiOnChatEvent,
+  type ChatEvent,
+  type ChatRequest,
+  type ChatImage,
+} from "../api";
+
+export interface ChatMessage {
+  role: "user" | "assistant";
+  text: string;
+  /** True when the model hit its output-token limit mid-answer. */
+  truncated?: boolean;
+}
+
+interface PlaybackSnapshot {
+  episodeId: string;
+  currentTime: number;
+}
+
+/** Backend surface the store needs. In production this wraps the api module;
+ *  tests pass fakes. */
+export interface ChatBackend {
+  chat: (req: ChatRequest) => Promise<void>;
+  getTranscriptWindow: (
+    episodeId: string,
+    centerSec: number,
+    beforeSec: number,
+    afterSec: number,
+  ) => Promise<string>;
+  onChatEvent: (handler: (e: ChatEvent) => void) => Promise<() => void>;
+}
+
+interface State {
+  messages: ChatMessage[];
+  streaming: boolean;
+  error: string;
+  /** When true (default), questions auto-include a ±2 min transcript window. */
+  autoContext: boolean;
+  /** Images captured from PDF box-select, attached to the next send(). */
+  pendingImages: ChatImage[];
+  backend: ChatBackend;
+  /** Returns the current playback position, supplied by App.vue. */
+  playback: () => PlaybackSnapshot;
+  unlisten: (() => void) | null;
+}
+
+const CONTEXT_WINDOW_SEC = 120;
+
+function defaultBackend(): ChatBackend {
+  return {
+    chat: apiChat,
+    getTranscriptWindow: apiGetTranscriptWindow,
+    onChatEvent: apiOnChatEvent,
+  };
+}
+
+export const useChatStore = defineStore("chat", {
+  state: (): State => ({
+    messages: [],
+    streaming: false,
+    error: "",
+    autoContext: true,
+    pendingImages: [],
+    backend: defaultBackend(),
+    playback: () => ({ episodeId: "", currentTime: 0 }),
+    unlisten: null,
+  }),
+  actions: {
+    /** Replaces the backend adapter (tests call this; production leaves it). */
+    bindBackend(backend: ChatBackend) {
+      this.backend = backend;
+    },
+    /** Supplies a getter for the current episode/time from the linkage store. */
+    setPlayback(fn: () => PlaybackSnapshot) {
+      this.playback = fn;
+    },
+    /** Adds an image to the queue that will attach to the next send(). */
+    addPendingImage(image: ChatImage) {
+      this.pendingImages.push(image);
+    },
+    /** Removes the pending image at `index` (no-op if out of range). */
+    removePendingImage(index: number) {
+      if (index < 0 || index >= this.pendingImages.length) return;
+      this.pendingImages.splice(index, 1);
+    },
+    /** Drops every pending image without sending. */
+    clearPendingImages() {
+      this.pendingImages = [];
+    },
+    /** Subscribes to streaming events. Idempotent; safe to call on mount. */
+    async connect() {
+      if (this.unlisten) return;
+      this.unlisten = await this.backend.onChatEvent((e) => this.handleEvent(e));
+    },
+    handleEvent(event: ChatEvent) {
+      if (event.type === "chunk") {
+        const last = this.messages[this.messages.length - 1];
+        if (last && last.role === "assistant") last.text += event.text;
+      } else if (event.type === "truncated") {
+        // The answer hit the output cap; flag the last assistant bubble but
+        // keep streaming until the following `done` event.
+        const last = this.messages[this.messages.length - 1];
+        if (last && last.role === "assistant") last.truncated = true;
+      } else if (event.type === "error") {
+        this.error = event.message;
+        this.streaming = false;
+      } else if (event.type === "done") {
+        this.streaming = false;
+      }
+    },
+    async send(question: string) {
+      const q = question.trim();
+      if (!q || this.streaming) return;
+      this.error = "";
+
+      // Show the user's turn and an empty assistant bubble immediately so the
+      // UI feels responsive while we resolve transcript context.
+      this.messages.push({ role: "user", text: q });
+      this.messages.push({ role: "assistant", text: "" });
+      this.streaming = true;
+
+      // Resolve transcript context around the playhead, if enabled/available.
+      let transcriptContext: string | null = null;
+      const { episodeId, currentTime } = this.playback();
+      if (this.autoContext && episodeId) {
+        try {
+          transcriptContext = await this.backend.getTranscriptWindow(
+            episodeId,
+            currentTime,
+            CONTEXT_WINDOW_SEC,
+            CONTEXT_WINDOW_SEC,
+          );
+        } catch (e) {
+          // Context is best-effort; a transcript failure shouldn't block asking.
+          this.error = `转写获取失败(将不附带上下文): ${
+            e instanceof Error ? e.message : String(e)
+          }`;
+        }
+      }
+
+      // Snapshot and clear pending images so the same attachment isn't reused.
+      const images = this.pendingImages.slice();
+      this.pendingImages = [];
+
+      try {
+        await this.backend.chat({
+          question: q,
+          transcriptContext,
+          images,
+        });
+      } catch (e) {
+        this.error = e instanceof Error ? e.message : String(e);
+        this.streaming = false;
+      }
+    },
+    clear() {
+      this.messages = [];
+      this.error = "";
+    },
+  },
+});

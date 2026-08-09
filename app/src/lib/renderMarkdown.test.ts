@@ -1,0 +1,74 @@
+import { describe, it, expect } from "vitest";
+import { renderMarkdown } from "./renderMarkdown";
+
+// Markdown rendering shared by the chat panel. The chat panel renders only
+// (a) the user's question — always shown verbatim — and (b) the assistant's
+// streaming reply from the LLM, which we treat as Markdown with KaTeX math.
+
+describe("renderMarkdown", () => {
+  it("returns an empty string for empty input", () => {
+    expect(renderMarkdown("")).toBe("");
+  });
+
+  it("renders bold/italic/links as HTML", () => {
+    const html = renderMarkdown("**bold** and *italic* and [x](https://e.x)");
+    expect(html).toMatch(/<strong>bold<\/strong>/);
+    expect(html).toMatch(/<em>italic<\/em>/);
+    expect(html).toMatch(/<a href="https:\/\/e\.x">x<\/a>/);
+  });
+
+  it("renders fenced code blocks with a language tag", () => {
+    const html = renderMarkdown("```python\nA = 1\n```");
+    expect(html).toMatch(/<pre><code class="language-python">/);
+  });
+
+  it("renders $...$ inline math via KaTeX", () => {
+    const html = renderMarkdown("Let $x^2 + y^2 = r^2$ hold.");
+    expect(html).toContain("katex");
+    expect(html).toContain("x");
+    expect(html).toContain("y");
+    // KaTeX output contains span.katex-mathml (the math source for AT) and
+    // span.katex-html (the visually rendered formula). Either is fine.
+    expect(/katex-(mathml|html)/.test(html)).toBe(true);
+  });
+
+  it("renders $$...$$ block math via KaTeX", () => {
+    const html = renderMarkdown(
+      "$$\nA = \\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}\n$$",
+    );
+    expect(html).toContain("katex-display");
+    expect(html).toMatch(/pmatrix/);
+  });
+
+  it("escapes raw HTML in the source so the user cannot inject scripts", () => {
+    const html = renderMarkdown('<script>alert(1)</script> visible');
+    expect(html).not.toContain("<script>");
+    // markdown-it keeps the visible text after escaping the script tag.
+    expect(html).toContain("visible");
+  });
+
+  it("renders bullet lists", () => {
+    const html = renderMarkdown("- one\n- two");
+    expect(html).toMatch(/<ul>/);
+    expect(html).toContain("<li>one</li>");
+    expect(html).toContain("<li>two</li>");
+  });
+
+  it("auto-wraps bare LaTeX commands so they still typeset", () => {
+    // The model occasionally forgets $ delimiters. This is the exact kind of
+    // derivation line the user reported rendering as raw text.
+    const src =
+      "\\boldsymbol{\\alpha}+(-1)\\boldsymbol{\\alpha} = [1+(-1)]\\boldsymbol{\\alpha} = 0\\boldsymbol{\\alpha} = \\mathbf{0}";
+    const html = renderMarkdown(src);
+    // It must be typeset by KaTeX (bold-italic α comes from \boldsymbol).
+    expect(html).toContain("katex-display");
+    expect(html).toContain("bold-italic");
+    // KaTeX must not have emitted a parse-error fallback (which renders the
+    // command as colored literal text). The source itself legitimately lives
+    // in a hidden <annotation> for copy/AT, so don't match on that.
+    expect(html).not.toContain("katex-error");
+    // The only place \boldsymbol may appear is inside the hidden annotation;
+    // there must be no raw paragraph text starting with the command.
+    expect(html).not.toMatch(/<p>\\boldsymbol/);
+  });
+});

@@ -1,0 +1,141 @@
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { mount } from "@vue/test-utils";
+import { setActivePinia, createPinia } from "pinia";
+import ChatPanel from "./ChatPanel.vue";
+import { useChatStore } from "../stores/chat";
+
+// Mock the api module so the store's default backend doesn't hit Tauri.
+vi.mock("../api", () => ({
+  chat: vi.fn(() => Promise.resolve()),
+  getTranscriptWindow: vi.fn(() => Promise.resolve("ctx")),
+  onChatEvent: vi.fn(() => Promise.resolve(() => {})),
+}));
+
+let pinia: ReturnType<typeof createPinia>;
+
+function mountPanel() {
+  return mount(ChatPanel, {
+    global: { plugins: [pinia] },
+  });
+}
+
+describe("ChatPanel", () => {
+  beforeEach(() => {
+    pinia = createPinia();
+    setActivePinia(pinia);
+  });
+
+  it("renders a textarea and a send button", () => {
+    const wrapper = mountPanel();
+    expect(wrapper.find("textarea").exists()).toBe(true);
+    expect(wrapper.find("[data-action='send']").exists()).toBe(true);
+  });
+
+  it("send is disabled while empty or streaming", async () => {
+    const wrapper = mountPanel();
+    const send = () =>
+      wrapper.find<HTMLButtonElement>("[data-action='send']").element;
+    expect(send().disabled).toBe(true);
+
+    await wrapper.find("textarea").setValue("一个问题");
+    expect(send().disabled).toBe(false);
+  });
+
+  it("calls store.send with the text and clears the input on submit", async () => {
+    const wrapper = mountPanel();
+    const store = useChatStore();
+    const sendSpy = vi.spyOn(store, "send").mockResolvedValue(undefined);
+
+    await wrapper.find("textarea").setValue("什么是秩?");
+    await wrapper.find("[data-action='send']").trigger("click");
+
+    expect(sendSpy).toHaveBeenCalledWith("什么是秩?");
+    // Input cleared after sending.
+    expect((wrapper.find("textarea").element as HTMLTextAreaElement).value).toBe("");
+  });
+
+  it("renders user and assistant messages from the store", async () => {
+    const wrapper = mountPanel();
+    const store = useChatStore();
+    store.messages.push(
+      { role: "user", text: "你好" },
+      { role: "assistant", text: "同学你好。" },
+    );
+    await wrapper.vm.$nextTick();
+    const bubbles = wrapper.findAll(".bubble[data-role]");
+    expect(bubbles.map((b) => b.attributes("data-role"))).toEqual([
+      "user",
+      "assistant",
+    ]);
+    expect(bubbles[1].text()).toContain("同学你好。");
+  });
+
+  it("warns when an assistant message was truncated by the output limit", async () => {
+    const wrapper = mountPanel();
+    const store = useChatStore();
+    store.messages.push(
+      { role: "user", text: "推导" },
+      { role: "assistant", text: "于是", truncated: true },
+    );
+    await wrapper.vm.$nextTick();
+    const note = wrapper.find("[data-role='truncated']");
+    expect(note.exists()).toBe(true);
+    expect(note.text()).toContain("截断");
+  });
+
+  it("shows the streaming error when present", async () => {
+    const wrapper = mountPanel();
+    const store = useChatStore();
+    store.error = "HTTP 401";
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find("[data-role='error']").text()).toContain("HTTP 401");
+  });
+
+  it("sends on Enter (without shift/meta)", async () => {
+    const wrapper = mountPanel();
+    const store = useChatStore();
+    const sendSpy = vi.spyOn(store, "send").mockResolvedValue(undefined);
+    await wrapper.find("textarea").setValue("快捷键发送");
+    await wrapper.find("textarea").trigger("keydown", { key: "Enter" });
+    expect(sendSpy).toHaveBeenCalledWith("快捷键发送");
+  });
+
+  it("does not send on Shift+Enter (allows newline)", async () => {
+    const wrapper = mountPanel();
+    const store = useChatStore();
+    const sendSpy = vi.spyOn(store, "send").mockResolvedValue(undefined);
+    await wrapper.find("textarea").setValue("多行");
+    await wrapper
+      .find("textarea")
+      .trigger("keydown", { key: "Enter", shiftKey: true });
+    expect(sendSpy).not.toHaveBeenCalled();
+  });
+
+  describe("pending image attachments (PDF box-select)", () => {
+    it("renders one thumbnail per pending image in the store", async () => {
+      const wrapper = mountPanel();
+      const store = useChatStore();
+      store.addPendingImage({ mediaType: "image/png", dataBase64: "AAA" });
+      store.addPendingImage({ mediaType: "image/png", dataBase64: "BBB" });
+      await wrapper.vm.$nextTick();
+      const thumbs = wrapper.findAll("[data-test='pending-image']");
+      expect(thumbs.length).toBe(2);
+    });
+
+    it("removes the image at the clicked remove button's index", async () => {
+      const wrapper = mountPanel();
+      const store = useChatStore();
+      store.addPendingImage({ mediaType: "image/png", dataBase64: "AAA" });
+      store.addPendingImage({ mediaType: "image/png", dataBase64: "BBB" });
+      await wrapper.vm.$nextTick();
+      const removeButtons = wrapper.findAll("[data-action='remove-pending-image']");
+      await removeButtons[0].trigger("click");
+      expect(store.pendingImages.map((i) => i.dataBase64)).toEqual(["BBB"]);
+    });
+
+    it("hides the pending-images row when the queue is empty", () => {
+      const wrapper = mountPanel();
+      expect(wrapper.find("[data-test='pending-images']").exists()).toBe(false);
+    });
+  });
+});

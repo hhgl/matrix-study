@@ -1,0 +1,91 @@
+<script setup lang="ts">
+// Left pane: chapter/section tree. Clicking a section emits its number; the
+// parent resolves episode/time via indexStore.sectionLocations().
+import { useIndexStore } from "../stores/index";
+
+defineProps<{ activeSection?: string }>();
+defineEmits<{ (e: "select", sectionNumber: string): void }>();
+
+const indexStore = useIndexStore();
+</script>
+
+<template>
+  <nav v-if="indexStore.loaded" class="index-tree">
+    <section v-for="ch in indexStore.chapters" :key="ch.number" class="chapter">
+      <h2 class="chapter-title">
+        <span class="chapter-number">第{{ ch.number }}章</span>
+        <span class="chapter-name">{{ ch.title }}</span>
+      </h2>
+      <ul class="section-list">
+        <li
+          v-for="s in ch.sections"
+          :key="s.number"
+          class="section-item"
+          :class="{ active: s.number === activeSection }"
+          :aria-current="s.number === activeSection ? 'true' : undefined"
+          :data-section="s.number"
+          @click="$emit('select', s.number)"
+        >
+          <span class="section-number">{{ s.number }}</span>
+          <span class="section-title">{{ s.title }}</span>
+          <span class="section-page">p.{{ s.bookPage }}</span>
+        </li>
+      </ul>
+    </section>
+  </nav>
+</template>
+
+<style scoped>
+.index-tree {
+  padding: 8px 4px;
+  overflow-y: auto;
+  height: 100%;
+  font-size: 13px;
+}
+.chapter {
+  margin-bottom: 12px;
+}
+.chapter-title {
+  font-size: 13px;
+  margin: 8px 8px 4px;
+  color: var(--muted, #888);
+  display: flex;
+  gap: 6px;
+}
+.section-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.section-item {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px 10px;
+  cursor: pointer;
+  border-radius: 4px;
+}
+.section-item:hover {
+  background: var(--hover, #f0f0f0);
+}
+.section-item.active {
+  background: var(--accent-soft, #e3f2fd);
+  color: var(--accent, #1565c0);
+  font-weight: 600;
+}
+.section-number {
+  color: var(--muted, #888);
+  font-variant-numeric: tabular-nums;
+  min-width: 2.2em;
+}
+.section-item.active .section-number {
+  color: var(--accent, #1565c0);
+}
+.section-title {
+  flex: 1;
+}
+.section-page {
+  font-size: 11px;
+  color: var(--muted, #aaa);
+}
+</style>

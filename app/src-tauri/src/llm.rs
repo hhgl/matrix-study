@@ -1,0 +1,553 @@
+//! Anthropic Messages API request construction and SSE stream parsing.
+//!
+//! The app talks to an Anthropic-compatible endpoint (ccSwitch's active
+//! provider, e.g. Volcengine Ark). This module is pure logic with no network:
+//! it builds the JSON request body and parses the `text/event-stream`
+//! response so those pieces are testable without a live API or key.
+
+use futures_util::StreamExt;
+use serde_json::{json, Value};
+
+/// A PNG (or other) image to attach to a question.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    pub media_type: String, // e.g. "image/png"
+    pub data_base64: String,
+}
+
+/// User input for one chat turn.
+#[derive(Debug, Clone, Default)]
+pub struct ChatInput {
+    pub question: String,
+    /// Optional transcript snippet (paused-video context), pre-formatted text.
+    pub transcript_context: Option<String>,
+    pub images: Vec<Image>,
+}
+
+/// Builds the JSON body for `POST /v1/messages`.
+///
+/// `system` is the assistant role prompt. Returns an error if images are
+/// present but `vision` is false.
+pub fn build_request_body(
+    model: &str,
+    system: &str,
+    input: &ChatInput,
+    vision: bool,
+) -> Result<Value, String> {
+    if !vision && !input.images.is_empty() {
+        return Err(
+            "vision is disabled but images are attached; switch to a vision-capable model"
+                .to_string(),
+        );
+    }
+
+    let mut content: Vec<Value> = Vec::new();
+
+    // Images come first, then text (Anthropic accepts a content array).
+    for img in &input.images {
+        content.push(json!({
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": img.media_type,
+                "data": img.data_base64,
+            }
+        }));
+    }
+
+    // Build the user text: optional transcript-context quote, then the question.
+    let mut text = String::new();
+    if let Some(ctx) = &input.transcript_context {
+        if !ctx.trim().is_empty() {
+            text.push_str("【当前视频讲解片段】\n");
+            text.push_str(ctx.trim());
+            text.push_str("\n\n【我的问题】\n");
+        }
+    }
+    text.push_str(&input.question);
+
+    content.push(json!({ "type": "text", "text": text }));
+
+    Ok(json!({
+        "model": model,
+        "max_tokens": 8192,
+        "stream": true,
+        "system": system,
+        "messages": [ { "role": "user", "content": content } ],
+    }))
+}
+
+/// An event extracted from the Anthropic SSE stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SseEvent {
+    /// A chunk of assistant text from `content_block_delta`/`text_delta`.
+    TextDelta(String),
+    /// The model hit the output-token cap (`message_delta` with
+    /// `stop_reason: "max_tokens"`); the answer is incomplete. The frontend
+    /// should warn the user rather than presenting it as a full answer.
+    Truncated,
+    /// The stream finished (`message_stop`).
+    Done,
+    /// The server sent an `error` event.
+    Error(String),
+}
+
+/// Incremental SSE parser. Feed raw chunks as they arrive; `drain` returns the
+/// events parsed so far and clears the queue. Buffers partial lines across
+/// chunks.
+pub struct SseParser {
+    buf: String,
+}
+
+impl SseParser {
+    pub fn new() -> Self {
+        Self { buf: String::new() }
+    }
+
+    /// Feeds a raw chunk of the SSE response. Complete events (terminated by a
+    /// blank line) are parsed and queued; a trailing partial event stays in the
+    /// buffer until the next feed.
+    pub fn feed(&mut self, chunk: &str) {
+        // Normalize CRLF so event boundaries are always "\n\n".
+        self.buf.push_str(&chunk.replace("\r\n", "\n"));
+    }
+
+    /// Returns all events parsed so far and clears the queue.
+    pub fn drain(&mut self) -> Vec<SseEvent> {
+        let mut events = Vec::new();
+        while let Some(end) = self.buf.find("\n\n") {
+            let raw: String = self.buf.drain(..end).collect();
+            self.buf.drain(..2); // drop the "\n\n" separator
+            if let Some(ev) = parse_event(&raw) {
+                events.push(ev);
+            }
+        }
+        events
+    }
+}
+
+impl Default for SseParser {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Parses one SSE event block (lines of `field: value`) into an SseEvent, or
+/// None for events we don't surface.
+fn parse_event(raw: &str) -> Option<SseEvent> {
+    let mut event_type = String::new();
+    let mut data_lines: Vec<&str> = Vec::new();
+    for line in raw.lines() {
+        if let Some((k, v)) = line.split_once(':') {
+            // SSE allows a single leading space after the colon; strip it.
+            let v = v.strip_prefix(' ').unwrap_or(v);
+            match k {
+                "event" => event_type = v.to_string(),
+                "data" => data_lines.push(v),
+                _ => {}
+            }
+        }
+    }
+    let data = data_lines.join("\n");
+
+    match event_type.as_str() {
+        "content_block_delta" => {
+            if let Ok(v) = serde_json::from_str::<Value>(&data) {
+                if v["delta"]["type"].as_str() == Some("text_delta") {
+                    if let Some(text) = v["delta"]["text"].as_str() {
+                        return Some(SseEvent::TextDelta(text.to_string()));
+                    }
+                }
+            }
+            None
+        }
+        "message_delta" => {
+            // Surfaced only when the model ran out of output tokens; a normal
+            // end_turn/stop_sequence is ignored (message_stop ends the stream).
+            if let Ok(v) = serde_json::from_str::<Value>(&data) {
+                if v["delta"]["stop_reason"].as_str() == Some("max_tokens") {
+                    return Some(SseEvent::Truncated);
+                }
+            }
+            None
+        }
+        "message_stop" => Some(SseEvent::Done),
+        "error" => {
+            if let Ok(v) = serde_json::from_str::<Value>(&data) {
+                let msg = v["error"]["message"]
+                    .as_str()
+                    .or_else(|| v["message"].as_str())
+                    .unwrap_or("unknown error")
+                    .to_string();
+                Some(SseEvent::Error(msg))
+            } else {
+                Some(SseEvent::Error(data))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Connection parameters for one chat request.
+pub struct ChatEndpoint {
+    pub base_url: String,
+    pub auth_token: String,
+    pub model: String,
+    pub system: String,
+    pub vision: bool,
+}
+
+/// POSTs to `{base_url}/v1/messages` and returns a stream of parsed SSE events.
+/// Network/HTTP errors are surfaced as `Err` items; a server `error` event is
+/// also surfaced as `Err` so the caller can stop.
+pub async fn stream_chat(
+    ep: &ChatEndpoint,
+    input: &ChatInput,
+) -> Result<impl futures_util::Stream<Item = Result<SseEvent, String>>, String> {
+    let body = build_request_body(&ep.model, &ep.system, input, ep.vision)?;
+    let url = format!("{}/v1/messages", ep.base_url.trim_end_matches('/'));
+
+    // No overall request timeout: a step-by-step derivation can legitimately
+    // stream for a long time. We do cap connection setup and the wait for
+    // response HEADERS, though — without this, a gateway that accepts the TCP
+    // connection but never responds (e.g. choking on an oversized image) leaves
+    // the UI spinning forever with no error. Once headers arrive, the body is a
+    // live SSE stream and is read without a deadline.
+    let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| format!("build http client failed: {e}"))?;
+
+    let send_fut = client
+        .post(&url)
+        .header("anthropic-version", "2023-06-01")
+        .header("content-type", "application/json")
+        .header("x-api-key", &ep.auth_token)
+        .header("authorization", format!("Bearer {}", ep.auth_token))
+        .json(&body)
+        .send();
+
+    let resp = match tokio::time::timeout(std::time::Duration::from_secs(60), send_fut).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => return Err(format!("request failed: {e}")),
+        Err(_) => {
+            return Err(
+                "请求超时：模型在 60 秒内没有开始响应（可能是附图过大或网关繁忙，请重试或缩小截图）"
+                    .to_string(),
+            )
+        }
+    };
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(format!("HTTP {status}: {text}"));
+    }
+
+    let mut parser = SseParser::new();
+    let byte_stream = resp.bytes_stream();
+    let stream = byte_stream
+        .map(move |chunk_result| {
+            let chunk = match chunk_result {
+                Ok(b) => b,
+                Err(e) => return vec![Err(format!("stream read error: {e}"))],
+            };
+            let text = String::from_utf8_lossy(&chunk);
+            parser.feed(&text);
+            parser
+                .drain()
+                .into_iter()
+                .map(|ev| match ev {
+                    SseEvent::Error(msg) => Err(msg),
+                    other => Ok(other),
+                })
+                .collect::<Vec<_>>()
+        })
+        .flat_map(futures_util::stream::iter);
+
+    Ok(stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::StreamExt;
+    use tokio::io::AsyncWriteExt;
+
+    fn body(input: &ChatInput, vision: bool) -> Value {
+        build_request_body("ark-code-latest", "You are a TA.", input, vision).unwrap()
+    }
+
+    #[test]
+    fn builds_basic_streaming_request() {
+        let b = body(
+            &ChatInput {
+                question: "what is rank?".into(),
+                ..Default::default()
+            },
+            false,
+        );
+        assert_eq!(b["model"], "ark-code-latest");
+        assert_eq!(b["stream"], true);
+        // Step-by-step matrix derivations with LaTeX easily exceed 1024 tokens;
+        // doubao-seed-2.0-lite supports up to 128k output, so 8192 is a safe
+        // default that won't truncate normal answers.
+        assert_eq!(b["max_tokens"], 8192);
+        assert_eq!(b["system"], "You are a TA.");
+        let msgs = b["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0]["role"], "user");
+        let content = msgs[0]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 1);
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(content[0]["text"], "what is rank?");
+    }
+
+    #[test]
+    fn includes_transcript_context_as_quoted_prefix() {
+        let b = body(
+            &ChatInput {
+                question: "explain that".into(),
+                transcript_context: Some("the rank is the dimension...".into()),
+                ..Default::default()
+            },
+            false,
+        );
+        let text = b["messages"][0]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("the rank is the dimension..."), "text was: {text}");
+        assert!(text.contains("explain that"), "text was: {text}");
+        // transcript must come before the question
+        assert!(
+            text.find("the rank is the dimension").unwrap() < text.find("explain that").unwrap()
+        );
+    }
+
+    #[test]
+    fn attaches_image_as_anthropic_image_block() {
+        let b = body(
+            &ChatInput {
+                question: "solve this".into(),
+                images: vec![Image {
+                    media_type: "image/png".into(),
+                    data_base64: "AAA=".into(),
+                }],
+                ..Default::default()
+            },
+            true,
+        );
+        let content = b["messages"][0]["content"].as_array().unwrap();
+        // image first, then text
+        assert_eq!(content[0]["type"], "image");
+        assert_eq!(content[0]["source"]["type"], "base64");
+        assert_eq!(content[0]["source"]["media_type"], "image/png");
+        assert_eq!(content[0]["source"]["data"], "AAA=");
+        assert_eq!(content[1]["type"], "text");
+    }
+
+    #[test]
+    fn rejects_images_when_vision_disabled() {
+        let err = build_request_body(
+            "m",
+            "s",
+            &ChatInput {
+                question: "q".into(),
+                images: vec![Image {
+                    media_type: "image/png".into(),
+                    data_base64: "AAA=".into(),
+                }],
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap_err();
+        assert!(err.to_lowercase().contains("vision"), "error was: {err}");
+    }
+
+    #[test]
+    fn parses_text_delta_and_done_events() {
+        let mut p = SseParser::new();
+        p.feed(
+            "event: message_start\ndata: {\"type\":\"message_start\"}\n\n\
+             event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello\"}}\n\n\
+             event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\" world\"}}\n\n\
+             event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+        );
+        let evs = p.drain();
+        assert_eq!(
+            evs,
+            vec![
+                SseEvent::TextDelta("Hello".into()),
+                SseEvent::TextDelta(" world".into()),
+                SseEvent::Done,
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_error_event_with_message() {
+        let mut p = SseParser::new();
+        p.feed("event: error\ndata: {\"error\":{\"message\":\"bad key\"}}\n\n");
+        assert_eq!(p.drain(), vec![SseEvent::Error("bad key".into())]);
+    }
+
+    #[test]
+    fn ignores_unknown_and_non_text_delta_events() {
+        let mut p = SseParser::new();
+        p.feed(
+            "event: content_block_start\ndata: {\"type\":\"content_block_start\"}\n\n\
+             event: ping\ndata: {\"type\":\"ping\"}\n\n\
+             event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+        );
+        // message_delta with a normal (non-truncation) stop reason is not surfaced.
+        assert_eq!(p.drain(), vec![]);
+    }
+
+    #[test]
+    fn surfaces_max_tokens_stop_reason_as_truncated() {
+        // When the model hits the output cap, Anthropic sends a message_delta
+        // with stop_reason "max_tokens" BEFORE message_stop. We must surface it
+        // so the UI can warn the user the answer was cut off.
+        let mut p = SseParser::new();
+        p.feed(
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"...partial\"}}\n\n\
+             event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n\n\
+             event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+        );
+        assert_eq!(
+            p.drain(),
+            vec![
+                SseEvent::TextDelta("...partial".into()),
+                SseEvent::Truncated,
+                SseEvent::Done,
+            ]
+        );
+    }
+
+    #[test]
+    fn buffers_events_split_across_chunks() {
+        let mut p = SseParser::new();
+        // first chunk ends mid-event, no trailing blank line yet
+        p.feed("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"ab");
+        assert_eq!(p.drain(), vec![]); // nothing complete yet
+        p.feed("cd\"}}\n\n");
+        assert_eq!(p.drain(), vec![SseEvent::TextDelta("abcd".into())]);
+    }
+
+    /// Spawns a minimal HTTP/1.1 server that returns a canned response, then
+    /// closes the connection (`connection: close`). Returns the base URL to
+    /// point `stream_chat` at and a sender whose drop keeps the task alive
+    /// until the test ends.
+    async fn spawn_mock_sse_server(
+        status: &'static str,
+        body: &'static str,
+    ) -> (String, tokio::sync::oneshot::Sender<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, _rx) = tokio::sync::oneshot::channel::<()>();
+
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            // Read and discard the request up through the end of headers.
+            use tokio::io::AsyncBufReadExt;
+            let reader = tokio::io::BufReader::new(&mut socket);
+            let mut lines = reader.lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if line.is_empty() {
+                    break;
+                }
+            }
+            drop(lines);
+
+            let response = format!(
+                "HTTP/1.1 {status}\r\n\
+                 content-type: text/event-stream\r\n\
+                 content-length: {}\r\n\
+                 connection: close\r\n\r\n\
+                 {body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            socket.flush().await.unwrap();
+            let _ = socket.shutdown().await;
+        });
+
+        (format!("http://{addr}"), tx)
+    }
+
+    #[tokio::test]
+    async fn stream_chat_parses_deltas_and_done_from_server() {
+        let sse = "\
+            event: message_start\ndata: {\"type\":\"message_start\"}\n\n\
+            event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"矩阵的秩\"}}\n\n\
+            event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"是\"}}\n\n\
+            event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+        let (base_url, _keep) =
+            spawn_mock_sse_server("200 OK", sse).await;
+
+        let ep = ChatEndpoint {
+            base_url,
+            auth_token: "test-token".into(),
+            model: "ark-code-latest".into(),
+            system: "You are a TA.".into(),
+            vision: false,
+        };
+        let input = ChatInput {
+            question: "什么是秩?".into(),
+            ..Default::default()
+        };
+
+        let stream = stream_chat(&ep, &input).await.expect("stream should start");
+        let events: Vec<SseEvent> = stream
+            .map(|r| r.expect("no error events expected"))
+            .collect()
+            .await;
+
+        assert_eq!(
+            events,
+            vec![
+                SseEvent::TextDelta("矩阵的秩".into()),
+                SseEvent::TextDelta("是".into()),
+                SseEvent::Done,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn stream_chat_surfaces_http_error_status() {
+        let (base_url, _keep) = spawn_mock_sse_server("401 Unauthorized", "").await;
+        let ep = ChatEndpoint {
+            base_url,
+            auth_token: "bad".into(),
+            model: "m".into(),
+            system: "s".into(),
+            vision: false,
+        };
+        let result = stream_chat(&ep, &ChatInput::default()).await;
+        let err = match result {
+            Ok(_) => panic!("expected an error for 401"),
+            Err(e) => e,
+        };
+        assert!(err.contains("401"), "got: {err}");
+    }
+
+    #[tokio::test]
+    async fn stream_chat_surfaces_server_error_event_as_err() {
+        let sse =
+            "event: error\ndata: {\"error\":{\"message\":\"overloaded\"}}\n\n";
+        let (base_url, _keep) = spawn_mock_sse_server("200 OK", sse).await;
+        let ep = ChatEndpoint {
+            base_url,
+            auth_token: "t".into(),
+            model: "m".into(),
+            system: "s".into(),
+            vision: false,
+        };
+        let stream = stream_chat(&ep, &ChatInput::default())
+            .await
+            .expect("request ok");
+        let results: Vec<Result<SseEvent, String>> = stream.collect().await;
+        assert_eq!(results.len(), 1);
+        assert!(results[0].is_err());
+        assert!(results[0].as_ref().unwrap_err().contains("overloaded"));
+    }
+}

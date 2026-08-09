@@ -1,0 +1,694 @@
+{
+  "textbook": {
+    "title": "工程矩阵理论（第2版）",
+    "author": "张明淳",
+    "pdfFile": "工程矩阵理论第二版.pdf",
+    "pageOffset": 8
+  },
+  "chapters": [
+    {
+      "number": "0",
+      "title": "复习与引申",
+      "sections": [
+        {
+          "number": "0.1",
+          "title": "矩阵的分块",
+          "bookPage": 1,
+          "pdfPage": 9
+        },
+        {
+          "number": "0.2",
+          "title": "矩阵的秩、线性方程组及矩阵的满秩分解",
+          "bookPage": 5,
+          "pdfPage": 13
+        },
+        {
+          "number": "0.3",
+          "title": "应用举例",
+          "bookPage": 9,
+          "pdfPage": 17
+        }
+      ]
+    },
+    {
+      "number": "1",
+      "title": "线性空间与线性变换",
+      "sections": [
+        {
+          "number": "1.1",
+          "title": "线性空间的基本概念",
+          "bookPage": 19,
+          "pdfPage": 27
+        },
+        {
+          "number": "1.2",
+          "title": "基、维数与坐标变换",
+          "bookPage": 23,
+          "pdfPage": 31
+        },
+        {
+          "number": "1.3",
+          "title": "子空间的和与交",
+          "bookPage": 30,
+          "pdfPage": 38
+        },
+        {
+          "number": "1.4",
+          "title": "线性映射",
+          "bookPage": 37,
+          "pdfPage": 45
+        },
+        {
+          "number": "1.5",
+          "title": "线性映射的矩阵",
+          "bookPage": 40,
+          "pdfPage": 48
+        },
+        {
+          "number": "1.6",
+          "title": "线性映射的值域与核",
+          "bookPage": 46,
+          "pdfPage": 54
+        },
+        {
+          "number": "1.7",
+          "title": "几何空间线性变换的例子",
+          "bookPage": 50,
+          "pdfPage": 58
+        },
+        {
+          "number": "1.8",
+          "title": "线性空间的同构",
+          "bookPage": 52,
+          "pdfPage": 60
+        }
+      ]
+    },
+    {
+      "number": "2",
+      "title": "内积空间与等距变换",
+      "sections": [
+        {
+          "number": "2.1",
+          "title": "内积空间基本概念",
+          "bookPage": 59,
+          "pdfPage": 67
+        },
+        {
+          "number": "2.2",
+          "title": "正交补、向量到子空间的最短距离",
+          "bookPage": 66,
+          "pdfPage": 74
+        },
+        {
+          "number": "2.3",
+          "title": "等距变换",
+          "bookPage": 71,
+          "pdfPage": 79
+        }
+      ]
+    },
+    {
+      "number": "3",
+      "title": "矩阵的相似标准形",
+      "sections": [
+        {
+          "number": "3.1",
+          "title": "特征值、特征向量",
+          "bookPage": 79,
+          "pdfPage": 87
+        },
+        {
+          "number": "3.2",
+          "title": "Schur引理、Hamilton-Cayley定理",
+          "bookPage": 85,
+          "pdfPage": 93
+        },
+        {
+          "number": "3.3",
+          "title": "相似对角化的充要条件",
+          "bookPage": 91,
+          "pdfPage": 99
+        },
+        {
+          "number": "3.4",
+          "title": "Jordan标准形",
+          "bookPage": 100,
+          "pdfPage": 108
+        },
+        {
+          "number": "3.5",
+          "title": "特征值的分布",
+          "bookPage": 113,
+          "pdfPage": 121
+        }
+      ]
+    },
+    {
+      "number": "4",
+      "title": "Hermite二次型",
+      "sections": [
+        {
+          "number": "4.1",
+          "title": "Hermite阵、正规阵",
+          "bookPage": 126,
+          "pdfPage": 134
+        },
+        {
+          "number": "4.2",
+          "title": "Hermite二次型",
+          "bookPage": 128,
+          "pdfPage": 136
+        },
+        {
+          "number": "4.3",
+          "title": "Rayleigh商",
+          "bookPage": 138,
+          "pdfPage": 146
+        }
+      ]
+    },
+    {
+      "number": "5",
+      "title": "范数及矩阵函数",
+      "sections": [
+        {
+          "number": "5.1",
+          "title": "范数的基本概念",
+          "bookPage": 146,
+          "pdfPage": 154
+        },
+        {
+          "number": "5.2",
+          "title": "矩阵的范数",
+          "bookPage": 155,
+          "pdfPage": 163
+        },
+        {
+          "number": "5.3",
+          "title": "两个收敛定理",
+          "bookPage": 161,
+          "pdfPage": 169
+        },
+        {
+          "number": "5.4",
+          "title": "矩阵函数",
+          "bookPage": 166,
+          "pdfPage": 174
+        },
+        {
+          "number": "5.5",
+          "title": "矩阵函数e^A与线性微分方程组",
+          "bookPage": 173,
+          "pdfPage": 181
+        },
+        {
+          "number": "5.6",
+          "title": "矩阵对矩阵的导数",
+          "bookPage": 178,
+          "pdfPage": 186
+        }
+      ]
+    },
+    {
+      "number": "6",
+      "title": "矩阵的广义逆",
+      "sections": [
+        {
+          "number": "6.1",
+          "title": "广义逆及其性质",
+          "bookPage": 187,
+          "pdfPage": 195
+        },
+        {
+          "number": "6.2",
+          "title": "A^+的求法",
+          "bookPage": 192,
+          "pdfPage": 200
+        },
+        {
+          "number": "6.3",
+          "title": "广义逆的一个应用",
+          "bookPage": 196,
+          "pdfPage": 204
+        }
+      ]
+    }
+  ],
+  "episodes": [
+    {
+      "id": "p01",
+      "title": "p01 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p01 第0章-复习与引申.mp4",
+      "videoFile": "p01 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p01 第0章-复习与引申.mp4",
+      "transcriptFile": "transcripts/p01 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p01 第0章-复习与引申_result.json",
+      "durationSec": 9303.8,
+      "segments": [
+        {
+          "section": "0.1",
+          "videoStart": 0.0,
+          "videoEnd": 9303.8,
+          "bookPage": 1,
+          "pdfPage": 9,
+          "summary": "第0章 复习与引申(课程介绍与预备知识)",
+          "confidence": "medium",
+          "evidence": "文件名标注第0章;片头为课程介绍,随后复习矩阵分块等第0章内容"
+        }
+      ]
+    },
+    {
+      "id": "p02",
+      "title": "p02 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p02 第0章-复习与引申、第1章-线性空间和线性变换.mp4",
+      "videoFile": "p02 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p02 第0章-复习与引申、第1章-线性空间和线性变换.mp4",
+      "transcriptFile": "transcripts/p02 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p02 第0章-复习与引申、第1章-线性空间和线性变换_result.json",
+      "durationSec": 9224.5,
+      "segments": [
+        {
+          "section": "0.1",
+          "videoStart": 0.0,
+          "videoEnd": 4078.9,
+          "bookPage": 1,
+          "pdfPage": 9,
+          "summary": "第0章 复习与引申(续)",
+          "confidence": "high",
+          "evidence": "4078.9s处明确说“回来之后呢我们就开始讲第1章”,故前段为第0章"
+        },
+        {
+          "section": "1.1",
+          "videoStart": 4078.9,
+          "videoEnd": 9224.5,
+          "bookPage": 19,
+          "pdfPage": 27,
+          "summary": "第1章 线性空间与线性变换(开始)",
+          "confidence": "high",
+          "evidence": "4078.9s:“回来之后呢我们就开始讲第1章”"
+        }
+      ]
+    },
+    {
+      "id": "p03",
+      "title": "p03 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p03 第1章-线性空间和线性变换.mp4",
+      "videoFile": "p03 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p03 第1章-线性空间和线性变换.mp4",
+      "transcriptFile": "transcripts/p03 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p03 第1章-线性空间和线性变换_result.json",
+      "durationSec": 9734.6,
+      "segments": [
+        {
+          "section": "1.1",
+          "videoStart": 0.0,
+          "videoEnd": 2490.5,
+          "bookPage": 19,
+          "pdfPage": 27,
+          "summary": "请不吝点赞订阅转发打赏支持明镜与点点栏目明镜与点点",
+          "confidence": "high",
+          "evidence": "请不吝点赞订阅转发打赏支持明镜与点点栏目明镜与点点栏目明镜与点点栏目"
+        },
+        {
+          "section": "1.2",
+          "videoStart": 2490.5,
+          "videoEnd": 7197.1,
+          "bookPage": 23,
+          "pdfPage": 31,
+          "summary": "首先一个前提前提条件α呢它是属于G的比如在G里面不",
+          "confidence": "high",
+          "evidence": "首先一个前提前提条件啊这个α呢它是属于G的比如在G里面不能跑到G外面去吧这个呢因为R等于22呢是政策数政策数当然在比利比"
+        },
+        {
+          "section": "1.3",
+          "videoStart": 7197.1,
+          "videoEnd": 8039.3,
+          "bookPage": 30,
+          "pdfPage": 38,
+          "summary": "要具备封闭性还有第三个要素呢我们要验证他的八条功底",
+          "confidence": "medium",
+          "evidence": "要具备封闭性还有第三个要素呢我们要验证他的八条功底八条功底因为他的运算跟实当中运算是一致的所以这八条功底呀有许多的功力呢"
+        },
+        {
+          "section": "1.4",
+          "videoStart": 8039.3,
+          "videoEnd": 9734.6,
+          "bookPage": 37,
+          "pdfPage": 45,
+          "summary": "因为α1可以形成过是1乘上α1加上0乘α2加上0乘",
+          "confidence": "medium",
+          "evidence": "因为α1可以形成过是1乘上α1加上0乘α2加上0乘αs所以α1可以由α1到αs现行表示但是W呢?是α1到αs的所有的现行"
+        }
+      ]
+    },
+    {
+      "id": "p04",
+      "title": "p04 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p04 第1章-线性空间和线性变换.mp4",
+      "videoFile": "p04 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p04 第1章-线性空间和线性变换.mp4",
+      "transcriptFile": "transcripts/p04 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p04 第1章-线性空间和线性变换_result.json",
+      "durationSec": 9107.7,
+      "segments": [
+        {
+          "section": "1.1",
+          "videoStart": 0.0,
+          "videoEnd": 9107.7,
+          "bookPage": 19,
+          "pdfPage": 27,
+          "summary": "第1章 线性空间与线性变换(子空间等)",
+          "confidence": "high",
+          "evidence": "文件名标注第1章"
+        }
+      ]
+    },
+    {
+      "id": "p05",
+      "title": "p05 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p05 第1章-线性空间和线性变换.mp4",
+      "videoFile": "p05 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p05 第1章-线性空间和线性变换.mp4",
+      "transcriptFile": "transcripts/p05 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p05 第1章-线性空间和线性变换_result.json",
+      "durationSec": 9261.9,
+      "segments": [
+        {
+          "section": "1.1",
+          "videoStart": 0.0,
+          "videoEnd": 7866.3,
+          "bookPage": 19,
+          "pdfPage": 27,
+          "summary": "请不吝点赞订阅转发打赏支持明镜与点点栏目明镜与点点",
+          "confidence": "medium",
+          "evidence": "请不吝点赞订阅转发打赏支持明镜与点点栏目明镜与点点栏目明镜与点点栏目"
+        },
+        {
+          "section": "1.2",
+          "videoStart": 7866.3,
+          "videoEnd": 7982.4,
+          "bookPage": 23,
+          "pdfPage": 31,
+          "summary": "这要找到它的基础解析就行了如果如果这X1X2接着到",
+          "confidence": "high",
+          "evidence": "那么这要找到它的基础解析就行了如果如果这X1X2接着到XN-R因为A的这等于R嘛基础解析里面还有R向量它是AX等于0它的"
+        },
+        {
+          "section": "1.3",
+          "videoStart": 7982.4,
+          "videoEnd": 8859.9,
+          "bookPage": 30,
+          "pdfPage": 38,
+          "summary": "坐标是解这项量就在海空机里其次你要说明它是机还要说",
+          "confidence": "medium",
+          "evidence": "坐标是解这项量就在海空机里其次你要说明它是机还要说明两个条件第一个条件A1到AN-R要线性无关为什么线性无关因为他们的坐"
+        },
+        {
+          "section": "1.4",
+          "videoStart": 8859.9,
+          "videoEnd": 9261.9,
+          "bookPage": 37,
+          "pdfPage": 45,
+          "summary": "X4取一就是负一一负一一基础解析里面还有一个解析但",
+          "confidence": "medium",
+          "evidence": "X4取一就是负一一负一一基础解析里面还有一个解析但重解X4并不是这个海空解析所以这个KF呢它有一组G有G是什么东西呢跟这"
+        }
+      ]
+    },
+    {
+      "id": "p06",
+      "title": "p06 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p06 第1章-线性空间和线性变换、第2章-内积空间与等距变换.mp4",
+      "videoFile": "p06 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p06 第1章-线性空间和线性变换、第2章-内积空间与等距变换.mp4",
+      "transcriptFile": "transcripts/p06 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p06 第1章-线性空间和线性变换、第2章-内积空间与等距变换_result.json",
+      "durationSec": 10054.6,
+      "segments": [
+        {
+          "section": "1.4",
+          "videoStart": 0.0,
+          "videoEnd": 1319.4,
+          "bookPage": 37,
+          "pdfPage": 45,
+          "summary": "请不吝点赞订阅转发打赏支持明镜与点点栏目明镜与点点",
+          "confidence": "medium",
+          "evidence": "请不吝点赞订阅转发打赏支持明镜与点点栏目明镜与点点栏目明镜与点点栏目"
+        },
+        {
+          "section": "1.6",
+          "videoStart": 1319.4,
+          "videoEnd": 1444.2,
+          "bookPage": 46,
+          "pdfPage": 54,
+          "summary": "這個兩個子宮女和是不是滋核這套做法還熟悉的話那麼我",
+          "confidence": "medium",
+          "evidence": "二合在一塊就是三下面我們要證明這三個條件相互等價跟我們"
+        },
+        {
+          "section": "1.7",
+          "videoStart": 1444.2,
+          "videoEnd": 4339.4,
+          "bookPage": 50,
+          "pdfPage": 58,
+          "summary": "那這樣這個空間的尾數就這個它不是職的職的職核嗎這個",
+          "confidence": "medium",
+          "evidence": "成立到你要弄清楚下面我們再看看2怎麼推到1假如說V是等"
+        },
+        {
+          "section": "1.8",
+          "videoStart": 4339.4,
+          "videoEnd": 10054.6,
+          "bookPage": 52,
+          "pdfPage": 60,
+          "summary": "是一个信息运射嘛我们前面在谈论信息运射的一般的性质",
+          "confidence": "low",
+          "evidence": "是一个信息运射嘛我们前面在谈论信息运射的一般的性质的时候曾经讲到过它一定是把信息相关的元素呢变成过信息相关的向量组呢一定"
+        }
+      ]
+    },
+    {
+      "id": "p07",
+      "title": "p07 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p07 习题课、第2章-内积空间与等距变换.mp4",
+      "videoFile": "p07 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p07 习题课、第2章-内积空间与等距变换.mp4",
+      "transcriptFile": "transcripts/p07 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p07 习题课、第2章-内积空间与等距变换_result.json",
+      "durationSec": 9938.3,
+      "segments": [
+        {
+          "section": "0.1",
+          "videoStart": 0.0,
+          "videoEnd": 4889.0,
+          "bookPage": 1,
+          "pdfPage": 9,
+          "summary": "第0、1章习题课(近似挂载到0.1)",
+          "confidence": "medium",
+          "evidence": "107s处说明本课第一部分为“把第零章和第一章的一些习题说明一下”;为跨章习题课,不严格对应0.1节,近似挂载"
+        },
+        {
+          "section": "2.1",
+          "videoStart": 4889.0,
+          "videoEnd": 9938.3,
+          "bookPage": 59,
+          "pdfPage": 67,
+          "summary": "第2章 内积空间与等距变换(续讲)",
+          "confidence": "high",
+          "evidence": "4889s处“下面我们说第二件事情…继续…内积空间和等距变换”"
+        }
+      ]
+    },
+    {
+      "id": "p08",
+      "title": "p08 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p08 第2章-内积空间与等距变换.mp4",
+      "videoFile": "p08 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p08 第2章-内积空间与等距变换.mp4",
+      "transcriptFile": "transcripts/p08 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p08 第2章-内积空间与等距变换_result.json",
+      "durationSec": 10064.9,
+      "segments": [
+        {
+          "section": "2.1",
+          "videoStart": 0.0,
+          "videoEnd": 874.0,
+          "bookPage": 59,
+          "pdfPage": 67,
+          "summary": "请不吝点赞订阅转发打赏支持明镜与点点栏目请不吝点赞",
+          "confidence": "medium",
+          "evidence": "请不吝点赞订阅转发打赏支持明镜与点点栏目请不吝点赞订阅转发打赏支持明镜与点点栏目请不吝点赞订阅转发打赏支持明镜与点点栏目"
+        },
+        {
+          "section": "2.2",
+          "videoStart": 874.0,
+          "videoEnd": 6157.8,
+          "bookPage": 66,
+          "pdfPage": 74,
+          "summary": "它自己是正交的吗?它跟自己的内积等于0吗?只要Al",
+          "confidence": "medium",
+          "evidence": "个子空G正交?你接下来个问题,怎么样判断一个项量是不是"
+        },
+        {
+          "section": "2.3",
+          "videoStart": 6157.8,
+          "videoEnd": 10064.9,
+          "bookPage": 71,
+          "pdfPage": 79,
+          "summary": "要在它的正交谱空间里面但是我们不是算过了吗A的G的",
+          "confidence": "medium",
+          "evidence": "要在它的这个正交谱空间里面但是我们不是算过了吗A的G的正交谱就是A的公额转制的空间那么也就是说这样的事件就是A的公额转制"
+        }
+      ]
+    },
+    {
+      "id": "p09",
+      "title": "p09 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p09 第3章-相似标准型.mp4",
+      "videoFile": "p09 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p09 第3章-相似标准型.mp4",
+      "transcriptFile": "transcripts/p09 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p09 第3章-相似标准型_result.json",
+      "durationSec": 9282.0,
+      "segments": [
+        {
+          "section": "3.1",
+          "videoStart": 247.0,
+          "videoEnd": 9282.0,
+          "bookPage": 79,
+          "pdfPage": 87,
+          "summary": "第3章 矩阵的相似标准形(开始)",
+          "confidence": "high",
+          "evidence": "247.6s:“我们就开始讲第三章了”(片头247s前为课前组织)"
+        }
+      ]
+    },
+    {
+      "id": "p10",
+      "title": "p10 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p10 第3章-相似标准型.mp4",
+      "videoFile": "p10 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p10 第3章-相似标准型.mp4",
+      "transcriptFile": "transcripts/p10 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p10 第3章-相似标准型_result.json",
+      "durationSec": 9363.9,
+      "segments": [
+        {
+          "section": "3.1",
+          "videoStart": 0.0,
+          "videoEnd": 9363.9,
+          "bookPage": 79,
+          "pdfPage": 87,
+          "summary": "第3章 矩阵的相似标准形(Jordan标准形等)",
+          "confidence": "high",
+          "evidence": "文件名标注第3章"
+        }
+      ]
+    },
+    {
+      "id": "p11",
+      "title": "p11 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p11 第3章-相似标准型、第4章-Hermite二次型.mp4",
+      "videoFile": "p11 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p11 第3章-相似标准型、第4章-Hermite二次型.mp4",
+      "transcriptFile": "transcripts/p11 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p11 第3章-相似标准型、第4章-Hermite二次型_result.json",
+      "durationSec": 9792.0,
+      "segments": [
+        {
+          "section": "3.1",
+          "videoStart": 0.0,
+          "videoEnd": 5471.7,
+          "bookPage": 79,
+          "pdfPage": 87,
+          "summary": "第3章 相似标准形(收尾,特征值分布等)",
+          "confidence": "high",
+          "evidence": "5471.7s处明确“我们就开始讲第四章了”,故前段为第3章收尾"
+        },
+        {
+          "section": "4.1",
+          "videoStart": 5471.7,
+          "videoEnd": 9792.0,
+          "bookPage": 126,
+          "pdfPage": 134,
+          "summary": "第4章 Hermite二次型(开始)",
+          "confidence": "high",
+          "evidence": "5471.7s:“我们就开始讲第四章了”"
+        }
+      ]
+    },
+    {
+      "id": "p12",
+      "title": "p12 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p12 第4章-Hermite二次型.mp4",
+      "videoFile": "p12 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p12 第4章-Hermite二次型.mp4",
+      "transcriptFile": "transcripts/p12 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p12 第4章-Hermite二次型_result.json",
+      "durationSec": 9527.3,
+      "segments": [
+        {
+          "section": "4.1",
+          "videoStart": 0.0,
+          "videoEnd": 9527.3,
+          "bookPage": 126,
+          "pdfPage": 134,
+          "summary": "第4章 Hermite二次型",
+          "confidence": "high",
+          "evidence": "文件名标注第4章"
+        }
+      ]
+    },
+    {
+      "id": "p13",
+      "title": "p13 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p13 第5章-范数及矩阵函数.mp4",
+      "videoFile": "p13 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p13 第5章-范数及矩阵函数.mp4",
+      "transcriptFile": "transcripts/p13 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p13 第5章-范数及矩阵函数_result.json",
+      "durationSec": 9144.3,
+      "segments": [
+        {
+          "section": "5.1",
+          "videoStart": 514.0,
+          "videoEnd": 9144.3,
+          "bookPage": 146,
+          "pdfPage": 154,
+          "summary": "第5章 范数及矩阵函数(开始)",
+          "confidence": "high",
+          "evidence": "514.7s:“下面我就讲这个第五章”(片头为课前组织)"
+        }
+      ]
+    },
+    {
+      "id": "p14",
+      "title": "p14 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p14 第5章-范数及矩阵函数、第6章-广义逆矩阵.mp4",
+      "videoFile": "p14 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p14 第5章-范数及矩阵函数、第6章-广义逆矩阵.mp4",
+      "transcriptFile": "transcripts/p14 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p14 第5章-范数及矩阵函数、第6章-广义逆矩阵_result.json",
+      "durationSec": 9198.4,
+      "segments": [
+        {
+          "section": "5.1",
+          "videoStart": 0.0,
+          "videoEnd": 5000.0,
+          "bookPage": 146,
+          "pdfPage": 154,
+          "summary": "第5章 范数及矩阵函数(收尾,矩阵函数等)",
+          "confidence": "low",
+          "evidence": "文件名标注第5、6章;第5→第6章切换点未能从明确宣告定位,约在后半段,需LLM精修"
+        },
+        {
+          "section": "6.1",
+          "videoStart": 5000.0,
+          "videoEnd": 9198.4,
+          "bookPage": 187,
+          "pdfPage": 195,
+          "summary": "第6章 矩阵的广义逆(开始)",
+          "confidence": "low",
+          "evidence": "5499s已在讨论“广义逆矩阵的情形”,章节起点取约5000s,需LLM精修"
+        }
+      ]
+    },
+    {
+      "id": "p15",
+      "title": "p15 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p15 习题课、复习课.mp4",
+      "videoFile": "p15 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p15 习题课、复习课.mp4",
+      "transcriptFile": "transcripts/p15 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p15 习题课、复习课_result.json",
+      "durationSec": 8643.7,
+      "segments": [
+        {
+          "section": "3.1",
+          "videoStart": 0.0,
+          "videoEnd": 8643.7,
+          "bookPage": 79,
+          "pdfPage": 87,
+          "summary": "习题课/复习课(含第3、5章题目)",
+          "confidence": "low",
+          "evidence": "文件名标注习题课、复习课;转写中分别提及第三章、第五章题目,未按教材顺序成段讲解"
+        }
+      ]
+    },
+    {
+      "id": "p16",
+      "title": "p16 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p16 习题课、复习课.mp4",
+      "videoFile": "p16 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p16 习题课、复习课.mp4",
+      "transcriptFile": "transcripts/p16 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p16 习题课、复习课_result.json",
+      "durationSec": 8714.0,
+      "segments": [
+        {
+          "section": "3.1",
+          "videoStart": 0.0,
+          "videoEnd": 8714.0,
+          "bookPage": 79,
+          "pdfPage": 87,
+          "summary": "习题课/复习课(总复习)",
+          "confidence": "low",
+          "evidence": "文件名标注习题课、复习课,为综合复习,无明确章节切分"
+        }
+      ]
+    }
+  ]
+}

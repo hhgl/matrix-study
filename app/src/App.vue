@@ -1,0 +1,682 @@
+<script setup lang="ts">
+// Root layout: left index tree, middle PDF viewer, right video player. The
+// chat pane is a placeholder for the next iteration (streaming + screenshots).
+
+import { ref, computed, onMounted, onBeforeUnmount } from "vue";
+import { useIndexStore } from "./stores/index";
+import { useLinkageStore } from "./stores/linkage";
+import { useChatStore } from "./stores/chat";
+import { useSplitLayout } from "./composables/useSplitLayout";
+import IndexTree from "./components/IndexTree.vue";
+import PdfViewer from "./components/PdfViewer.vue";
+import VideoPlayer from "./components/VideoPlayer.vue";
+import ChatPanel from "./components/ChatPanel.vue";
+import Divider from "./components/Divider.vue";
+import EpisodePicker from "./components/EpisodePicker.vue";
+import type { SectionLocation } from "./lib/segmentQuery";
+import { nearestVideoLocation } from "./lib/segmentQuery";
+import { resolveAsset } from "./api";
+import { useLlmConfig } from "./composables/useLlmConfig";
+import { trace, reportError } from "./lib/frontendLog";
+import { cssSelectionToCropRect, type Rect } from "./lib/pdfCoords";
+import { cropCanvasToPng, blobToBase64 } from "./lib/cropCanvas";
+
+const indexStore = useIndexStore();
+const linkage = useLinkageStore();
+const chat = useChatStore();
+const layout = useSplitLayout();
+
+// The workspace wraps (top row + bottom divider + chat pane). Its height is
+// fixed during a chat-pane drag, so the chat pane can grow up to nearly the
+// whole workspace without the top row's shrinking re-clamping it. Width is
+// observed off .panes to stay consistent with the previous behavior.
+const workspaceRef = ref<HTMLElement | null>(null);
+const panesRef = ref<HTMLElement | null>(null);
+let resizeObserver: ResizeObserver | null = null;
+
+// Feed the chat store the current playback position so it can attach a
+// ±2-minute transcript window around the playhead to each question.
+chat.setPlayback(() => ({
+  episodeId: linkage.currentEpisodeId,
+  currentTime: linkage.currentTime,
+}));
+
+const pdfSrc = ref("");
+const videoSrc = ref("");
+const videoElKey = ref(0); // forces the <video> element to reload on episode change
+const loadError = ref("");
+const startupError = ref("");
+
+// Capture any uncaught error that prevents the first paint from rendering.
+// The ResizeObserver loop warning fires on startup in many apps and is
+// never actionable, so ignore it to avoid hijacking the banner.
+function isBenignNoise(msg: string): boolean {
+  return msg.includes("ResizeObserver loop completed with undelivered notifications");
+}
+if (typeof window !== "undefined") {
+  window.addEventListener("error", (e) => {
+    const msg = e.message ?? String(e.error ?? "unknown");
+    if (isBenignNoise(msg)) return;
+    startupError.value = startupError.value || `error: ${msg}`;
+  });
+  window.addEventListener("unhandledrejection", (e) => {
+    const r = e.reason;
+    const msg = r instanceof Error ? r.message : String(r);
+    if (isBenignNoise(msg)) return;
+    startupError.value = startupError.value || `promise: ${msg}`;
+  });
+}
+
+// PDF box-select: when on, the PDF pane renders a draggable selection
+// overlay; the captured rectangle is converted to PNG and attached to the
+// chat pending images queue.
+const selectionMode = ref(false);
+const pdfViewerRef = ref<InstanceType<typeof PdfViewer> | null>(null);
+const cropError = ref("");
+
+async function onPdfSelect(rect: Rect) {
+  trace(`onPdfSelect rect=${JSON.stringify(rect)}`);
+  const viewer = pdfViewerRef.value;
+  trace(`onPdfSelect viewer=${viewer ? "ok" : "null"}`);
+  const canvas = viewer?.getCanvas() ?? null;
+  trace(`onPdfSelect canvas=${canvas ? `${canvas.width}x${canvas.height}` : "null"}`);
+  if (!canvas) {
+    cropError.value = "PDF 未就绪,无法截图";
+    return;
+  }
+  const dpr = window.devicePixelRatio || 1;
+  const crop = cssSelectionToCropRect(
+    rect,
+    {
+      cssWidth: canvas.clientWidth || canvas.width / dpr,
+      cssHeight: canvas.clientHeight || canvas.height / dpr,
+      dpr,
+    },
+  );
+  trace(`onPdfSelect crop=${JSON.stringify(crop)} dpr=${dpr}`);
+  try {
+    const blob = await cropCanvasToPng(canvas, crop);
+    const dataBase64 = await blobToBase64(blob);
+    chat.addPendingImage({ mediaType: "image/png", dataBase64 });
+    trace(`box-select captured ${crop.sw}x${crop.sh}px, queued for chat`);
+    selectionMode.value = false;
+  } catch (e) {
+    cropError.value = `截图失败: ${e instanceof Error ? e.message : String(e)}`;
+    reportError("pdf", cropError.value);
+  }
+}
+
+function onPdfSelectCancel() {
+  trace("box-select cancelled by user");
+}
+
+// Video pane: capture the current video frame as a PNG and queue it for the
+// next chat question (same pending-image queue as PDF box-select).
+const videoPlayerRef = ref<InstanceType<typeof VideoPlayer> | null>(null);
+async function captureVideoFrame() {
+  cropError.value = "";
+  try {
+    const player = videoPlayerRef.value;
+    if (!player) throw new Error("视频未就绪");
+    const blob = await player.captureFrame();
+    const dataBase64 = await blobToBase64(blob);
+    chat.addPendingImage({ mediaType: "image/png", dataBase64 });
+    trace("video frame captured and queued for chat");
+  } catch (e) {
+    cropError.value = `视频截图失败: ${e instanceof Error ? e.message : String(e)}`;
+    reportError("video", cropError.value);
+  }
+}
+
+function toggleSelectionMode() {
+  selectionMode.value = !selectionMode.value;
+  cropError.value = "";
+}
+
+// When a section is taught in several episodes, the tree click opens this
+// picker instead of jumping straight to the first entry.
+const pendingPicker = ref<{
+  sectionNumber: string;
+  sectionTitle: string;
+  options: SectionLocation[]
+} | null>(null);
+
+const currentEpisode = computed(() =>
+  linkage.currentEpisodeId
+    ? indexStore.episode(linkage.currentEpisodeId)
+    : undefined,
+);
+
+onMounted(async () => {
+  // Observe both the workspace (height is constant during a chat-pane drag)
+  // and the top row (width governs center-pane remainder). We push both
+  // measurements into the layout composable; whichever entry fired most
+  // recently decides each axis.
+  resizeObserver = new ResizeObserver((entries) => {
+    for (const entry of entries) {
+      if (entry.target === panesRef.value) {
+        layout.setContainerSize(
+          entry.contentRect.width,
+          layout.containerHeight.value,
+        );
+      } else if (entry.target === workspaceRef.value) {
+        layout.setContainerSize(
+          layout.containerWidth.value,
+          entry.contentRect.height,
+        );
+      }
+    }
+  });
+  if (workspaceRef.value) resizeObserver.observe(workspaceRef.value);
+  if (panesRef.value) resizeObserver.observe(panesRef.value);
+
+  try {
+    trace("App mounted, loading index...");
+    await indexStore.load();
+    if (indexStore.index) {
+      trace(`index loaded: ${indexStore.index.episodes.length} episodes`);
+      linkage.bindIndex(indexStore.index);
+    }
+    const pdfFile = indexStore.index!.textbook.pdfFile;
+    trace(`resolving PDF asset: ${pdfFile}`);
+    pdfSrc.value = await resolveAsset("pdf", pdfFile);
+    trace(`PDF asset URL: ${pdfSrc.value}`);
+  } catch (e) {
+    loadError.value = e instanceof Error ? e.message : String(e);
+    reportError("app", `startup failed: ${loadError.value}`);
+  }
+});
+
+onBeforeUnmount(() => {
+  resizeObserver?.disconnect();
+});
+
+async function onSelectSection(sectionNumber: string) {
+  const locs = indexStore.sectionLocations(sectionNumber);
+  if (locs.length === 0) {
+    // No direct video mapping. Try a same-chapter fallback so the user lands
+    // on the closest related video (otherwise this chapter may have been
+    // covered at the start of an episode and we have no later reference).
+    const section = indexStore.sectionByNumber(sectionNumber);
+    const fallback = indexStore.index
+      ? nearestVideoLocation(indexStore.index.episodes, sectionNumber)
+      : undefined;
+    if (fallback) {
+      trace(
+        `section ${sectionNumber}: no direct video mapping, falling back to ${fallback.episodeId}@${fallback.videoStart}s (same chapter)`,
+      );
+      if (section) linkage.setPdfPage(section.pdfPage);
+      await jumpToLocation({ ...fallback, pdfPage: section?.pdfPage ?? fallback.pdfPage });
+    } else {
+      // Entire chapter has no video mappings yet; just flip the PDF.
+      trace(`section ${sectionNumber}: no video mapping in chapter, flipping PDF only`);
+      if (section) linkage.setPdfPage(section.pdfPage);
+    }
+    return;
+  }
+  if (locs.length > 1) {
+    const section = indexStore.sectionByNumber(sectionNumber);
+    pendingPicker.value = {
+      sectionNumber,
+      sectionTitle: section?.title ?? "",
+      options: locs,
+    };
+    return;
+  }
+  await jumpToLocation(locs[0]);
+}
+
+async function jumpToLocation(loc: SectionLocation) {
+  pendingPicker.value = null;
+  trace(
+    `-> episode ${loc.episodeId} @ ${loc.videoStart}s, pdfPage ${loc.pdfPage}`,
+  );
+  if (!videoSrc.value || linkage.currentEpisodeId !== loc.episodeId) {
+    const ep = indexStore.episode(loc.episodeId);
+    if (ep) {
+      videoSrc.value = await resolveAsset("video", ep.videoFile);
+      trace(`video asset URL: ${videoSrc.value}`);
+      videoElKey.value++;
+    }
+  }
+  linkage.jumpTo(loc.episodeId, loc.videoStart, loc.pdfPage);
+}
+
+function cancelPicker() {
+  pendingPicker.value = null;
+}
+
+function onTimeUpdate(t: number) {
+  linkage.updateTime(t);
+}
+
+// Prev/next buttons in the PdfViewer drive the linkage store, which suspends
+// follow while the user manually pages.
+function onPdfPageUpdate(page: number) {
+  linkage.setPdfPage(page);
+}
+
+// Always-visible layout readout so we can see actual pane widths from the
+// running app without opening devtools. Click to dump to the trace log.
+const layoutReadout = computed(() =>
+  `L ${layout.leftWidth.value} | C ${layout.centerWidth.value} | R ${layout.rightWidth.value} | B ${layout.bottomHeight.value}`,
+);
+function dumpLayout() {
+  trace(`layout: ${layoutReadout.value}`);
+}
+
+// LLM config badge — surfaces the active ccSwitch provider's model + vision
+// status. After the user switches providers in ccSwitch, they click the
+// reload button to refresh this; if the new model supports vision, sending
+// an image stops failing.
+const llm = useLlmConfig();
+onMounted(() => {
+  void llm.load();
+});
+async function reloadLlm() {
+  await llm.reload();
+  trace(`llm reload: model=${llm.config.value?.model} vision=${llm.config.value?.vision}`);
+}
+</script>
+
+<template>
+  <div class="app">
+    <header class="titlebar">
+      <span class="app-title">工程矩阵理论 · 学习</span>
+      <span v-if="linkage.followMode" class="badge follow-on">跟随模式</span>
+      <span v-else class="badge follow-off">已暂停跟随</span>
+      <span
+        v-if="llm.config.value"
+        class="llm-badge"
+        :class="{ 'vision-on': llm.config.value.vision, 'vision-off': !llm.config.value.vision }"
+        :title="`provider: ${llm.config.value.providerName} | base: ${llm.config.value.baseUrl} | vision: ${llm.config.value.vision}`"
+      >
+        {{ llm.config.value.model }}
+        <span class="vision-pill">{{ llm.config.value.vision ? '视觉' : '纯文本' }}</span>
+      </span>
+      <span v-else-if="llm.loading.value" class="llm-badge loading">读取模型…</span>
+      <span
+        v-if="llm.config.value"
+        class="llm-reload"
+        title="在 ccSwitch 切换 provider 后,点此重读"
+        data-action="reload-llm"
+        @click="reloadLlm"
+      >↻</span>
+      <span
+        class="layout-readout"
+        title="点击把布局状态写入日志"
+        @click="dumpLayout"
+      >{{ layoutReadout }}</span>
+    </header>
+
+    <div v-if="loadError" class="fatal">{{ loadError }}</div>
+    <div v-if="startupError" class="fatal">startup: {{ startupError }}</div>
+
+    <div ref="workspaceRef" class="workspace">
+      <div ref="panesRef" class="panes">
+        <aside
+          class="pane left"
+          :style="{ width: layout.leftWidth.value + 'px' }"
+        >
+          <IndexTree
+            :active-section="linkage.activeSection"
+            @select="onSelectSection"
+          />
+        </aside>
+        <Divider
+          pane="left"
+          :layout="layout"
+          :container-size="layout.containerWidth.value"
+        />
+
+        <main
+          class="pane center"
+          :style="{ width: layout.centerWidth.value + 'px' }"
+        >
+          <div class="pdf-toolbar">
+            <button
+              type="button"
+              data-action="pdf-prev"
+              :disabled="!pdfViewerRef || linkage.pdfPage <= 1"
+              @click="pdfViewerRef?.goPrev()"
+            >
+              ‹ 上一页
+            </button>
+            <span class="page-indicator">
+              第 {{ Math.max(1, linkage.pdfPage) }} 页
+              <span v-if="pdfViewerRef">/ {{ pdfViewerRef.getNumPages() }}</span>
+            </span>
+            <button
+              type="button"
+              data-action="pdf-next"
+              :disabled="!pdfViewerRef || linkage.pdfPage >= pdfViewerRef.getNumPages()"
+              @click="pdfViewerRef?.goNext()"
+            >
+              下一页 ›
+            </button>
+            <span class="toolbar-spacer" />
+            <button
+              type="button"
+              data-action="toggle-select"
+              :class="{ active: selectionMode }"
+              @click="toggleSelectionMode"
+            >
+              {{ selectionMode ? '取消框选' : '框选截图' }}
+            </button>
+            <span v-if="cropError" class="crop-error">{{ cropError }}</span>
+          </div>
+          <PdfViewer
+            v-if="pdfSrc"
+            ref="pdfViewerRef"
+            :src="pdfSrc"
+            :page="Math.max(1, linkage.pdfPage)"
+            :selection-mode="selectionMode"
+            @update:page="onPdfPageUpdate"
+            @select="onPdfSelect"
+            @select-cancel="onPdfSelectCancel"
+          />
+          <div v-else class="placeholder">PDF 加载中…</div>
+        </main>
+
+        <Divider
+          pane="right"
+          :layout="layout"
+          :container-size="layout.containerWidth.value"
+        />
+        <section
+          class="pane right"
+          :style="{ width: layout.rightWidth.value + 'px' }"
+        >
+          <div class="video-toolbar">
+            <span class="toolbar-spacer" />
+            <button
+              type="button"
+              data-action="capture-video-frame"
+              :disabled="!videoSrc"
+              title="截取当前视频画面作为问题附图"
+              @click="captureVideoFrame"
+            >
+              📷 截取当前帧
+            </button>
+          </div>
+          <VideoPlayer
+            v-if="videoSrc"
+            ref="videoPlayerRef"
+            :key="videoElKey"
+            :src="videoSrc"
+            :current-time="linkage.currentTime"
+            :playing="false"
+            @timeupdate="onTimeUpdate"
+          />
+          <div v-else class="placeholder">
+            点击左侧章节开始播放视频。
+          </div>
+          <div v-if="currentEpisode" class="episode-label">
+            {{ currentEpisode.title }}
+          </div>
+        </section>
+
+        <!-- Floating restore strip, visible only when center is collapsed. -->
+        <Divider
+          pane="center"
+          :layout="layout"
+          :container-size="layout.containerWidth.value"
+        />
+      </div>
+
+      <Divider
+        pane="bottom"
+        :layout="layout"
+        :container-size="layout.containerHeight.value"
+      />
+      <footer
+        class="chat-wrap"
+        :style="{ height: layout.bottomHeight.value + 'px' }"
+      >
+        <ChatPanel />
+      </footer>
+    </div>
+
+    <EpisodePicker
+      v-if="pendingPicker && indexStore.index"
+      :section-number="pendingPicker.sectionNumber"
+      :section-title="pendingPicker.sectionTitle"
+      :index="indexStore.index"
+      :options="pendingPicker.options"
+      @choose="jumpToLocation"
+      @cancel="cancelPicker"
+    />
+  </div>
+</template>
+
+<style>
+:root {
+  --bg: #1e1e22;
+  --panel: #2a2a30;
+  --border: #3a3a42;
+  --text: #e6e6e6;
+  --muted: #9a9aa4;
+  --accent: #6aa6ff;
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body,
+#app {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue",
+    sans-serif;
+}
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.titlebar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  -webkit-app-region: drag;
+}
+.app-title {
+  font-weight: 600;
+  font-size: 14px;
+}
+.badge {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 10px;
+}
+.follow-on {
+  background: rgba(106, 166, 255, 0.2);
+  color: var(--accent);
+}
+.follow-off {
+  background: rgba(200, 140, 60, 0.2);
+  color: #d9a45a;
+}
+.layout-readout {
+  font-size: 10px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  -webkit-app-region: no-drag;
+}
+.layout-readout:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text);
+}
+.llm-badge {
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+  padding: 2px 8px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.llm-badge.loading {
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.04);
+}
+.llm-badge.vision-on {
+  background: rgba(106, 166, 255, 0.18);
+  color: var(--accent);
+}
+.llm-badge.vision-off {
+  background: rgba(255, 160, 60, 0.16);
+  color: #d9a45a;
+}
+.llm-badge .vision-pill {
+  font-size: 9px;
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.25);
+}
+.llm-reload {
+  font-size: 13px;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.04);
+  -webkit-app-region: no-drag;
+}
+.llm-reload:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--text);
+}
+.workspace {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  position: relative; /* anchor for the floating center-restore strip */
+}
+.panes {
+  position: relative;
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+}
+.pane {
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--panel);
+}
+.pane.center {
+  flex-shrink: 0;
+}
+.pane.right {
+  display: flex;
+  flex-direction: column;
+}
+.pane.center {
+  display: flex;
+  flex-direction: column;
+}
+.pdf-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  background: #3d4147;
+  color: #eee;
+  flex-shrink: 0;
+}
+.pdf-toolbar button {
+  background: #4f555c;
+  color: #eee;
+  border: none;
+  border-radius: 4px;
+  padding: 4px 10px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.pdf-toolbar button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.pdf-toolbar button.active {
+  background: #ffd76a;
+  color: #1a1a1a;
+}
+.pdf-toolbar .toolbar-spacer {
+  flex: 1;
+}
+.pdf-toolbar .page-indicator {
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+.crop-error {
+  font-size: 12px;
+  color: #ff8080;
+}
+.video-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  background: #3d4147;
+  color: #eee;
+  flex-shrink: 0;
+}
+.video-toolbar button {
+  background: #4f555c;
+  color: #eee;
+  border: none;
+  border-radius: 4px;
+  padding: 4px 10px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.video-toolbar button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.video-toolbar .toolbar-spacer {
+  flex: 1;
+}
+.placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--muted);
+  font-size: 13px;
+  padding: 20px;
+  text-align: center;
+}
+.episode-label {
+  padding: 6px 10px;
+  font-size: 11px;
+  color: var(--muted);
+  border-top: 1px solid var(--border);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chat-wrap {
+  flex-shrink: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.fatal {
+  padding: 10px 14px;
+  background: #5a2020;
+  color: #ffd0d0;
+}
+</style>

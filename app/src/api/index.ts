@@ -1,0 +1,107 @@
+// Typed wrappers around the Tauri backend commands. Centralizing invoke()
+// calls here keeps stores/components free of command-name strings and makes
+// the API surface mockable in tests.
+
+import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { Index } from "../lib/segmentQuery";
+
+export type { Index };
+
+export type AssetKind = "pdf" | "video" | "transcript";
+
+export interface LlmConfig {
+  providerName: string;
+  baseUrl: string;
+  model: string;
+  hasToken: boolean;
+  vision: boolean;
+}
+
+export interface ManualOverride {
+  enabled: boolean;
+  baseUrl: string;
+  model: string;
+  token?: string;
+  vision: boolean;
+  providerName: string;
+}
+
+export interface ChatImage {
+  mediaType: string;
+  dataBase64: string;
+}
+
+export interface ChatRequest {
+  question: string;
+  transcriptContext?: string | null;
+  images?: ChatImage[];
+}
+
+export type ChatEvent =
+  | { type: "chunk"; text: string }
+  | { type: "truncated" }
+  | { type: "done" }
+  | { type: "error"; message: string };
+
+export function loadIndex(): Promise<Index> {
+  return invoke<Index>("load_index");
+}
+
+export async function resolveAsset(
+  kind: AssetKind,
+  filename: string,
+): Promise<string> {
+  const resolved = await invoke<string>("resolve_asset", { kind, filename });
+  // Videos are served over a loopback HTTP server (WKWebView can't stream
+  // large files over the asset:// custom scheme). HTTP URLs are used as-is;
+  // filesystem paths are wrapped with convertFileSrc().
+  if (/^https?:\/\//i.test(resolved)) return resolved;
+  return convertFileSrc(resolved);
+}
+
+export function getTranscriptWindow(
+  episodeId: string,
+  centerSec: number,
+  beforeSec: number,
+  afterSec: number,
+): Promise<string> {
+  return invoke<string>("get_transcript_window", {
+    episodeId,
+    centerSec,
+    beforeSec,
+    afterSec,
+  });
+}
+
+export function getLlmConfig(): Promise<LlmConfig> {
+  return invoke<LlmConfig>("get_llm_config");
+}
+
+export function reloadLlmConfig(): Promise<LlmConfig> {
+  return invoke<LlmConfig>("reload_llm_config");
+}
+
+export function saveManualOverride(
+  overrideCfg: ManualOverride,
+): Promise<LlmConfig> {
+  return invoke<LlmConfig>("save_manual_override", { overrideCfg });
+}
+
+export function chat(request: ChatRequest): Promise<void> {
+  return invoke<void>("chat", { request });
+}
+
+export function toAssetUrl(absolutePath: string): string {
+  return convertFileSrc(absolutePath);
+}
+
+/**
+ * Subscribes to streaming chat events. Returns an unlisten function to call
+ * on teardown.
+ */
+export async function onChatEvent(
+  handler: (event: ChatEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<ChatEvent>("chat://event", (e) => handler(e.payload));
+}

@@ -1,0 +1,201 @@
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct Segment {
+    pub start: f64,
+    pub end: f64,
+    #[serde(default)]
+    pub text: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Transcript {
+    #[serde(default)]
+    pub segments: Vec<Segment>,
+}
+
+impl Transcript {
+    pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
+        // Whisper/faster-whisper serialize non-finite floats as bare
+        // `NaN`/`Infinity`/`-Infinity`, which are not valid JSON and make
+        // serde_json fail. We don't use those fields, so replace the bare
+        // tokens with `null` before parsing. We only match them as JSON values
+        // (i.e. after a `:` or `,` and optional whitespace) to avoid touching
+        // the literal letters inside strings.
+        let bytes = json.as_bytes();
+        let tokens: [(&[u8], &[u8]); 3] = [
+            (b"-Infinity", b"null"),
+            (b"Infinity", b"null"),
+            (b"NaN", b"null"),
+        ];
+        let mut cleaned: Vec<u8> = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            let mut matched = None;
+            // Only attempt a match at a position that could begin a JSON
+            // number/value token.
+            if matches!(bytes[i], b'N' | b'I' | b'-') {
+                for (tok, rep) in &tokens {
+                    if bytes[i..].starts_with(tok) {
+                        // Must look like a JSON value: preceded by `:` or `,`
+                        // (skipping whitespace), and followed by a terminator.
+                        let before_ok = {
+                            let mut j = i;
+                            loop {
+                                if j == 0 {
+                                    break true;
+                                }
+                                j -= 1;
+                                match bytes[j] {
+                                    b' ' | b'\t' | b'\n' | b'\r' => continue,
+                                    b':' | b',' | b'[' => break true,
+                                    _ => break false,
+                                }
+                            }
+                        };
+                        let after = i + tok.len();
+                        let after_ok = after >= bytes.len()
+                            || matches!(
+                                bytes[after],
+                                b',' | b'}' | b']' | b' ' | b'\n' | b'\r' | b'\t'
+                            );
+                        if before_ok && after_ok {
+                            matched = Some((tok.len(), rep));
+                            break;
+                        }
+                    }
+                }
+            }
+            if let Some((len, rep)) = matched {
+                cleaned.extend_from_slice(rep);
+                i += len;
+            } else {
+                cleaned.push(bytes[i]);
+                i += 1;
+            }
+        }
+        serde_json::from_slice(&cleaned)
+    }
+
+    /// Concatenates the text of every segment overlapping the half-open
+    /// window [center - before, center + after).
+    ///
+    /// A segment [start, end) overlaps [lo, hi) when start < hi && end > lo.
+    /// Zero-length segments (end <= start) never contribute.
+    pub fn window_text(&self, center: f64, before: f64, after: f64) -> String {
+        let lo = center - before;
+        let hi = center + after;
+        let mut out = String::new();
+        for seg in &self.segments {
+            if seg.end > seg.start && seg.start < hi && seg.end > lo {
+                out.push_str(&seg.text);
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seg(start: f64, end: f64, text: &str) -> Segment {
+        Segment {
+            start,
+            end,
+            text: text.to_string(),
+        }
+    }
+
+    fn transcript() -> Transcript {
+        Transcript {
+            segments: vec![
+                seg(0.0, 10.0, "alpha "),
+                seg(10.0, 20.0, "beta "),
+                seg(20.0, 30.0, "gamma "),
+                seg(30.0, 30.0, ""), // zero-length, should be ignored
+            ],
+        }
+    }
+
+    #[test]
+    fn parses_minimal_result_json() {
+        let json = r#"{
+            "text": "ignored",
+            "language": "zh",
+            "segments": [
+                {"start": 0.0, "end": 5.0, "text": "hi "},
+                {"start": 5.0, "end": 9.0, "text": "there"}
+            ]
+        }"#;
+        let t = Transcript::from_json(json).expect("parse");
+        assert_eq!(t.segments.len(), 2);
+        assert_eq!(t.segments[0].text, "hi ");
+        assert_eq!(t.segments[1].end, 9.0);
+    }
+
+    #[test]
+    fn tolerates_bare_nan_emitted_by_whisper() {
+        // faster-whisper/whisper serialize float NaN as bare `NaN`, which is
+        // not valid JSON. We only need start/end/text, so sanitize it away.
+        let json = r#"{
+            "segments": [
+                {"start": 1.0, "end": 2.0, "text": "ok",
+                 "avg_logprob": NaN, "no_speech_prob": -Infinity}
+            ]
+        }"#;
+        let t = Transcript::from_json(json).expect("parse with NaN");
+        assert_eq!(t.segments.len(), 1);
+        assert_eq!(t.segments[0].text, "ok");
+    }
+
+    #[test]
+    fn returns_segments_overlapping_window_around_center() {
+        // center 15, ±5s -> window [10, 20): the "beta" segment only
+        let out = transcript().window_text(15.0, 5.0, 5.0);
+        assert_eq!(out, "beta ");
+    }
+
+    #[test]
+    fn includes_segments_that_partially_overlap_window_edges() {
+        // center 10, ±2s -> window [8, 12): "alpha" (ends at 10, but overlap
+        // on [8,10)) and "beta" (starts at 10, overlap on [10,12))
+        let out = transcript().window_text(10.0, 2.0, 2.0);
+        assert_eq!(out, "alpha beta ");
+    }
+
+    #[test]
+    fn zero_radius_returns_only_the_segment_containing_center() {
+        // window [20, 20) is empty -> no segment overlaps
+        let out = transcript().window_text(20.0, 0.0, 0.0);
+        assert_eq!(out, "");
+    }
+
+    #[test]
+    fn window_before_all_segments_returns_empty() {
+        let out = transcript().window_text(-100.0, 1.0, 1.0);
+        assert_eq!(out, "");
+    }
+
+    #[test]
+    fn window_after_all_segments_returns_empty() {
+        let out = transcript().window_text(100.0, 1.0, 1.0);
+        assert_eq!(out, "");
+    }
+
+    #[test]
+    fn ignores_zero_length_segments() {
+        // A zero-length segment [10,10) sits between "alpha" [0,10) and
+        // "beta" [10,20). The window [8,12) overlaps both real segments; the
+        // zero-length one must contribute nothing (no panic, no empty text).
+        let t = Transcript {
+            segments: vec![
+                seg(0.0, 10.0, "alpha "),
+                seg(10.0, 10.0, "SHOULD NOT APPEAR"),
+                seg(10.0, 20.0, "beta "),
+            ],
+        };
+        let out = t.window_text(10.0, 2.0, 2.0);
+        assert_eq!(out, "alpha beta ");
+    }
+}

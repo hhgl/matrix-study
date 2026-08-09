@@ -1,0 +1,198 @@
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { setActivePinia, createPinia } from "pinia";
+import { useChatStore } from "./chat";
+import type { ChatEvent } from "../api";
+
+// Captured event handler so tests can drive the stream.
+let emitEvent: ((e: ChatEvent) => void) | null = null;
+
+const chatMock = vi.fn();
+const windowMock = vi.fn();
+const onChatEventMock = vi.fn((handler: (e: ChatEvent) => void) => {
+  emitEvent = handler;
+  return Promise.resolve(() => {
+    emitEvent = null;
+  });
+});
+
+beforeEach(() => {
+  setActivePinia(createPinia());
+  chatMock.mockReset();
+  windowMock.mockReset();
+  onChatEventMock.mockClear();
+  emitEvent = null;
+  // Default: transcript window returns some context.
+  windowMock.mockResolvedValue("附近的转写文本");
+});
+
+function makeStore(opts?: { autoContext?: boolean }) {
+  const store = useChatStore();
+  store.bindBackend({
+    chat: chatMock,
+    getTranscriptWindow: windowMock,
+    onChatEvent: onChatEventMock,
+  });
+  store.setPlayback(() => ({ episodeId: "p03", currentTime: 120 }));
+  if (opts?.autoContext === false) store.autoContext = false;
+  // Subscribe to the event stream so emitEvent is wired before assertions.
+  void store.connect();
+  return store;
+}
+
+describe("useChatStore", () => {
+  it("starts with no messages and not streaming", () => {
+    const store = makeStore();
+    expect(store.messages).toEqual([]);
+    expect(store.streaming).toBe(false);
+    expect(store.error).toBe("");
+  });
+
+  it("appends a user message and an empty assistant message when sending", async () => {
+    const store = makeStore();
+    chatMock.mockResolvedValue(undefined);
+    const p = store.send("什么是秩?");
+    expect(store.messages[0]).toEqual({ role: "user", text: "什么是秩?" });
+    expect(store.messages[1]).toEqual({ role: "assistant", text: "" });
+    expect(store.streaming).toBe(true);
+    await p;
+  });
+
+  it("fetches a ±2-minute transcript window around the playhead and passes it to chat", async () => {
+    const store = makeStore();
+    chatMock.mockResolvedValue(undefined);
+    await store.send("讲一下?");
+    expect(windowMock).toHaveBeenCalledWith("p03", 120, 120, 120);
+    expect(chatMock).toHaveBeenCalledWith({
+      question: "讲一下?",
+      transcriptContext: "附近的转写文本",
+      images: [],
+    });
+  });
+
+  it("omits transcript context when autoContext is off", async () => {
+    const store = makeStore({ autoContext: false });
+    chatMock.mockResolvedValue(undefined);
+    await store.send("讲一下?");
+    expect(windowMock).not.toHaveBeenCalled();
+    expect(chatMock).toHaveBeenCalledWith({
+      question: "讲一下?",
+      transcriptContext: null,
+      images: [],
+    });
+  });
+
+  it("sends without context when there is no active episode", async () => {
+    const store = makeStore();
+    store.setPlayback(() => ({ episodeId: "", currentTime: 0 }));
+    chatMock.mockResolvedValue(undefined);
+    await store.send("hello");
+    expect(windowMock).not.toHaveBeenCalled();
+    expect(chatMock).toHaveBeenCalledWith({
+      question: "hello",
+      transcriptContext: null,
+      images: [],
+    });
+  });
+
+  it("accumulates streaming chunks into the assistant message", async () => {
+    const store = makeStore();
+    chatMock.mockResolvedValue(undefined);
+    const p = store.send("问题");
+    emitEvent!({ type: "chunk", text: "秩是" });
+    emitEvent!({ type: "chunk", text: "矩阵非零子式的最高阶数。" });
+    emitEvent!({ type: "done" });
+    await p;
+    expect(store.streaming).toBe(false);
+    expect(store.messages[1].text).toBe("秩是矩阵非零子式的最高阶数。");
+  });
+
+  it("marks the assistant message truncated when the output cap is hit", async () => {
+    const store = makeStore();
+    chatMock.mockResolvedValue(undefined);
+    const p = store.send("推导");
+    emitEvent!({ type: "chunk", text: "于是 " });
+    emitEvent!({ type: "truncated" });
+    // truncated arrives before done; streaming continues until done.
+    expect(store.streaming).toBe(true);
+    expect(store.messages[1].truncated).toBe(true);
+    emitEvent!({ type: "done" });
+    await p;
+    expect(store.streaming).toBe(false);
+    expect(store.messages[1].text).toBe("于是 ");
+  });
+
+  it("surfaces an error event and stops streaming", async () => {
+    const store = makeStore();
+    chatMock.mockResolvedValue(undefined);
+    const p = store.send("问题");
+    emitEvent!({ type: "error", message: "HTTP 401" });
+    await p;
+    expect(store.streaming).toBe(false);
+    expect(store.error).toBe("HTTP 401");
+  });
+
+  it("does not send an empty question", async () => {
+    const store = makeStore();
+    await store.send("   ");
+    expect(chatMock).not.toHaveBeenCalled();
+    expect(store.messages).toEqual([]);
+  });
+
+  it("clear() empties messages and error", async () => {
+    const store = makeStore();
+    chatMock.mockResolvedValue(undefined);
+    const p = store.send("q");
+    emitEvent!({ type: "error", message: "x" });
+    await p;
+    store.clear();
+    expect(store.messages).toEqual([]);
+    expect(store.error).toBe("");
+  });
+
+  describe("pending images (PDF box-select attachments)", () => {
+    it("starts with no pending images", () => {
+      const store = makeStore();
+      expect(store.pendingImages).toEqual([]);
+    });
+
+    it("adds and removes pending images in order", () => {
+      const store = makeStore();
+      store.addPendingImage({ mediaType: "image/png", dataBase64: "AAA" });
+      store.addPendingImage({ mediaType: "image/png", dataBase64: "BBB" });
+      expect(store.pendingImages.map((i) => i.dataBase64)).toEqual(["AAA", "BBB"]);
+      store.removePendingImage(0);
+      expect(store.pendingImages.map((i) => i.dataBase64)).toEqual(["BBB"]);
+    });
+
+    it("ignores out-of-range removal indices", () => {
+      const store = makeStore();
+      store.addPendingImage({ mediaType: "image/png", dataBase64: "X" });
+      store.removePendingImage(5);
+      expect(store.pendingImages.length).toBe(1);
+    });
+
+    it("attaches pending images to the next send and clears them", async () => {
+      const store = makeStore();
+      store.addPendingImage({ mediaType: "image/png", dataBase64: "shot1" });
+      chatMock.mockResolvedValue(undefined);
+      await store.send("解释下这个公式");
+      expect(chatMock).toHaveBeenCalledWith({
+        question: "解释下这个公式",
+        transcriptContext: "附近的转写文本",
+        images: [{ mediaType: "image/png", dataBase64: "shot1" }],
+      });
+      expect(store.pendingImages).toEqual([]);
+    });
+
+    it("sends even when there are no pending images", async () => {
+      const store = makeStore();
+      chatMock.mockResolvedValue(undefined);
+      await store.send("纯文本问题");
+      expect(chatMock).toHaveBeenCalledWith({
+        question: "纯文本问题",
+        transcriptContext: "附近的转写文本",
+        images: [],
+      });
+    });
+  });
+});

@@ -1,0 +1,394 @@
+<script setup lang="ts">
+// Bottom chat panel. Sends questions to the LLM with an auto-attached ±2-minute
+// transcript window (managed by the chat store) and streams the assistant reply
+// into a bubble. The store is connected to backend events on mount.
+
+import { ref, computed, onMounted, nextTick, watch } from "vue";
+import { useChatStore } from "../stores/chat";
+import { renderMarkdown } from "../lib/renderMarkdown";
+
+const chat = useChatStore();
+
+const draft = ref("");
+const listRef = ref<HTMLElement | null>(null);
+
+onMounted(() => {
+  void chat.connect();
+});
+
+const canSend = computed(
+  () => draft.value.trim().length > 0 && !chat.streaming,
+);
+
+async function send() {
+  const text = draft.value;
+  if (!text.trim() || chat.streaming) return;
+  draft.value = "";
+  await chat.send(text);
+}
+
+// Memoized per-message: markdown -> HTML. Re-derives whenever the underlying
+// text changes (so streaming chunks re-render progressively).
+const mdCache = new WeakMap<object, { text: string; html: string }>();
+function htmlFor(text: string, key: object): string {
+  const cached = mdCache.get(key);
+  if (cached && cached.text === text) return cached.html;
+  const html = renderMarkdown(text);
+  mdCache.set(key, { text, html });
+  return html;
+}
+
+function onKeydown(e: KeyboardEvent) {
+  // Enter sends; Shift/Ctrl/Cmd+Enter inserts a newline (handled natively).
+  if (e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
+    e.preventDefault();
+    void send();
+  }
+}
+
+// Keep the latest message in view as chunks stream in.
+watch(
+  () => chat.messages.map((m) => m.text).join("|"),
+  async () => {
+    await nextTick();
+    if (listRef.value) listRef.value.scrollTop = listRef.value.scrollHeight;
+  },
+);
+</script>
+
+<template>
+  <div class="chat-panel">
+    <div class="chat-head">
+      <span class="chat-title">课程问答</span>
+      <label class="ctx-toggle" title="提问时自动附带当前播放位置前后 2 分钟转写">
+        <input type="checkbox" v-model="chat.autoContext" />
+        附带 ±2 分钟转写
+      </label>
+      <button
+        v-if="chat.messages.length"
+        class="clear-btn"
+        data-action="clear"
+        @click="chat.clear()"
+      >
+        清空
+      </button>
+    </div>
+
+    <div ref="listRef" class="chat-messages" data-role="messages">
+      <div v-if="!chat.messages.length" class="chat-hint">
+        暂停视频后在这里提问。问题会自动附带当前播放位置前后约 2 分钟的讲课转写作为上下文。也可以在 PDF 上「框选截图」把题图附在问题里。
+      </div>
+      <div
+        v-for="(m, i) in chat.messages"
+        :key="i"
+        class="bubble"
+        :class="m.role"
+        :data-role="m.role"
+      >
+        <span v-if="m.role === 'user'" class="who">我</span>
+        <span v-else class="who">助教</span>
+        <span
+          v-if="m.role === 'user'"
+          class="text"
+          data-role="user-text"
+        >{{ m.text }}</span>
+        <div
+          v-else
+          class="text md"
+          data-role="md-text"
+          v-html="htmlFor(m.text, m)"
+        ></div>
+        <div
+          v-if="m.role === 'assistant' && m.truncated"
+          class="truncated-note"
+          data-role="truncated"
+        >
+          ⚠ 回答因达到输出长度上限被截断，可能不完整。
+        </div>
+        <span
+          v-if="chat.streaming && i === chat.messages.length - 1 && m.role === 'assistant'"
+          class="caret"
+        >▍</span>
+      </div>
+      <div v-if="chat.error" class="bubble error" data-role="error">
+        {{ chat.error }}
+      </div>
+    </div>
+
+    <div
+      v-if="chat.pendingImages.length"
+      class="pending-images"
+      data-test="pending-images"
+    >
+      <div
+        v-for="(img, i) in chat.pendingImages"
+        :key="i"
+        class="pending-image"
+        data-test="pending-image"
+      >
+        <img
+          :src="`data:${img.mediaType};base64,${img.dataBase64}`"
+          :alt="`附件 ${i + 1}`"
+        />
+        <button
+          type="button"
+          data-action="remove-pending-image"
+          :title="`删除附件 ${i + 1}`"
+          @click="chat.removePendingImage(i)"
+        >×</button>
+      </div>
+      <span class="pending-images-hint">随下一条消息发送</span>
+    </div>
+
+    <div class="chat-input">
+      <textarea
+        v-model="draft"
+        rows="2"
+        placeholder="向助教提问…(Enter 发送,Shift+Enter 换行)"
+        @keydown="onKeydown"
+      />
+      <button
+        data-action="send"
+        :disabled="!canSend"
+        @click="send"
+      >
+        {{ chat.streaming ? "回答中…" : "发送" }}
+      </button>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.chat-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+}
+.chat-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+}
+.chat-title {
+  font-weight: 600;
+  color: var(--text);
+}
+.ctx-toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+.clear-btn {
+  margin-left: auto;
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.clear-btn:hover {
+  color: var(--text);
+}
+.chat-messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.chat-hint {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.bubble {
+  max-width: 85%;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+.bubble.user {
+  white-space: pre-wrap; /* keep user-typed newlines verbatim */
+}
+.bubble.user {
+  align-self: flex-end;
+  background: rgba(106, 166, 255, 0.18);
+  color: var(--text);
+}
+.bubble.assistant {
+  align-self: flex-start;
+  background: #33343b;
+  color: var(--text);
+}
+.bubble.error {
+  align-self: stretch;
+  background: rgba(170, 40, 40, 0.25);
+  color: #ffb4b4;
+}
+.truncated-note {
+  margin-top: 6px;
+  font-size: 11px;
+  color: #ffd76a;
+  opacity: 0.9;
+}
+.who {
+  display: block;
+  font-size: 10px;
+  opacity: 0.6;
+  margin-bottom: 2px;
+}
+.bubble.assistant .text.md {
+  /* Inline-rendered HTML from Markdown; preserve newlines from <pre> and KaTeX. */
+  font-size: 13px;
+  line-height: 1.55;
+  word-break: break-word;
+}
+.bubble.assistant .text.md :deep(p) {
+  margin: 0 0 6px;
+}
+.bubble.assistant .text.md :deep(p:last-child) {
+  margin-bottom: 0;
+}
+.bubble.assistant .text.md :deep(ul),
+.bubble.assistant .text.md :deep(ol) {
+  margin: 4px 0 6px;
+  padding-left: 1.4em;
+}
+.bubble.assistant .text.md :deep(li) {
+  margin: 2px 0;
+}
+.bubble.assistant .text.md :deep(a) {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.bubble.assistant .text.md :deep(code) {
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+  font-size: 12px;
+  background: rgba(255, 255, 255, 0.06);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+.bubble.assistant .text.md :deep(pre) {
+  background: #1a1a1f;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  overflow-x: auto;
+  margin: 6px 0;
+}
+.bubble.assistant .text.md :deep(pre code) {
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+  font-size: 12px;
+}
+/* KaTeX on the dark theme: nudge color so it doesn't look washed out. */
+.bubble.assistant .text.md :deep(.katex) {
+  color: var(--text);
+  font-size: 0.95em;
+}
+.bubble.assistant .text.md :deep(.katex-display) {
+  margin: 8px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.caret {
+  animation: blink 1s steps(2) infinite;
+}
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+.chat-input {
+  display: flex;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+}
+textarea {
+  flex: 1;
+  resize: none;
+  background: #1a1a1f;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px 9px;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+}
+textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.chat-input button {
+  align-self: stretch;
+  background: var(--accent);
+  color: #0e1320;
+  border: none;
+  border-radius: 6px;
+  padding: 0 16px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.chat-input button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.pending-images {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border);
+  background: #1a1a1f;
+}
+.pending-image {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  overflow: hidden;
+  background: #000;
+}
+.pending-image img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.pending-image button {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 18px;
+  height: 18px;
+  border-radius: 9px;
+  border: none;
+  background: rgba(0, 0, 0, 0.7);
+  color: #fff;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+}
+.pending-images-hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+</style>

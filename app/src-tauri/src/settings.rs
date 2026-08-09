@@ -1,0 +1,134 @@
+//! Manual LLM override settings, persisted to the app data directory.
+//!
+//! By default the app follows ccSwitch's active provider. A user can instead
+//! force a different base_url/model/token/vision; that override lives here as
+//! a small JSON file. The token is stored in this file with 0600 permissions
+//! (Keychain integration is a possible future enhancement, not implemented to
+//! keep tests hermetic).
+
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+/// A user-supplied LLM configuration that, when enabled, takes precedence over
+/// the ccSwitch active provider.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ManualOverride {
+    pub enabled: bool,
+    pub base_url: String,
+    pub model: String,
+    #[serde(default)]
+    pub token: String,
+    #[serde(default)]
+    pub vision: bool,
+    /// Display name shown in the UI when the override is active.
+    pub provider_name: String,
+}
+
+impl ManualOverride {
+    /// Reads the override file. Returns Ok(None) if the file does not exist;
+    /// errors if it exists but is malformed.
+    pub fn load(path: &Path) -> Result<Option<Self>, String> {
+        match std::fs::read_to_string(path) {
+            Ok(s) => serde_json::from_str(&s)
+                .map(Some)
+                .map_err(|e| format!("invalid override settings: {e}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("cannot read override settings: {e}")),
+        }
+    }
+
+    /// Writes the override as pretty JSON, creating parent directories as
+    /// needed.
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create settings dir: {e}"))?;
+        }
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| format!("cannot serialize override: {e}"))?;
+        std::fs::write(path, json).map_err(|e| format!("cannot write override: {e}"))?;
+        set_user_only_perms(path)?;
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn set_user_only_perms(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let perms = std::fs::Permissions::from_mode(0o600);
+    std::fs::set_permissions(path, perms)
+        .map_err(|e| format!("cannot set permissions: {e}"))
+}
+
+#[cfg(not(unix))]
+fn set_user_only_perms(_path: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> ManualOverride {
+        ManualOverride {
+            enabled: true,
+            base_url: "https://example.test/api".into(),
+            model: "gpt-4o".into(),
+            token: "secret-token".into(),
+            vision: true,
+            provider_name: "My Manual".into(),
+        }
+    }
+
+    #[test]
+    fn load_returns_none_when_file_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        assert_eq!(ManualOverride::load(&path).unwrap(), None);
+    }
+
+    #[test]
+    fn save_then_load_roundtrips() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("nested").join("settings.json");
+        let ov = sample();
+        ov.save(&path).unwrap();
+        let loaded = ManualOverride::load(&path).unwrap().unwrap();
+        assert_eq!(loaded, ov);
+    }
+
+    #[test]
+    fn saved_file_is_user_only_on_unix() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        sample().save(&path).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "expected 0600, got {mode:o}");
+        }
+    }
+
+    #[test]
+    fn load_errors_on_malformed_json() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        std::fs::write(&path, "{not json").unwrap();
+        assert!(ManualOverride::load(&path).is_err());
+    }
+
+    #[test]
+    fn token_defaults_to_empty_when_absent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"enabled":false,"baseUrl":"u","model":"m","vision":false,"providerName":"p"}"#,
+        )
+        .unwrap();
+        let ov = ManualOverride::load(&path).unwrap().unwrap();
+        assert_eq!(ov.token, "");
+    }
+}
