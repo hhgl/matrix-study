@@ -158,8 +158,11 @@ impl AppState {
     /// Returns the effective LLM config (ccSwitch active provider, merged with
     /// any enabled manual override), without exposing the token.
     pub fn llm_config(&self) -> Result<LlmConfig, String> {
-        let provider = self.effective_provider()?;
         let vision = self.manual_override_vision();
+        if let Some(p) = self.last_selection_snapshot() {
+            return Ok(p.to_public(vision));
+        }
+        let provider = self.effective_provider()?;
         Ok(provider.to_public(vision))
     }
 
@@ -741,5 +744,30 @@ mod tests {
         let result = state.next_endpoint();
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("no providers configured"));
+    }
+
+    #[test]
+    fn llm_config_uses_last_selection_when_set() {
+        let f = setup();
+        // Before any chat, last_selection is None → ccSwitch config wins.
+        let cfg0 = f.state.llm_config().unwrap();
+        assert_eq!(cfg0.provider_name, "ccswitch-provider");
+
+        // After we record a failover selection, the badge reflects that.
+        let p = ActiveProvider {
+            provider_name: "doubao-seed-2.0-lite".into(),
+            base_url: "https://ark/api".into(),
+            model: "doubao-seed-2.0-lite".into(),
+            auth_token: "tok-d".into(),
+        };
+        f.state.set_last_selection(p);
+        let cfg1 = f.state.llm_config().unwrap();
+        assert_eq!(cfg1.provider_name, "doubao-seed-2.0-lite");
+        assert_eq!(cfg1.model, "doubao-seed-2.0-lite");
+        // has_token must remain true (token presence is not exposed).
+        assert!(cfg1.has_token);
+        // The serialized JSON must NOT include the token.
+        let json = serde_json::to_string(&cfg1).unwrap();
+        assert!(!json.contains("tok-d"));
     }
 }
