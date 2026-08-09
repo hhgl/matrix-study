@@ -1,6 +1,7 @@
 mod ccs;
 mod commands;
 mod config;
+pub mod failover;
 mod llm;
 mod media;
 /// Public so the integration test in `tests/` can validate the shipped
