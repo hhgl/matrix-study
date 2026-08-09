@@ -260,6 +260,7 @@ mod tests {
             token: "manual-token".into(),
             vision: true,
             provider_name: "Manual".into(),
+            failover: None,
         };
         let p = resolve_provider(base_provider(), Some(ov));
         assert_eq!(p.provider_name, "ccswitch-provider");
@@ -276,6 +277,7 @@ mod tests {
             token: "manual-token".into(),
             vision: true,
             provider_name: "My Manual".into(),
+            failover: None,
         };
         let p = resolve_provider(base_provider(), Some(ov));
         assert_eq!(p.provider_name, "My Manual");
@@ -294,6 +296,7 @@ mod tests {
             token: "".into(),
             vision: true,
             provider_name: "Key from ccSwitch".into(),
+            failover: None,
         };
         let p = resolve_provider(base_provider(), Some(ov));
         assert_eq!(p.auth_token, "ccswitch-token");

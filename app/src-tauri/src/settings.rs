@@ -23,6 +23,11 @@ pub struct ManualOverride {
     pub vision: bool,
     /// Display name shown in the UI when the override is active.
     pub provider_name: String,
+    /// Optional failover chain (up to two providers). When present and
+    /// non-empty, `chat` rotates across these providers on error instead of
+    /// using the single (ccSwitch + override-derived) provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failover: Option<crate::failover::FailoverConfig>,
 }
 
 impl ManualOverride {
@@ -78,6 +83,7 @@ mod tests {
             token: "secret-token".into(),
             vision: true,
             provider_name: "My Manual".into(),
+            failover: None,
         }
     }
 
@@ -130,5 +136,62 @@ mod tests {
         .unwrap();
         let ov = ManualOverride::load(&path).unwrap().unwrap();
         assert_eq!(ov.token, "");
+    }
+
+    #[test]
+    fn failover_round_trips_through_save_and_load() {
+        use crate::failover::{FailoverConfig, FailoverProvider};
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        let ov = ManualOverride {
+            enabled: true,
+            base_url: "https://manual/api".into(),
+            model: "gpt-4o".into(),
+            token: "secret".into(),
+            vision: true,
+            provider_name: "Manual".into(),
+            failover: Some(FailoverConfig {
+                providers: vec![
+                    FailoverProvider {
+                        name: "minimax-m3".into(),
+                        base_url: "https://minimax/api".into(),
+                        auth_token: "tok-1".into(),
+                        model: "minimax-m3".into(),
+                        vision: true,
+                    },
+                    FailoverProvider {
+                        name: "doubao-seed-2.0-lite".into(),
+                        base_url: "https://ark/api".into(),
+                        auth_token: "tok-2".into(),
+                        model: "doubao-seed-2.0-lite".into(),
+                        vision: true,
+                    },
+                ],
+            }),
+        };
+        ov.save(&path).unwrap();
+        let loaded = ManualOverride::load(&path).unwrap().unwrap();
+        assert_eq!(loaded, ov);
+    }
+
+    #[test]
+    fn failover_defaults_to_none_when_field_absent() {
+        use crate::failover::FailoverConfig;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"enabled":false,"baseUrl":"u","model":"m","vision":false,"providerName":"p"}"#,
+        )
+        .unwrap();
+        let ov = ManualOverride::load(&path).unwrap().unwrap();
+        assert_eq!(ov.failover, None);
+        // And the round-trip preserves the None
+        ov.save(&path).unwrap();
+        let reloaded = ManualOverride::load(&path).unwrap().unwrap();
+        assert_eq!(reloaded.failover, None);
+        assert!(reloaded.failover.is_none());
+        // Confirm the file still parses cleanly even when FailoverConfig::default() is used
+        let _ = FailoverConfig::default();
     }
 }

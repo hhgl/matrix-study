@@ -345,6 +345,7 @@ mod tests {
             token: "manual-token".into(),
             vision: true,
             provider_name: "Manual".into(),
+            failover: None,
         };
         f.state.save_manual_override(&ov).unwrap();
         let cfg = f.state.llm_config().unwrap();
@@ -364,6 +365,7 @@ mod tests {
                 token: String::new(),
                 vision: false,
                 provider_name: String::new(),
+                failover: None,
             })
             .unwrap();
         assert!(f.tmp.path().join("appdata").join("settings.json").exists());
@@ -388,6 +390,7 @@ mod tests {
             token: "t".into(),
             vision: true,
             provider_name: "M".into(),
+            failover: None,
         };
         f.state.save_manual_override(&ov).unwrap();
         let ep = f.state.chat_endpoint().unwrap();
