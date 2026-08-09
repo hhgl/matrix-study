@@ -193,6 +193,42 @@ impl AppState {
             .map_err(|e| format!("cannot read manual override: {e}"))?;
         Ok(config::resolve_provider(ccswitch, ov))
     }
+
+    /// Returns up to two providers in the order they should be tried. When
+    /// the saved override has a non-empty `failover.providers` list, that
+    /// list is used verbatim (capped at two entries). Otherwise the legacy
+    /// single-provider resolution (ccSwitch + manual override) is used.
+    pub fn effective_providers(&self) -> Vec<ActiveProvider> {
+        if let Some(providers) = self.load_failover_providers() {
+            return providers;
+        }
+        match self.effective_provider() {
+            Ok(p) => vec![p],
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// Reads `settings.json` for a non-empty `failover.providers` array and
+    /// converts each entry into an `ActiveProvider`. Returns None when the
+    /// override is missing, has no failover block, or the failover list is
+    /// empty.
+    fn load_failover_providers(&self) -> Option<Vec<ActiveProvider>> {
+        let ov = ManualOverride::load(&self.override_path()).ok().flatten()?;
+        let cfg = ov.failover?;
+        if cfg.providers.is_empty() {
+            return None;
+        }
+        let mut out: Vec<ActiveProvider> = Vec::with_capacity(2.min(cfg.providers.len()));
+        for p in cfg.providers.into_iter().take(2) {
+            out.push(ActiveProvider {
+                provider_name: p.name,
+                base_url: p.base_url,
+                model: p.model,
+                auth_token: p.auth_token,
+            });
+        }
+        Some(out)
+    }
 }
 
 #[cfg(test)]
@@ -395,5 +431,95 @@ mod tests {
         f.state.save_manual_override(&ov).unwrap();
         let ep = f.state.chat_endpoint().unwrap();
         assert_eq!(ep.vision, true);
+    }
+
+    #[test]
+    fn effective_providers_uses_failover_when_configured() {
+        use crate::failover::{FailoverConfig, FailoverProvider};
+        let f = setup();
+        let ov = ManualOverride {
+            enabled: false,
+            base_url: String::new(),
+            model: String::new(),
+            token: String::new(),
+            vision: false,
+            provider_name: String::new(),
+            failover: Some(FailoverConfig {
+                providers: vec![
+                    FailoverProvider {
+                        name: "minimax-m3".into(),
+                        base_url: "https://minimax/api".into(),
+                        auth_token: "tok-m".into(),
+                        model: "minimax-m3".into(),
+                        vision: true,
+                    },
+                    FailoverProvider {
+                        name: "doubao-seed-2.0-lite".into(),
+                        base_url: "https://ark/api".into(),
+                        auth_token: "tok-d".into(),
+                        model: "doubao-seed-2.0-lite".into(),
+                        vision: true,
+                    },
+                ],
+            }),
+        };
+        f.state.save_manual_override(&ov).unwrap();
+        let ps = f.state.effective_providers();
+        assert_eq!(ps.len(), 2);
+        assert_eq!(ps[0].provider_name, "minimax-m3");
+        assert_eq!(ps[0].model, "minimax-m3");
+        assert_eq!(ps[0].auth_token, "tok-m");
+        assert_eq!(ps[1].provider_name, "doubao-seed-2.0-lite");
+        assert_eq!(ps[1].auth_token, "tok-d");
+    }
+
+    #[test]
+    fn effective_providers_falls_back_to_ccswitch_when_failover_missing() {
+        // No settings.json written; the ccSwitch fixture provides one provider.
+        let f = setup();
+        let ps = f.state.effective_providers();
+        assert_eq!(ps.len(), 1);
+        assert_eq!(ps[0].provider_name, "ccswitch-provider");
+        assert_eq!(ps[0].model, "ark-code-latest");
+    }
+
+    #[test]
+    fn effective_providers_caps_at_two_entries() {
+        use crate::failover::{FailoverConfig, FailoverProvider};
+        let f = setup();
+        let mk = |name: &str| FailoverProvider {
+            name: name.into(), base_url: "u".into(), auth_token: "t".into(),
+            model: name.into(), vision: true,
+        };
+        let ov = ManualOverride {
+            enabled: false, base_url: String::new(), model: String::new(),
+            token: String::new(), vision: false, provider_name: String::new(),
+            failover: Some(FailoverConfig {
+                providers: vec![mk("a"), mk("b"), mk("c")],
+            }),
+        };
+        f.state.save_manual_override(&ov).unwrap();
+        let ps = f.state.effective_providers();
+        assert_eq!(ps.len(), 2, "expected at most 2, got {}", ps.len());
+        assert_eq!(ps[0].provider_name, "a");
+        assert_eq!(ps[1].provider_name, "b");
+    }
+
+    #[test]
+    fn manual_override_settings_loads_failover_block() {
+        use crate::failover::FailoverConfig;
+        let f = setup();
+        let ov = ManualOverride {
+            enabled: false, base_url: String::new(), model: String::new(),
+            token: String::new(), vision: false, provider_name: String::new(),
+            failover: Some(FailoverConfig {
+                providers: vec![],
+            }),
+        };
+        f.state.save_manual_override(&ov).unwrap();
+        // Empty failover list means we fall back to ccSwitch.
+        let ps = f.state.effective_providers();
+        assert_eq!(ps.len(), 1);
+        assert_eq!(ps[0].provider_name, "ccswitch-provider");
     }
 }
