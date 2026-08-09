@@ -12,6 +12,7 @@ use crate::paths::{AssetKind, MediaRoots};
 use crate::settings::ManualOverride;
 use crate::transcript::Transcript;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 /// System prompt for the study assistant.
 pub const SYSTEM_PROMPT: &str = "你是工程矩阵理论课程助教，依据东南大学周建华教授讲课内容和教材回答学生问题。\
@@ -34,6 +35,14 @@ pub struct AppState {
     /// large files, so videos are served over 127.0.0.1 with Range support.
     /// `None` in tests that don't need it.
     media_server: Option<MediaServer>,
+    /// Per-session failure marks, paralleling `effective_providers()`. Each
+    /// `true` entry means "this provider failed last we tried it; skip it
+    /// for the rest of the session". Cleared by `reload_llm_config`.
+    failed_marks: Mutex<Vec<bool>>,
+    /// The provider actually used by the most recent chat attempt; surfaced
+    /// via `llm_config` so the UI badge reflects the active provider even
+    /// when failover rotates away from the configured "first" provider.
+    last_selection: Mutex<Option<ActiveProvider>>,
 }
 
 impl AppState {
@@ -52,6 +61,8 @@ impl AppState {
             app_data_dir: app_data_dir.into(),
             home: home.into(),
             media_server: None,
+            failed_marks: Mutex::new(Vec::new()),
+            last_selection: Mutex::new(None),
         }
     }
 
@@ -71,6 +82,8 @@ impl AppState {
             app_data_dir: app_data_dir.into(),
             home: home.into(),
             media_server: Some(server),
+            failed_marks: Mutex::new(Vec::new()),
+            last_selection: Mutex::new(None),
         })
     }
 
@@ -153,6 +166,9 @@ impl AppState {
     /// Forces a re-read of ccSwitch (e.g. after the user switches provider in
     /// ccSwitch). Same result type as `llm_config`.
     pub fn reload_llm_config(&self) -> Result<LlmConfig, String> {
+        if let Ok(mut marks) = self.failed_marks.lock() {
+            marks.clear();
+        }
         self.llm_config()
     }
 
@@ -228,6 +244,53 @@ impl AppState {
             });
         }
         Some(out)
+    }
+
+    /// Picks the next provider to try. Skips indices marked as failed in
+    /// this session. When every provider is marked, returns the last
+    /// provider with `all_failed = true` so the caller can surface a
+    /// definitive error rather than spinning.
+    pub fn next_endpoint(&self) -> Result<(ActiveProvider, usize, bool), String> {
+        let providers = self.effective_providers();
+        if providers.is_empty() {
+            return Err("no providers configured".to_string());
+        }
+        let marks = self.failed_marks.lock().map_err(|e| format!("lock poisoned: {e}"))?;
+        // Lazily extend marks if the effective list grew.
+        let mut marks = marks;
+        while marks.len() < providers.len() {
+            marks.push(false);
+        }
+        for (i, p) in providers.iter().enumerate() {
+            if !marks[i] {
+                return Ok((p.clone(), i, false));
+            }
+        }
+        Ok((providers.last().unwrap().clone(), providers.len() - 1, true))
+    }
+
+    /// Marks the given provider index as failed for the rest of this
+    /// session. Out-of-range indices are silently ignored (defensive: the
+    /// effective list can shrink between selections).
+    pub fn mark_failed(&self, index: usize) {
+        if let Ok(mut marks) = self.failed_marks.lock() {
+            while marks.len() <= index {
+                marks.push(false);
+            }
+            marks[index] = true;
+        }
+    }
+
+    /// Records the most recently used provider for the titlebar badge.
+    pub fn set_last_selection(&self, p: ActiveProvider) {
+        if let Ok(mut slot) = self.last_selection.lock() {
+            *slot = Some(p);
+        }
+    }
+
+    /// Returns the most recently used provider, if any chat has run yet.
+    pub fn last_selection_snapshot(&self) -> Option<ActiveProvider> {
+        self.last_selection.lock().ok().and_then(|g| g.clone())
     }
 }
 
@@ -521,5 +584,104 @@ mod tests {
         let ps = f.state.effective_providers();
         assert_eq!(ps.len(), 1);
         assert_eq!(ps[0].provider_name, "ccswitch-provider");
+    }
+
+    #[test]
+    fn next_endpoint_skips_marked_failed() {
+        use crate::failover::{FailoverConfig, FailoverProvider};
+        let f = setup();
+        let ov = ManualOverride {
+            enabled: false, base_url: String::new(), model: String::new(),
+            token: String::new(), vision: false, provider_name: String::new(),
+            failover: Some(FailoverConfig {
+                providers: vec![
+                    FailoverProvider {
+                        name: "minimax-m3".into(), base_url: "u1".into(),
+                        auth_token: "t1".into(), model: "minimax-m3".into(), vision: true,
+                    },
+                    FailoverProvider {
+                        name: "doubao-seed-2.0-lite".into(), base_url: "u2".into(),
+                        auth_token: "t2".into(), model: "doubao-seed-2.0-lite".into(), vision: true,
+                    },
+                ],
+            }),
+        };
+        f.state.save_manual_override(&ov).unwrap();
+
+        let (p0, i0, all0) = f.state.next_endpoint().unwrap();
+        assert_eq!(i0, 0);
+        assert_eq!(p0.provider_name, "minimax-m3");
+        assert!(!all0);
+
+        f.state.mark_failed(0);
+
+        let (p1, i1, all1) = f.state.next_endpoint().unwrap();
+        assert_eq!(i1, 1);
+        assert_eq!(p1.provider_name, "doubao-seed-2.0-lite");
+        assert!(!all1);
+
+        f.state.mark_failed(1);
+
+        let (p_last, i_last, all) = f.state.next_endpoint().unwrap();
+        assert_eq!(i_last, 1, "should pick last when all marked");
+        assert!(all, "all_failed should be true");
+        assert_eq!(p_last.provider_name, "doubao-seed-2.0-lite");
+    }
+
+    #[test]
+    fn reload_llm_config_resets_failed_marks() {
+        use crate::failover::{FailoverConfig, FailoverProvider};
+        let f = setup();
+        let ov = ManualOverride {
+            enabled: false, base_url: String::new(), model: String::new(),
+            token: String::new(), vision: false, provider_name: String::new(),
+            failover: Some(FailoverConfig {
+                providers: vec![
+                    FailoverProvider {
+                        name: "minimax-m3".into(), base_url: "u1".into(),
+                        auth_token: "t1".into(), model: "minimax-m3".into(), vision: true,
+                    },
+                    FailoverProvider {
+                        name: "doubao-seed-2.0-lite".into(), base_url: "u2".into(),
+                        auth_token: "t2".into(), model: "doubao-seed-2.0-lite".into(), vision: true,
+                    },
+                ],
+            }),
+        };
+        f.state.save_manual_override(&ov).unwrap();
+        f.state.mark_failed(0);
+        f.state.mark_failed(1);
+
+        let (_p, _i, all) = f.state.next_endpoint().unwrap();
+        assert!(all);
+
+        f.state.reload_llm_config().unwrap();
+
+        let (_p, i, all) = f.state.next_endpoint().unwrap();
+        assert!(!all);
+        assert_eq!(i, 0);
+    }
+
+    #[test]
+    fn last_selection_reflects_recently_used_provider() {
+        let f = setup();
+        let p = ActiveProvider {
+            provider_name: "doubao-seed-2.0-lite".into(),
+            base_url: "https://ark/api".into(),
+            model: "doubao-seed-2.0-lite".into(),
+            auth_token: "tok-d".into(),
+        };
+        assert!(f.state.last_selection_snapshot().is_none());
+        f.state.set_last_selection(p.clone());
+        let got = f.state.last_selection_snapshot().unwrap();
+        assert_eq!(got, p);
+        // Reload should NOT clear last_selection — only `failed_marks` get reset.
+        f.state.reload_llm_config().unwrap();
+        assert!(f.state.last_selection_snapshot().is_some());
+    }
+
+    #[test]
+    fn manual_override_settings_loads_failover_block_already_in_task3_covered() {
+        // No-op marker; the actual coverage is in Task 3.
     }
 }
