@@ -170,7 +170,7 @@ pub async fn chat(
         let mut last_err: Option<String> = None;
         let mut any_succeeded = false;
 
-        for attempt in 0..max_attempts {
+        'outer_attempt: for attempt in 0..max_attempts {
             let endpoint = {
                 let state = app.state::<AppState>();
                 match state.next_endpoint() {
@@ -244,14 +244,14 @@ pub async fn chat(
                     Err(message) => ChatEvent::Error { message },
                 };
 
-                // Mid-stream Error: record failure, mark provider, and continue to next.
+                // Mid-stream Error: record failure, mark provider, and continue to next provider.
                 if let ChatEvent::Error { ref message } = event {
                     last_err = Some(message.clone());
                     let state = app.state::<AppState>();
                     if let Ok((_, idx, _)) = state.next_endpoint() {
                         state.mark_failed(idx);
                     }
-                    break;
+                    continue 'outer_attempt;
                 }
 
                 let is_terminal = matches!(event, ChatEvent::Done | ChatEvent::Error { .. });
@@ -274,7 +274,7 @@ pub async fn chat(
                 if let Ok((_, idx, _)) = state.next_endpoint() {
                     state.mark_failed(idx);
                 }
-                continue;
+                continue 'outer_attempt;
             }
             return;
         }
