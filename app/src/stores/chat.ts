@@ -52,6 +52,7 @@ interface State {
   /** Returns the current playback position, supplied by App.vue. */
   playback: () => PlaybackSnapshot;
   unlisten: (() => void) | null;
+  switchNotice: string | null;
 }
 
 const CONTEXT_WINDOW_SEC = 120;
@@ -64,6 +65,8 @@ function defaultBackend(): ChatBackend {
   };
 }
 
+let switchTimer: ReturnType<typeof setTimeout> | null = null;
+
 export const useChatStore = defineStore("chat", {
   state: (): State => ({
     messages: [],
@@ -74,6 +77,7 @@ export const useChatStore = defineStore("chat", {
     backend: defaultBackend(),
     playback: () => ({ episodeId: "", currentTime: 0 }),
     unlisten: null,
+    switchNotice: null,
   }),
   actions: {
     /** Replaces the backend adapter (tests call this; production leaves it). */
@@ -116,6 +120,13 @@ export const useChatStore = defineStore("chat", {
         this.streaming = false;
       } else if (event.type === "done") {
         this.streaming = false;
+      } else if (event.type === "switched") {
+        this.switchNotice = `已切换至 ${event.providerName}（${event.model}）`;
+        if (switchTimer !== null) clearTimeout(switchTimer);
+        switchTimer = setTimeout(() => {
+          this.switchNotice = null;
+          switchTimer = null;
+        }, 3000);
       }
     },
     async send(question: string) {

@@ -196,3 +196,47 @@ describe("useChatStore", () => {
     });
   });
 });
+
+describe("chat store - failover switch", () => {
+  beforeEach(() => vi.useFakeTimers());
+
+  it("sets switchNotice on a switched event and auto-clears after 3s", () => {
+    const store = useChatStore();
+    store.bindBackend({
+      chat: vi.fn(),
+      getTranscriptWindow: vi.fn(),
+      onChatEvent: vi.fn(),
+    });
+    store.handleEvent({
+      type: "switched",
+      providerName: "doubao-seed-2.0-lite",
+      model: "doubao-seed-2.0-lite",
+    });
+    expect(store.switchNotice).toContain("doubao-seed-2.0-lite");
+    vi.advanceTimersByTime(2999);
+    expect(store.switchNotice).not.toBeNull();
+    vi.advanceTimersByTime(2);
+    expect(store.switchNotice).toBeNull();
+  });
+
+  it("overwrites the notice when a second switched event arrives", () => {
+    const store = useChatStore();
+    store.bindBackend({
+      chat: vi.fn(),
+      getTranscriptWindow: vi.fn(),
+      onChatEvent: vi.fn(),
+    });
+    store.handleEvent({
+      type: "switched",
+      providerName: "doubao-seed-2.0-lite",
+      model: "doubao-seed-2.0-lite",
+    });
+    store.handleEvent({
+      type: "switched",
+      providerName: "minimax-m3",
+      model: "minimax-m3",
+    });
+    expect(store.switchNotice).toContain("minimax-m3");
+    expect(store.switchNotice).not.toContain("doubao-seed-2.0-lite");
+  });
+});
