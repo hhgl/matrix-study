@@ -74,6 +74,14 @@ watch(
       </button>
     </div>
 
+    <div
+      v-if="chat.switchNotice"
+      class="switch-notice"
+      data-role="switch-notice"
+    >
+      {{ chat.switchNotice }}
+    </div>
+
     <div ref="listRef" class="chat-messages" data-role="messages">
       <div v-if="!chat.messages.length" class="chat-hint">
         暂停视频后在这里提问。问题会自动附带当前播放位置前后约 2 分钟的讲课转写作为上下文。也可以在 PDF 上「框选截图」把题图附在问题里。
@@ -390,5 +398,17 @@ textarea:focus {
 .pending-images-hint {
   font-size: 11px;
   color: var(--muted);
+}
+.switch-notice {
+  padding: 6px 12px;
+  background: rgba(255, 215, 106, 0.18);
+  color: #ffd76a;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border);
+  animation: fadeout 3s ease-out forwards;
+}
+@keyframes fadeout {
+  0%, 80% { opacity: 1; }
+  100% { opacity: 0; }
 }
 </style>

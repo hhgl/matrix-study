@@ -138,4 +138,28 @@ describe("ChatPanel", () => {
       expect(wrapper.find("[data-test='pending-images']").exists()).toBe(false);
     });
   });
+
+  describe("failover toast", () => {
+    beforeEach(() => {
+      setActivePinia(createPinia());
+    });
+
+    it("renders the notice strip when switchNotice is set", () => {
+      const chat = useChatStore();
+      chat.switchNotice = "已切换至 doubao-seed-2.0-lite（doubao-seed-2.0-lite）";
+      const wrapper = mount(ChatPanel, { attachTo: document.body });
+      const strip = wrapper.find('[data-role="switch-notice"]');
+      expect(strip.exists()).toBe(true);
+      expect(strip.text()).toContain("doubao-seed-2.0-lite");
+      wrapper.unmount();
+    });
+
+    it("does not render the strip when switchNotice is null", () => {
+      const chat = useChatStore();
+      chat.switchNotice = null;
+      const wrapper = mount(ChatPanel, { attachTo: document.body });
+      expect(wrapper.find('[data-role="switch-notice"]').exists()).toBe(false);
+      wrapper.unmount();
+    });
+  });
 });
