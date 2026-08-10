@@ -185,6 +185,7 @@ impl AppState {
 
     /// Builds a fully-resolved chat endpoint (including the token and system
     /// prompt) for the streaming `chat` command. Token stays backend-only.
+    #[allow(dead_code)]
     pub fn chat_endpoint(&self) -> Result<ChatEndpoint, String> {
         let provider = self.effective_provider()?;
         let vision = self

@@ -167,28 +167,16 @@ pub async fn chat(
     // `'static`. AppHandle owns the managed state, so a fresh borrow is
     // valid for the rest of the spawned future.
     tokio::spawn(async move {
+        let mut last_err: Option<String> = None;
+        let mut any_succeeded = false;
+
         for attempt in 0..max_attempts {
             let endpoint = {
                 let state = app.state::<AppState>();
                 match state.next_endpoint() {
-                    Ok((p, _idx, all_failed)) => {
-                        if all_failed && attempt > 0 {
-                            // Every provider in the failover list has been
-                            // tried and marked failed. Stop looping and
-                            // surface a terminal error.
-                            let msg = format!(
-                                "{} 个 provider 都不可用，请检查网络或额度后点击 ↻ 重试",
-                                max_attempts
-                            );
-                            let _ = app
-                                .emit("chat://event", ChatEvent::Error { message: msg });
-                            return;
-                        }
-                        p
-                    }
+                    Ok((p, _idx, _all_failed)) => p,
                     Err(e) => {
-                        let _ = app
-                            .emit("chat://event", ChatEvent::Error { message: e });
+                        let _ = app.emit("chat://event", ChatEvent::Error { message: e });
                         return;
                     }
                 }
@@ -231,9 +219,7 @@ pub async fn chat(
                 Ok(s) => s,
                 Err(e) => {
                     eprintln!("[chat] attempt {attempt} setup failed: {e}");
-                    // Mark this index failed (we re-derive the index from
-                    // effective_providers by name match; simpler: just mark
-                    // by scanning).
+                    last_err = Some(format!("{e}"));
                     let state = app.state::<AppState>();
                     if let Ok((_, idx, _)) = state.next_endpoint() {
                         state.mark_failed(idx);
@@ -244,6 +230,7 @@ pub async fn chat(
 
             // Stream is open; record this as the live selection.
             app.state::<AppState>().set_last_selection(endpoint.clone());
+            any_succeeded = true;
 
             let mut had_success = false;
             futures_util::pin_mut!(stream);
@@ -256,8 +243,18 @@ pub async fn chat(
                     Ok(SseEvent::Error(message)) => ChatEvent::Error { message },
                     Err(message) => ChatEvent::Error { message },
                 };
-                let is_terminal =
-                    matches!(event, ChatEvent::Done | ChatEvent::Error { .. });
+
+                // Mid-stream Error: record failure, mark provider, and continue to next.
+                if let ChatEvent::Error { ref message } = event {
+                    last_err = Some(message.clone());
+                    let state = app.state::<AppState>();
+                    if let Ok((_, idx, _)) = state.next_endpoint() {
+                        state.mark_failed(idx);
+                    }
+                    break;
+                }
+
+                let is_terminal = matches!(event, ChatEvent::Done | ChatEvent::Error { .. });
                 if matches!(event, ChatEvent::Chunk { .. } | ChatEvent::Truncated) {
                     had_success = true;
                 }
@@ -280,6 +277,17 @@ pub async fn chat(
                 continue;
             }
             return;
+        }
+
+        // All providers exhausted without any succeeding.
+        if !any_succeeded {
+            let msg = last_err.unwrap_or_else(|| "all providers failed".to_string());
+            let _ = app.emit(
+                "chat://event",
+                ChatEvent::Error {
+                    message: format!("两个 provider 都不可用: {msg}"),
+                },
+            );
         }
     });
 
