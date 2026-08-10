@@ -42,7 +42,8 @@ export type ChatEvent =
   | { type: "chunk"; text: string }
   | { type: "truncated" }
   | { type: "done" }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string }
+  | { type: "switched"; providerName: string; model: string };
 
 export function loadIndex(): Promise<Index> {
   return invoke<Index>("load_index");
