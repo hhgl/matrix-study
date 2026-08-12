@@ -156,10 +156,6 @@ pub async fn chat(
 ) -> Result<(), String> {
     let input: ChatInput = request.into();
     let max_attempts = state.effective_providers().len().max(1);
-    eprintln!(
-        "[chat] request question_len={} max_attempts={}",
-        input.question.len(), max_attempts
-    );
 
     // The retry loop lives in a spawned task. We re-acquire the managed
     // state inside the task via `app.state::<AppState>()` because the
@@ -181,10 +177,6 @@ pub async fn chat(
                     }
                 }
             };
-            eprintln!(
-                "[chat] attempt={} provider={} model={}",
-                attempt, endpoint.provider_name, endpoint.model
-            );
 
             // If this isn't the first attempt, announce the switch to the UI.
             if attempt > 0 {
@@ -218,7 +210,6 @@ pub async fn chat(
             {
                 Ok(s) => s,
                 Err(e) => {
-                    eprintln!("[chat] attempt {attempt} setup failed: {e}");
                     last_err = Some(format!("{e}"));
                     let state = app.state::<AppState>();
                     if let Ok((_, idx, _)) = state.next_endpoint() {
@@ -269,7 +260,6 @@ pub async fn chat(
             // Stream ended without a Done/Error (rare: connection drop mid-stream).
             // Treat as a failure for failover purposes.
             if !had_success {
-                eprintln!("[chat] attempt {attempt} produced no chunks; marking failed");
                 let state = app.state::<AppState>();
                 if let Ok((_, idx, _)) = state.next_endpoint() {
                     state.mark_failed(idx);
