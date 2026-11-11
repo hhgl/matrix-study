@@ -16,6 +16,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   (e: "timeupdate", t: number): void;
+  (e: "metadata", size: { width: number; height: number }): void;
   (e: "pause"): void;
   (e: "play"): void;
 }>();
@@ -46,6 +47,8 @@ function onLoadedMetadata() {
   trace(
     `video loaded: ${v.videoWidth}x${v.videoHeight} duration=${v.duration}s src=${v.currentSrc.slice(0, 60)}`,
   );
+  // Let the parent size the subtitle row from the real aspect ratio.
+  emit("metadata", { width: v.videoWidth, height: v.videoHeight });
   // If the parent asked us to be at a different time before metadata was
   // available, the earlier `v.currentTime = t` assignment was ignored by the
   // browser (setting currentTime before metadata loads is a no-op). Re-apply

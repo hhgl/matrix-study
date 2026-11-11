@@ -18,6 +18,7 @@ import ModelPicker from "./components/ModelPicker.vue";
 import SettingsPanel from "./components/SettingsPanel.vue";
 import SubtitlePanel from "./components/SubtitlePanel.vue";
 import { loadTranscriptLines, type SubtitleLine } from "./api";
+import { subtitleRowHeight } from "./lib/subtitles";
 import type { SectionLocation } from "./lib/segmentQuery";
 import { nearestVideoLocation } from "./lib/segmentQuery";
 import { resolveAsset } from "./api";
@@ -59,6 +60,29 @@ const subtitlesOn = ref(
   typeof localStorage !== "undefined" && localStorage.getItem(SUBTITLE_PREF_KEY) === "1",
 );
 const subtitleLines = ref<SubtitleLine[]>([]);
+const videoStageRef = ref<HTMLElement | null>(null);
+const videoAspect = ref(16 / 9);
+const subtitleRowPx = ref(0);
+let stageObserver: ResizeObserver | null = null;
+
+/** Size the subtitle row from the real video area: it may use the letterbox
+ *  space under a width-bound picture, capped so it never eats the video. */
+function refreshSubtitleRow() {
+  const stage = videoStageRef.value;
+  if (!stage || !subtitlesOn.value || !subtitleLines.value.length) {
+    subtitleRowPx.value = 0;
+    return;
+  }
+  subtitleRowPx.value = subtitleRowHeight(
+    stage.clientWidth,
+    stage.clientHeight,
+    videoAspect.value,
+  );
+}
+
+const subtitleRowStyle = computed(() =>
+  subtitleRowPx.value > 0 ? { height: `${subtitleRowPx.value}px` } : {},
+);
 
 function toggleSubtitles() {
   subtitlesOn.value = !subtitlesOn.value;
@@ -227,8 +251,27 @@ onMounted(async () => {
   }
 });
 
+// Keep the subtitle row sized to the actual video area (window resize, pane
+// drags, subtitle toggle, episode change with a different aspect ratio).
+watch([subtitlesOn, subtitleLines, videoAspect, videoSrc], refreshSubtitleRow);
+
+/** The stage only exists once a video is loaded, so (re)attach lazily. */
+function ensureStageObserver() {
+  if (typeof ResizeObserver === "undefined") return;
+  stageObserver ??= new ResizeObserver(() => refreshSubtitleRow());
+  stageObserver.disconnect();
+  if (videoStageRef.value) stageObserver.observe(videoStageRef.value);
+}
+watch(videoStageRef, ensureStageObserver, { flush: "post" });
+
+onMounted(() => {
+  window.addEventListener("resize", refreshSubtitleRow);
+});
+
 onBeforeUnmount(() => {
   resizeObserver?.disconnect();
+  stageObserver?.disconnect();
+  window.removeEventListener("resize", refreshSubtitleRow);
 });
 
 async function onSelectSection(sectionNumber: string) {
@@ -307,6 +350,13 @@ function cancelPicker() {
 /** Clicking a subtitle line seeks the video to that moment. */
 function seekToSubtitle(t: number) {
   linkage.jumpTo(linkage.currentEpisodeId, t, linkage.pdfPage);
+}
+
+function onVideoMetadata(size: { width: number; height: number }) {
+  if (size.width > 0 && size.height > 0) {
+    videoAspect.value = size.width / size.height;
+    refreshSubtitleRow();
+  }
 }
 
 function onTimeUpdate(t: number) {
@@ -476,7 +526,7 @@ async function reloadLlm() {
               📷 截取当前帧
             </button>
           </div>
-          <div v-if="videoSrc" class="video-stage">
+          <div v-if="videoSrc" ref="videoStageRef" class="video-stage">
             <div class="video-frame">
               <VideoPlayer
                 ref="videoPlayerRef"
@@ -485,9 +535,11 @@ async function reloadLlm() {
                 :current-time="linkage.currentTime"
                 :playing="false"
                 @timeupdate="onTimeUpdate"
+                @metadata="onVideoMetadata"
               />
             </div>
             <SubtitlePanel
+              :style="subtitleRowStyle"
               :lines="subtitleLines"
               :time="linkage.currentTime"
               :visible="subtitlesOn"

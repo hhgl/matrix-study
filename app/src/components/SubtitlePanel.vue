@@ -74,7 +74,7 @@ function formatClock(seconds: number): string {
 <style scoped>
 .subtitle-panel {
   flex: 0 0 auto;
-  max-height: 42%;
+  max-height: 45%;
   min-height: 0;
   display: flex;
   border-top: 1px solid rgba(148, 163, 184, 0.22);

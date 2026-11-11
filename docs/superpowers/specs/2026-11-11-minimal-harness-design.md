@@ -482,3 +482,13 @@ enum ChatEvent {
 - 效果（真实库）：上述错字在 3839 个片段中全部为 0；`共轭转置` 从 80 → 116，`若当标准形` 命中 §3.4，
   `共轭转置是什么` 命中 §4.2
 - 测试：Rust 214 项（corrections 9 + transcript 解析/幻觉过滤）
+
+### 字幕区按视频区域动态定高（2026-11-11）
+
+字幕不再是覆盖层，也不再固定占一条：`lib/subtitles.ts::subtitleRowHeight(stageW, stageH, aspect)`
+先算视频按 `object-fit: contain` 渲染后**剩下多少黑边**，字幕行就用这块空间（96–340px，且不超过面板 45%）；
+如果画面已经撑满高度（没有黑边），才从视频区切 150px，视频等比缩小——两种情况下都不会压住画面。
+
+- `VideoPlayer` 在 `loadedmetadata` 时上报真实宽高，`App.vue` 用 `ResizeObserver` + `window.resize`
+  跟着面板拖拽/窗口缩放重算；开关字幕、换集（宽高比可能变）也会重算
+- 测试：`subtitleRowHeight` / `subtitleRowShare` 5 项（有黑边用黑边、无黑边切片、超高封顶、退化输入）

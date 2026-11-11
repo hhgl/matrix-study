@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { lineAt, LINGER_SECONDS, type SubtitleLine } from "./subtitles";
+import {
+  lineAt,
+  LINGER_SECONDS,
+  subtitleRowHeight,
+  subtitleRowShare,
+  type SubtitleLine,
+} from "./subtitles";
 
 const lines: SubtitleLine[] = [
   { start: 0, end: 5, text: "第一句" },
@@ -31,5 +37,37 @@ describe("lineAt", () => {
   it("handles empty input and non-finite times", () => {
     expect(lineAt([], 3)).toBeNull();
     expect(lineAt(lines, NaN)).toBeNull();
+  });
+});
+
+describe("subtitleRowHeight", () => {
+  it("uses the letterbox area when the stage is taller than the video", () => {
+    // 800x600 stage, 16:9 video -> 450px picture, 150px letterbox
+    expect(subtitleRowHeight(800, 600, 16 / 9)).toBe(150);
+  });
+
+  it("takes only a slice when the picture already fills the height", () => {
+    // 800x400 stage, 16:9 video -> width-bound 450 > 400, so picture fills
+    expect(subtitleRowHeight(800, 400, 16 / 9)).toBe(150);
+  });
+
+  it("never exceeds the cap on very tall stages", () => {
+    // 400x1400 stage: huge letterbox, but the row is capped
+    const row = subtitleRowHeight(400, 1400, 16 / 9);
+    expect(row).toBeLessThanOrEqual(340);
+    expect(row).toBeGreaterThanOrEqual(96);
+  });
+
+  it("returns zero for degenerate input", () => {
+    expect(subtitleRowHeight(0, 500, 1.7)).toBe(0);
+    expect(subtitleRowHeight(500, 0, 1.7)).toBe(0);
+    expect(subtitleRowHeight(500, 500, 0)).toBe(0);
+  });
+});
+
+describe("subtitleRowShare", () => {
+  it("reports the fraction of the stage", () => {
+    expect(subtitleRowShare(150, 600)).toBeCloseTo(0.25);
+    expect(subtitleRowShare(150, 0)).toBe(0);
   });
 });
