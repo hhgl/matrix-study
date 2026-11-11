@@ -16,7 +16,7 @@ import EpisodePicker from "./components/EpisodePicker.vue";
 import type { Citation } from "./api";
 import ModelPicker from "./components/ModelPicker.vue";
 import SettingsPanel from "./components/SettingsPanel.vue";
-import SubtitleCaption from "./components/SubtitleCaption.vue";
+import SubtitlePanel from "./components/SubtitlePanel.vue";
 import { loadTranscriptLines, type SubtitleLine } from "./api";
 import type { SectionLocation } from "./lib/segmentQuery";
 import { nearestVideoLocation } from "./lib/segmentQuery";
@@ -304,6 +304,11 @@ function cancelPicker() {
   pendingPicker.value = null;
 }
 
+/** Clicking a subtitle line seeks the video to that moment. */
+function seekToSubtitle(t: number) {
+  linkage.jumpTo(linkage.currentEpisodeId, t, linkage.pdfPage);
+}
+
 function onTimeUpdate(t: number) {
   linkage.updateTime(t);
 }
@@ -480,10 +485,11 @@ async function reloadLlm() {
               :playing="false"
               @timeupdate="onTimeUpdate"
             />
-            <SubtitleCaption
+            <SubtitlePanel
               :lines="subtitleLines"
               :time="linkage.currentTime"
               :visible="subtitlesOn"
+              @seek="seekToSubtitle"
             />
           </div>
           <div v-else class="placeholder">
@@ -706,10 +712,16 @@ body,
 }
 .video-stage {
   position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   align-items: center;
   justify-content: center;
   background: #000;
+}
+.video-stage :deep(.video-player) {
+  flex: 1 1 auto;
+  min-height: 0;
 }
 .subtitle-toggle.on {
   border-color: #2563eb;
