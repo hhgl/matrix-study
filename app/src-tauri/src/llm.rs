@@ -31,6 +31,9 @@ pub struct ChatInput {
     pub history: Vec<ChatTurn>,
     /// Optional transcript snippet (paused-video context), pre-formatted text.
     pub transcript_context: Option<String>,
+    /// Course passages retrieved for this question; rendered as numbered
+    /// references so the answer can cite them back to the UI.
+    pub retrieved: Vec<crate::retrieval::SearchHit>,
     pub images: Vec<Image>,
 }
 
@@ -80,8 +83,28 @@ pub fn build_request_body(
         }));
     }
 
-    // Build the user text: optional transcript-context quote, then the question.
+    // Build the user text: course references, then the transcript context,
+    // then the question.
     let mut text = String::new();
+    if !input.retrieved.is_empty() {
+        text.push_str("【课程资料片段】\n");
+        for (i, hit) in input.retrieved.iter().enumerate() {
+            let where_ = match (&hit.chunk.section, hit.chunk.pdf_page) {
+                (Some(sec), Some(page)) => format!("§{sec} · p.{page}"),
+                (Some(sec), None) => format!("§{sec}"),
+                (None, Some(page)) => format!("p.{page}"),
+                (None, None) => format!("{} 集", hit.chunk.episode_id),
+            };
+            text.push_str(&format!(
+                "[{}] （{}，第 {:.0} 秒）{}\n",
+                i + 1,
+                where_,
+                hit.chunk.t_start,
+                hit.snippet
+            ));
+        }
+        text.push_str("\n");
+    }
     if let Some(ctx) = &input.transcript_context {
         if !ctx.trim().is_empty() {
             text.push_str("【当前视频讲解片段】\n");
@@ -303,6 +326,38 @@ mod tests {
 
     fn body(input: &ChatInput, vision: bool) -> Value {
         build_request_body("ark-code-latest", "You are a TA.", input, vision).unwrap()
+    }
+
+    #[test]
+    fn quotes_retrieved_passages_with_numbered_markers() {
+        let hit = crate::retrieval::SearchHit {
+            chunk: crate::retrieval::Chunk {
+                episode_id: "p03".into(),
+                t_start: 1200.0,
+                t_end: 1240.0,
+                section: Some("1.2".into()),
+                pdf_page: Some(31),
+                text: "基、维数与坐标".into(),
+            },
+            snippet: "…基、维数与坐标…".into(),
+            coverage: 1.0,
+        };
+        let b = body(
+            &ChatInput {
+                question: "基是什么".into(),
+                retrieved: vec![hit],
+                ..Default::default()
+            },
+            false,
+        );
+        let text = b["messages"][0]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("【课程资料片段】"), "{text}");
+        assert!(text.contains("[1]"), "{text}");
+        assert!(text.contains("§1.2"), "{text}");
+        assert!(text.contains("p.31"), "{text}");
+        assert!(text.contains("基是什么"), "{text}");
+        // references come before the question
+        assert!(text.find("【课程资料片段】").unwrap() < text.find("基是什么").unwrap());
     }
 
     #[test]

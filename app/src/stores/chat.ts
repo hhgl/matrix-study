@@ -14,6 +14,7 @@ import {
   type ChatEvent,
   type ChatRequest,
   type ChatImage,
+  type Citation,
   type SessionView,
 } from "../api";
 
@@ -22,6 +23,8 @@ export interface ChatMessage {
   text: string;
   /** True when the model hit its output-token limit mid-answer. */
   truncated?: boolean;
+  /** Course passages quoted for this answer (rendered as jump chips). */
+  citations?: Citation[];
 }
 
 interface PlaybackSnapshot {
@@ -134,6 +137,9 @@ export const useChatStore = defineStore("chat", {
     handleEvent(event: ChatEvent) {
       if (event.type === "sessionStarted") {
         this.sessionId = event.sessionId;
+      } else if (event.type === "citations") {
+        const last = this.messages[this.messages.length - 1];
+        if (last && last.role === "assistant") last.citations = event.citations;
       } else if (event.type === "chunk") {
         const last = this.messages[this.messages.length - 1];
         if (last && last.role === "assistant") last.text += event.text;

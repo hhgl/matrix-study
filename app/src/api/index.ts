@@ -34,6 +34,8 @@ export interface ChatImage {
 
 export interface ChatRequest {
   question: string;
+  /** Quote course material for this turn (default true on the backend). */
+  useRetrieval?: boolean;
   /** Conversation to continue; null/undefined starts a new one. */
   sessionId?: string | null;
   transcriptContext?: string | null;
@@ -70,13 +72,23 @@ export interface SessionView {
   messages: SessionMessage[];
 }
 
+/** One course passage quoted to the model; clicking it jumps to the source. */
+export interface Citation {
+  episodeId: string;
+  tStart: number;
+  section: string | null;
+  pdfPage: number | null;
+  snippet: string;
+}
+
 export type ChatEvent =
   | { type: "chunk"; text: string }
   | { type: "truncated" }
   | { type: "done" }
   | { type: "error"; message: string }
   | { type: "switched"; providerName: string; model: string }
-  | { type: "sessionStarted"; sessionId: string };
+  | { type: "sessionStarted"; sessionId: string }
+  | { type: "citations"; citations: Citation[] };
 
 export function loadIndex(): Promise<Index> {
   return invoke<Index>("load_index");

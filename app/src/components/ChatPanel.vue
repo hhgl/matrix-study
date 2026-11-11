@@ -6,8 +6,12 @@
 import { ref, computed, onMounted, nextTick, watch } from "vue";
 import { useChatStore } from "../stores/chat";
 import { renderMarkdown } from "../lib/renderMarkdown";
+import { formatClock } from "../lib/formatClock";
+import type { Citation } from "../api";
 
 const chat = useChatStore();
+// Cited passages are jumped to by the parent (it owns video/PDF loading).
+defineEmits<{ (e: "jump", citation: Citation): void }>();
 
 const draft = ref("");
 const listRef = ref<HTMLElement | null>(null);
@@ -107,6 +111,24 @@ watch(
           data-role="md-text"
           v-html="htmlFor(m.text, m)"
         ></div>
+        <div
+          v-if="m.role === 'assistant' && m.citations?.length"
+          class="citations"
+          data-role="citations"
+        >
+          <button
+            v-for="(c, ci) in m.citations"
+            :key="ci"
+            type="button"
+            class="citation"
+            :title="c.snippet"
+            :data-citation="ci"
+            @click="$emit('jump', c)"
+          >
+            [{{ ci + 1 }}] {{ c.section ? `§${c.section}` : c.episodeId }} ·
+            {{ formatClock(c.tStart) }}<span v-if="c.pdfPage"> · p.{{ c.pdfPage }}</span>
+          </button>
+        </div>
         <div
           v-if="m.role === 'assistant' && m.truncated"
           class="truncated-note"

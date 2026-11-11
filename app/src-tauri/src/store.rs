@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -73,12 +73,39 @@ impl SessionStore {
             .map_err(e)?;
         if version == 0 {
             migrate(&conn)?;
+        } else if version == 1 {
+            migrate_v2(&conn)?;
         } else if version != SCHEMA_VERSION {
             return Err(format!(
                 "unsupported schema version {version} (expected {SCHEMA_VERSION})"
             ));
         }
         Ok(Self { conn })
+    }
+
+    /// Read-only connection access for the retrieval/index module.
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
+    pub fn meta_get(&self, key: &str) -> Result<Option<String>, String> {
+        self.conn
+            .query_row("SELECT value FROM meta WHERE key = ?1", params![key], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(e)
+    }
+
+    pub fn meta_set(&self, key: &str, value: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )
+            .map_err(e)?;
+        Ok(())
     }
 
     /// Exposed for the (upcoming) session-list/status UI and for tests.
@@ -210,6 +237,12 @@ impl SessionStore {
             .map_err(e)
     }
 
+    pub fn chunk_count(&self) -> Result<i64, String> {
+        self.conn
+            .query_row("SELECT COUNT(*) FROM chunks", [], |row| row.get(0))
+            .map_err(e)
+    }
+
     /// Exposed for the session list/status UI and for tests.
     #[allow(dead_code)]
     pub fn message_count(&self, session_id: &str) -> Result<i64, String> {
@@ -231,6 +264,36 @@ fn next_stamp(conn: &Connection) -> Result<i64, String> {
         .query_row("SELECT COALESCE(MAX(updated_at), 0) FROM sessions", [], |row| row.get(0))
         .map_err(e)?;
     Ok(now_millis().max(last + 1))
+}
+
+/// v2: course-material search index (chunks + FTS5 over bigrams) and a tiny
+/// key/value table for the index source signature.
+fn migrate_v2(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        r#"
+        BEGIN;
+        CREATE TABLE IF NOT EXISTS chunks (
+          id INTEGER PRIMARY KEY,
+          episode_id TEXT NOT NULL,
+          t_start REAL NOT NULL,
+          t_end REAL NOT NULL,
+          section TEXT,
+          pdf_page INTEGER,
+          text TEXT NOT NULL,
+          bigrams TEXT NOT NULL
+        );
+        CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+          bigrams, content='chunks', content_rowid='id', tokenize='unicode61'
+        );
+        CREATE TABLE IF NOT EXISTS meta (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL
+        );
+        PRAGMA user_version = 2;
+        COMMIT;
+        "#,
+    )
+    .map_err(e)
 }
 
 fn migrate(conn: &Connection) -> Result<(), String> {
@@ -264,11 +327,11 @@ fn migrate(conn: &Connection) -> Result<(), String> {
           created_at INTEGER NOT NULL,
           generation INTEGER NOT NULL
         );
-        PRAGMA user_version = 1;
         COMMIT;
         "#,
     )
-    .map_err(e)
+    .map_err(e)?;
+    migrate_v2(conn)
 }
 
 #[cfg(test)]

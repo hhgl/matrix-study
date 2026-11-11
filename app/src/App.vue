@@ -13,6 +13,7 @@ import VideoPlayer from "./components/VideoPlayer.vue";
 import ChatPanel from "./components/ChatPanel.vue";
 import Divider from "./components/Divider.vue";
 import EpisodePicker from "./components/EpisodePicker.vue";
+import type { Citation } from "./api";
 import ModelPicker from "./components/ModelPicker.vue";
 import type { SectionLocation } from "./lib/segmentQuery";
 import { nearestVideoLocation } from "./lib/segmentQuery";
@@ -251,6 +252,16 @@ async function jumpToLocation(loc: SectionLocation) {
   linkage.jumpTo(loc.episodeId, loc.videoStart, loc.pdfPage);
 }
 
+/** A citation chip was clicked: jump to the passage the answer quoted. */
+async function onJumpCitation(citation: Citation) {
+  trace(`citation -> ${citation.episodeId} @ ${citation.tStart}s`);
+  await jumpToLocation({
+    episodeId: citation.episodeId,
+    videoStart: citation.tStart,
+    pdfPage: citation.pdfPage ?? linkage.pdfPage,
+  });
+}
+
 function cancelPicker() {
   pendingPicker.value = null;
 }
@@ -434,7 +445,8 @@ async function reloadLlm() {
         class="chat-wrap"
         :style="{ height: layout.bottomHeight.value + 'px' }"
       >
-        <ChatPanel />
+        <ChatPanel
+            @jump="onJumpCitation" />
       </footer>
     </div>
 

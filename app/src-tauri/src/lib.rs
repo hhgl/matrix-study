@@ -10,6 +10,7 @@ mod media;
 /// index.json against the real serde model.
 pub mod models;
 mod paths;
+mod retrieval;
 mod service;
 mod settings;
 mod store;
@@ -25,6 +26,19 @@ pub fn run() {
             let handle = app.handle().clone();
             let state = commands::build_state(&handle)?;
             app.manage(state);
+
+            // Build the course search index off the main path: parsing ~35 MB of
+            // transcripts must not delay the first question. Retrieval simply
+            // returns nothing until the build finishes.
+            let index_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let state = index_handle.state::<service::AppState>();
+                match state.ensure_course_index() {
+                    Ok(0) => eprintln!("[course-index] up to date"),
+                    Ok(n) => eprintln!("[course-index] built {n} chunks"),
+                    Err(e) => eprintln!("[course-index] failed: {e}"),
+                }
+            });
             Ok(())
         })
 

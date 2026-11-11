@@ -81,6 +81,9 @@ pub fn save_manual_override(
 #[serde(rename_all = "camelCase")]
 pub struct ChatRequest {
     pub question: String,
+    /// Whether to quote course material in this turn (UI toggle; default on).
+    #[serde(default = "default_true")]
+    pub use_retrieval: bool,
     /// Existing conversation to continue; `None` starts a new session.
     #[serde(default)]
     pub session_id: Option<String>,
@@ -182,6 +185,29 @@ pub fn load_latest_session(
     load_session_view(&state, session_id.as_deref())
 }
 
+/// One course passage the answer can be traced back to.
+#[derive(Debug, serde::Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Citation {
+    pub episode_id: String,
+    pub t_start: f64,
+    pub section: Option<String>,
+    pub pdf_page: Option<i64>,
+    pub snippet: String,
+}
+
+impl From<&crate::retrieval::SearchHit> for Citation {
+    fn from(hit: &crate::retrieval::SearchHit) -> Self {
+        Citation {
+            episode_id: hit.chunk.episode_id.clone(),
+            t_start: hit.chunk.t_start,
+            section: hit.chunk.section.clone(),
+            pdf_page: hit.chunk.pdf_page,
+            snippet: hit.snippet.clone(),
+        }
+    }
+}
+
 /// Events emitted to the frontend over the chat channel.
 #[derive(serde::Serialize, Clone)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -194,6 +220,10 @@ enum ChatEvent {
     /// or a terminal `Error` (the retry also failed).
     #[serde(rename_all = "camelCase")]
     Switched { provider_name: String, model: String },
+    /// Course passages quoted to the model for this turn; the UI renders them
+    /// as chips that jump back to the video/PDF location.
+    #[serde(rename_all = "camelCase")]
+    Citations { citations: Vec<Citation> },
     /// A new conversation was created (or the existing one resumed); the UI
     /// stores this id and sends it back on the next turn.
     #[serde(rename_all = "camelCase")]
@@ -226,6 +256,12 @@ pub fn log_frontend_error(kind: String, message: String, stack: Option<String>) 
 /// retrieval (P2) and the answer inside a 24k budget.
 const HISTORY_BUDGET_CHARS: usize = 12_000;
 const HISTORY_MAX_TURNS: usize = 40;
+/// How many course passages to quote per question.
+const RETRIEVAL_TOP_K: usize = 5;
+
+fn default_true() -> bool {
+    true
+}
 
 fn session_title(question: &str) -> String {
     let title: String = question.chars().take(40).collect();
@@ -255,12 +291,19 @@ fn prepare_turn(state: &AppState, request: ChatRequest) -> Result<(String, ChatI
         Some(serde_json::to_string(&names).unwrap_or_default())
     };
     store.append_message(&session_id, "user", &request.question, images_json.as_deref(), None)?;
-    let input = ChatInput {
+    let mut input = ChatInput {
         question: request.question,
         history,
         transcript_context: request.transcript_context,
+        retrieved: Vec::new(),
         images: request.images.into_iter().map(Into::into).collect(),
     };
+    // P2: quote the best course passages so the answer can cite them.
+    if request.use_retrieval {
+        if let Ok(hits) = state.search_course(&input.question, RETRIEVAL_TOP_K) {
+            input.retrieved = hits;
+        }
+    }
     Ok((session_id, input))
 }
 
@@ -285,6 +328,10 @@ pub async fn chat(
     let (session_id, input) = prepare_turn(&state, request)?;
     let session_for_task = session_id.clone();
     let _ = app.emit("chat://event", ChatEvent::SessionStarted { session_id });
+    if !input.retrieved.is_empty() {
+        let citations: Vec<Citation> = input.retrieved.iter().map(Citation::from).collect();
+        let _ = app.emit("chat://event", ChatEvent::Citations { citations });
+    }
 
     // The retry loop lives in a spawned task. We re-acquire the managed
     // state inside the task via `app.state::<AppState>()` because the
@@ -487,6 +534,7 @@ mod tests {
     fn request(question: &str, session: Option<&str>) -> ChatRequest {
         ChatRequest {
             question: question.into(),
+            use_retrieval: false,
             session_id: session.map(|s| s.to_string()),
             transcript_context: None,
             images: Vec::new(),

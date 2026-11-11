@@ -303,3 +303,30 @@ describe("conversation persistence (P1)", () => {
     expect(store.sessionId).toBeNull();
   });
 });
+
+describe("course citations (P2)", () => {
+  const CITATION = {
+    episodeId: "p03",
+    tStart: 1234,
+    section: "1.2",
+    pdfPage: 31,
+    snippet: "…基、维数和坐标…",
+  };
+
+  it("attaches citations announced for the current answer", () => {
+    const store = makeStore();
+    store.messages = [
+      { role: "user", text: "讲讲基" },
+      { role: "assistant", text: "" },
+    ];
+    store.handleEvent({ type: "citations", citations: [CITATION] });
+    expect(store.messages[1].citations).toEqual([CITATION]);
+  });
+
+  it("ignores citations when no assistant bubble is open", () => {
+    const store = makeStore();
+    store.messages = [{ role: "user", text: "q" }];
+    store.handleEvent({ type: "citations", citations: [CITATION] });
+    expect(store.messages[0].citations).toBeUndefined();
+  });
+});

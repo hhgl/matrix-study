@@ -11,7 +11,7 @@ use crate::models::{Episode, Index};
 use crate::paths::{AssetKind, MediaRoots};
 use crate::settings::{ManualOverride, ModelSelection};
 use crate::transcript::Transcript;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// System prompt for the study assistant.
@@ -238,6 +238,222 @@ impl AppState {
         self.llm_config()
     }
 
+    /// Directory holding the Whisper transcripts (`<media>/transcripts`).
+    fn transcripts_dir(&self) -> PathBuf {
+        self.roots.media_dir.join("transcripts")
+    }
+
+    /// Signature of every transcript file (name + size + mtime). When it does
+    /// not match the stored one the index is rebuilt; unchanged files are not
+    /// re-parsed on every start.
+    fn courseware_file(&self) -> PathBuf {
+        self.data_dir.join("courseware.json")
+    }
+
+    fn course_index_signature(&self, dir: &Path) -> String {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut entries: Vec<(String, u64, u64)> = Vec::new();
+        if let Ok(read_dir) = std::fs::read_dir(dir) {
+            for entry in read_dir.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                    continue;
+                }
+                let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                let mtime = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                entries.push((name, size, mtime));
+            }
+        }
+        // courseware topics live in the read-only data dir, not the transcripts dir
+        if let Ok(meta) = std::fs::metadata(self.courseware_file()) {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            entries.push(("courseware.json".to_string(), meta.len(), mtime));
+        }
+        entries.sort();
+        let mut hasher = DefaultHasher::new();
+        entries.hash(&mut hasher);
+        format!("{:x}", hasher.finish())
+    }
+
+    /// Builds the course index when the transcripts changed. Safe to call
+    /// repeatedly; returns the number of (re)indexed chunks.
+    pub fn ensure_course_index(&self) -> Result<usize, String> {
+        let dir = self.transcripts_dir();
+        if !dir.exists() {
+            return Ok(0);
+        }
+        let signature = self.course_index_signature(&dir);
+        let store = self.open_store()?;
+        if store.meta_get("course_index_signature")?.as_deref() == Some(signature.as_str())
+            && store.chunk_count()? > 0
+        {
+            return Ok(0);
+        }
+        let chunks = self.build_course_chunks(&dir)?;
+        let n = crate::retrieval::replace_index(store.conn(), &chunks)?;
+        store.meta_set("course_index_signature", &signature)?;
+        Ok(n)
+    }
+
+    /// Reads the transcripts (one file per episode) and turns them into chunks
+    /// annotated with the section/page from index.json.
+    fn build_course_chunks(&self, dir: &Path) -> Result<Vec<crate::retrieval::Chunk>, String> {
+        #[derive(serde::Deserialize)]
+        struct RawSegment {
+            start: f64,
+            end: f64,
+            text: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct RawTranscript {
+            #[serde(default)]
+            segments: Vec<RawSegment>,
+        }
+
+        let index = self.load_index().ok();
+        let mut per_episode: std::collections::BTreeMap<String, PathBuf> =
+            std::collections::BTreeMap::new();
+        if let Ok(read_dir) = std::fs::read_dir(dir) {
+            for entry in read_dir.flatten() {
+                let path = entry.path();
+                let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                let Some(ep) = name
+                    .split_whitespace()
+                    .find(|w| w.len() == 3 && w.starts_with('p') && w[1..].chars().all(|c| c.is_ascii_digit()))
+                    .map(|w| w.to_string())
+                    .or_else(|| name.strip_suffix("_result.json").map(|s| s.to_string()))
+                else {
+                    continue;
+                };
+                if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                    continue;
+                }
+                // Prefer the short `pNN_result.json` when both spellings exist.
+                let short = format!("{ep}_result.json");
+                let take = match per_episode.get(&ep) {
+                    None => true,
+                    Some(existing) => {
+                        existing.file_name().and_then(|n| n.to_str()) != Some(short.as_str())
+                    }
+                };
+                if take {
+                    per_episode.insert(ep, path);
+                }
+            }
+        }
+
+        let mut out = Vec::new();
+        for (episode_id, path) in per_episode {
+            let Ok(raw) = std::fs::read_to_string(&path) else {
+                eprintln!("[course-index] cannot read {}", path.display());
+                continue;
+            };
+            let parsed = match serde_json::from_str::<RawTranscript>(&sanitize_python_json(&raw)) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("[course-index] bad transcript {}: {e}", path.display());
+                    continue;
+                }
+            };
+            let segments: Vec<(f64, f64, String)> = parsed
+                .segments
+                .into_iter()
+                .map(|s| (s.start, s.end, s.text))
+                .collect();
+            let mut chunks = crate::retrieval::chunk_segments(&episode_id, &segments);
+            if let Some(idx) = &index {
+                if let Some(ep) = idx.episodes.iter().find(|e| e.id == episode_id) {
+                    for chunk in chunks.iter_mut() {
+                        let mid = (chunk.t_start + chunk.t_end) / 2.0;
+                        if let Some(seg) = ep
+                            .segments
+                            .iter()
+                            .find(|s| mid >= s.video_start && mid < s.video_end)
+                        {
+                            chunk.section = Some(seg.section.clone());
+                            chunk.pdf_page = Some(seg.pdf_page);
+                        }
+                    }
+                }
+            }
+            out.extend(chunks);
+        }
+        out.extend(self.courseware_chunks());
+        Ok(out)
+    }
+
+    /// Courseware topics recorded by the vision pass (`courseware.json`). These
+    /// carry correctly spelled terminology, which the Whisper transcripts often
+    /// miss (若当 -> 路当), so they materially improve retrieval for concepts.
+    fn courseware_chunks(&self) -> Vec<crate::retrieval::Chunk> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Entry {
+            episode_id: String,
+            t_start: f64,
+            t_end: f64,
+            #[serde(default)]
+            topic: String,
+            #[serde(default)]
+            heading: String,
+            section: Option<String>,
+            pdf_page: Option<i64>,
+        }
+        let Ok(raw) = std::fs::read_to_string(self.courseware_file()) else {
+            return Vec::new();
+        };
+        let Ok(entries) = serde_json::from_str::<Vec<Entry>>(&raw) else {
+            return Vec::new();
+        };
+        entries
+            .into_iter()
+            .filter_map(|e| {
+                let text = format!("{} {}", e.topic.trim(), e.heading.trim())
+                    .trim()
+                    .to_string();
+                if text.is_empty() {
+                    return None;
+                }
+                Some(crate::retrieval::Chunk {
+                    episode_id: e.episode_id,
+                    t_start: e.t_start,
+                    t_end: e.t_end,
+                    section: e.section,
+                    pdf_page: e.pdf_page,
+                    text,
+                })
+            })
+            .collect()
+    }
+
+    /// Searches the course index, building it first if this is a cold start.
+    pub fn search_course(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<crate::retrieval::SearchHit>, String> {
+        let store = self.open_store()?;
+        if store.chunk_count()? == 0 {
+            drop(store);
+            self.ensure_course_index()?;
+        }
+        let store = self.open_store()?;
+        crate::retrieval::search(store.conn(), query, limit)
+    }
+
     pub fn llm_config(&self) -> Result<LlmConfig, String> {
         let vision = self.manual_override_vision();
         if let Some(p) = self.last_selection_snapshot() {
@@ -396,6 +612,19 @@ impl AppState {
     pub fn last_selection_snapshot(&self) -> Option<ActiveProvider> {
         self.last_selection.lock().ok().and_then(|g| g.clone())
     }
+}
+
+/// Whisper's `_result.json` is written by Python, which emits bare `NaN` /
+/// `Infinity` tokens for undefined floats. Those are not valid JSON and make
+/// serde reject the whole file, so normalize them before parsing. Only value
+/// positions (after a colon) are touched, so text fields are unaffected.
+fn sanitize_python_json(raw: &str) -> String {
+    raw.replace(": NaN", ": null")
+        .replace(":NaN", ":null")
+        .replace(": -Infinity", ": null")
+        .replace(":-Infinity", ":-null")
+        .replace(": Infinity", ": null")
+        .replace(":Infinity", ":null")
 }
 
 #[cfg(test)]
@@ -585,6 +814,75 @@ mod tests {
         let providers = f.state.effective_providers();
         assert_eq!(providers[0].model, "ark-code-latest");
         assert!(providers.iter().any(|p| p.model == "MiniMax-M3.1-Flash"));
+    }
+
+    fn write_transcript(f: &Fixture, name: &str, body: &str) {
+        let dir = f.tmp.path().join("media").join("transcripts");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(name), body).unwrap();
+    }
+
+    #[test]
+    fn sanitizes_python_nan_tokens() {
+        let raw = r#"{"segments":[{"start":0,"end":1,"text":"a","avg_logprob":NaN}]}"#;
+        let fixed = sanitize_python_json(raw);
+        assert!(!fixed.contains("NaN"), "{fixed}");
+        assert!(serde_json::from_str::<serde_json::Value>(&fixed).is_ok());
+    }
+
+    #[test]
+    fn builds_and_searches_the_course_index() {
+        let f = setup();
+        // mirrors the real files: Python writes NaN for undefined floats
+        write_transcript(
+            &f,
+            "p01_result.json",
+            r#"{"segments":[
+                {"start":0,"end":30,"text":"矩阵的满秩分解是什么","avg_logprob":NaN},
+                {"start":30,"end":60,"text":"若当标准形的定义"}
+            ]}"#,
+        );
+        let built = f.state.ensure_course_index().unwrap();
+        assert!(built >= 1, "expected chunks, got {built}");
+        let hits = f.state.search_course("满秩分解", 5).unwrap();
+        assert!(!hits.is_empty(), "query should hit the transcript");
+        assert_eq!(hits[0].chunk.episode_id, "p01");
+        assert!(hits[0].chunk.section.is_some(), "section comes from index.json");
+    }
+
+    #[test]
+    fn indexes_courseware_topics_alongside_transcripts() {
+        let f = setup();
+        fs::write(
+            f.tmp.path().join("data").join("courseware.json"),
+            r#"[{"episodeId":"p01","tStart":100,"tEnd":200,"topic":"矩阵的满秩分解","heading":"",
+                "section":"1.1","pdfPage":11}]"#,
+        )
+        .unwrap();
+        f.state.ensure_course_index().unwrap();
+        let hits = f.state.search_course("满秩分解", 5).unwrap();
+        assert!(!hits.is_empty(), "courseware topic should be searchable");
+        assert_eq!(hits[0].chunk.section.as_deref(), Some("1.1"));
+        assert_eq!(hits[0].chunk.pdf_page, Some(11));
+    }
+
+    #[test]
+    fn course_index_is_not_rebuilt_when_transcripts_are_unchanged() {
+        let f = setup();
+        write_transcript(
+            &f,
+            "p01_result.json",
+            r#"{"segments":[{"start":0,"end":30,"text":"满秩分解"}]}"#,
+        );
+        assert!(f.state.ensure_course_index().unwrap() >= 1);
+        assert_eq!(f.state.ensure_course_index().unwrap(), 0, "second call must be a no-op");
+    }
+
+    #[test]
+    fn search_without_any_transcripts_returns_empty_not_error() {
+        let f = setup();
+        let hits = f.state.search_course("满秩分解", 5).unwrap();
+        assert!(hits.is_empty());
     }
 
     #[test]

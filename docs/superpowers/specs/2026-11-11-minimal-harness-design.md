@@ -311,7 +311,7 @@ enum ChatEvent {
 | 阶段 | 内容 | 验收 |
 |---|---|---|
 | **P1** ✅ 已完成 | 多轮 + SQLite 持久化 + 会话恢复 | 关掉 app 再打开，历史还在；能问"刚才那个例子再讲一遍"并答对（实施记录见文末） |
-| **P2** | FTS5 索引（转写稿+课件）+ 检索注入 + 引用 chip | 问"满秩分解怎么求"能命中 §0.2 片段，引用点击跳到对应视频秒数 |
+| **P2** ✅ 已完成 | FTS5 索引（转写稿+课件）+ 检索注入 + 引用 chip | 问"满秩分解怎么求"能命中 §0.2 片段，引用点击跳到对应视频秒数（实施记录见 §14） |
 | **P3** | 压缩记忆（压力触发摘要）+ 跨会话召回 + 偏好设置 | 长会话不溢出；新会话里问"上次讲的若当标准形"，能召回上次原话 |
 | **P4（可选）** | 工具化 loop + 联网搜索 | 复杂问题模型自己多次检索；联网作为独立开关 |
 
@@ -383,3 +383,17 @@ enum ChatEvent {
 - `list_models` / `select_model` 命令；`ModelPicker.vue` 标题栏下拉（按 provider 分组、显示视觉能力、
   可"跟随 ccSwitch"）；选择从**下一轮请求生效**，运行中的流不受影响（与 DSH 语义一致）
 - 测试：Rust 143 项（目录 10 / provider 列表 3 / 选择集成 5）、前端 191 项（选择器 5）
+
+### P2（2026-11-11 完成）
+
+- `src-tauri/src/retrieval.rs`：分块（360 字 / 45 秒上限）、中文重叠 bigram 切词、FTS5 检索（`bm25` + 覆盖率重排）、可读 snippet
+- `src-tauri/src/store.rs` schema v2：`chunks` + `chunks_fts`（external-content，可 rebuild）+ `meta`
+- `src-tauri/src/service.rs`：
+  - `ensure_course_index()` 用转写稿 mtime/size 签名判断是否需要重建；转写稿 + `app/src/data/courseware.json` 两路语料
+  - 启动时后台建索引（4086 个片段 / 16 集），首个问题不必等 35MB 解析
+  - **踩坑**：Whisper 的 `_result.json` 里有 Python 写出的裸 `NaN`，serde 直接拒绝整个文件 → 加 `sanitize_python_json` 宽容处理
+- `src-tauri/src/llm.rs`：请求体注入 `【课程资料片段】`（`[1] §x.y · p.Z · 第 N 秒`）
+- `src-tauri/src/commands.rs`：新事件 `citations`，随答案下发引用（episodeId / tStart / section / pdfPage / snippet）
+- 前端：chat store 把 citations 挂到最后一条 assistant 消息；ChatPanel 渲染 `[1] §1.2 · 12:34 · p.31` chip，点击由 App.vue 调 `jumpToLocation` 跳视频+PDF
+- 实测检索：`满秩分解` → §0.2 p.17；`若当标准形` → §3.4 p.108；`内积空间` → §2.1 p.67
+- 测试：Rust 161 项（新增 18：分块 9 / 索引检索 5 / 服务索引 4），前端 195 项（新增 4：引用事件 2 / chip 2）

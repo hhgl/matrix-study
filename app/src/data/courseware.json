@@ -1,0 +1,5591 @@
+[
+ {
+  "episodeId": "p01",
+  "tStart": 5.0,
+  "tEnd": 120.0,
+  "topic": "课程介绍，复习引申",
+  "heading": "",
+  "section": "0.1",
+  "pdfPage": 9
+ },
+ {
+  "episodeId": "p01",
+  "tStart": 120.0,
+  "tEnd": 2558.4,
+  "topic": "第2版，张明淳，东南大学出版社，2011",
+  "heading": "",
+  "section": "0.1",
+  "pdfPage": 9
+ },
+ {
+  "episodeId": "p01",
+  "tStart": 2558.4,
+  "tEnd": 3465.0,
+  "topic": "线性变换",
+  "heading": "",
+  "section": "0.1",
+  "pdfPage": 9
+ },
+ {
+  "episodeId": "p01",
+  "tStart": 3465.0,
+  "tEnd": 3770.0,
+  "topic": "线性变换 等距变换 标准形",
+  "heading": "",
+  "section": "0.1",
+  "pdfPage": 9
+ },
+ {
+  "episodeId": "p01",
+  "tStart": 3770.0,
+  "tEnd": 4528.3,
+  "topic": "线性变换",
+  "heading": "",
+  "section": "0.1",
+  "pdfPage": 9
+ },
+ {
+  "episodeId": "p01",
+  "tStart": 4528.3,
+  "tEnd": 4703.3,
+  "topic": "矩阵的代数运算",
+  "heading": "",
+  "section": "0.2",
+  "pdfPage": 13
+ },
+ {
+  "episodeId": "p01",
+  "tStart": 4703.3,
+  "tEnd": 4978.3,
+  "topic": "其中，d₁, d₂, ···, dₙ 互异",
+  "heading": "",
+  "section": "0.2",
+  "pdfPage": 13
+ },
+ {
+  "episodeId": "p01",
+  "tStart": 5290.0,
+  "tEnd": 5676.5,
+  "topic": "矩阵的代数运算",
+  "heading": "",
+  "section": "0.2",
+  "pdfPage": 13
+ },
+ {
+  "episodeId": "p01",
+  "tStart": 5676.5,
+  "tEnd": 5986.7,
+  "topic": "也可以写成分块矩阵",
+  "heading": "",
+  "section": "0.2",
+  "pdfPage": 13
+ },
+ {
+  "episodeId": "p01",
+  "tStart": 5986.7,
+  "tEnd": 7550.0,
+  "topic": "矩阵的代数运算",
+  "heading": "",
+  "section": "0.2",
+  "pdfPage": 13
+ },
+ {
+  "episodeId": "p01",
+  "tStart": 7550.0,
+  "tEnd": 7761.7,
+  "topic": "元素为一块",
+  "heading": "",
+  "section": "0.2",
+  "pdfPage": 13
+ },
+ {
+  "episodeId": "p01",
+  "tStart": 7761.7,
+  "tEnd": 7796.7,
+  "topic": "矩阵的代数运算",
+  "heading": "",
+  "section": "0.2",
+  "pdfPage": 13
+ },
+ {
+  "episodeId": "p01",
+  "tStart": 7796.7,
+  "tEnd": 8218.3,
+  "topic": "对角阵",
+  "heading": "",
+  "section": "0.2",
+  "pdfPage": 13
+ },
+ {
+  "episodeId": "p01",
+  "tStart": 8218.3,
+  "tEnd": 8398.3,
+  "topic": "基础解系",
+  "heading": "基础解系",
+  "section": "0.2",
+  "pdfPage": 13
+ },
+ {
+  "episodeId": "p01",
+  "tStart": 8398.3,
+  "tEnd": 8433.3,
+  "topic": "阶梯形矩阵",
+  "heading": "",
+  "section": "0.2",
+  "pdfPage": 13
+ },
+ {
+  "episodeId": "p01",
+  "tStart": 8433.3,
+  "tEnd": 8513.3,
+  "topic": "简化阶梯形矩阵",
+  "heading": "阶梯形矩阵",
+  "section": "0.2",
+  "pdfPage": 13
+ },
+ {
+  "episodeId": "p01",
+  "tStart": 8513.3,
+  "tEnd": 8553.3,
+  "topic": "阶梯形矩阵",
+  "heading": "",
+  "section": "0.2",
+  "pdfPage": 13
+ },
+ {
+  "episodeId": "p01",
+  "tStart": 8553.3,
+  "tEnd": 8969.9,
+  "topic": "矩阵化成阶梯形矩阵",
+  "heading": "",
+  "section": "0.2",
+  "pdfPage": 13
+ },
+ {
+  "episodeId": "p01",
+  "tStart": 8969.9,
+  "tEnd": 9190.0,
+  "topic": "简化阶梯形矩阵",
+  "heading": "",
+  "section": "0.2",
+  "pdfPage": 13
+ },
+ {
+  "episodeId": "p01",
+  "tStart": 9250.0,
+  "tEnd": 9280.0,
+  "topic": "非齐次线性方程组的解",
+  "heading": "",
+  "section": "0.2",
+  "pdfPage": 13
+ },
+ {
+  "episodeId": "p02",
+  "tStart": 5.0,
+  "tEnd": 30.0,
+  "topic": "March 4, 2022",
+  "heading": "工程矩阵理论:课程介绍,复习引例",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p02",
+  "tStart": 30.0,
+  "tEnd": 130.0,
+  "topic": "工程矩阵理论:课程介绍，复习引",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p02",
+  "tStart": 130.0,
+  "tEnd": 310.0,
+  "topic": "极大无关组",
+  "heading": "",
+  "section": "0.2",
+  "pdfPage": 13
+ },
+ {
+  "episodeId": "p02",
+  "tStart": 310.0,
+  "tEnd": 1634.9,
+  "topic": "向量组的极大无关组",
+  "heading": "",
+  "section": "0.2",
+  "pdfPage": 13
+ },
+ {
+  "episodeId": "p02",
+  "tStart": 1634.9,
+  "tEnd": 1810.0,
+  "topic": "等式",
+  "heading": "",
+  "section": "0.2",
+  "pdfPage": 13
+ },
+ {
+  "episodeId": "p02",
+  "tStart": 1810.0,
+  "tEnd": 2120.0,
+  "topic": "逆矩阵，则 r(PAQ)=r(A)",
+  "heading": "逆矩阵，则",
+  "section": "0.2",
+  "pdfPage": 13
+ },
+ {
+  "episodeId": "p02",
+  "tStart": 2120.0,
+  "tEnd": 2978.3,
+  "topic": "复习与引申 矩阵的",
+  "heading": "",
+  "section": "0.2",
+  "pdfPage": 13
+ },
+ {
+  "episodeId": "p02",
+  "tStart": 2978.3,
+  "tEnd": 3108.3,
+  "topic": "等价",
+  "heading": "",
+  "section": "0.3",
+  "pdfPage": 17
+ },
+ {
+  "episodeId": "p02",
+  "tStart": 3108.3,
+  "tEnd": 3746.6,
+  "topic": "存在s×r矩阵B及r×n矩",
+  "heading": "",
+  "section": "0.3",
+  "pdfPage": 17
+ },
+ {
+  "episodeId": "p02",
+  "tStart": 3746.6,
+  "tEnd": 4171.6,
+  "topic": "矩阵的满秩分解",
+  "heading": "复习与引伸",
+  "section": "0.3",
+  "pdfPage": 17
+ },
+ {
+  "episodeId": "p02",
+  "tStart": 4171.6,
+  "tEnd": 5195.0,
+  "topic": "理论：线性空间和线性变换",
+  "heading": "",
+  "section": "0.3",
+  "pdfPage": 17
+ },
+ {
+  "episodeId": "p02",
+  "tStart": 5195.0,
+  "tEnd": 5415.1,
+  "topic": "个要素确定的代数系统",
+  "heading": "",
+  "section": "1.1",
+  "pdfPage": 27
+ },
+ {
+  "episodeId": "p02",
+  "tStart": 5415.1,
+  "tEnd": 5750.0,
+  "topic": "称V是数域F上的线性空间",
+  "heading": "",
+  "section": "1.1",
+  "pdfPage": 27
+ },
+ {
+  "episodeId": "p02",
+  "tStart": 5750.0,
+  "tEnd": 6233.3,
+  "topic": "按向量的加法和数乘",
+  "heading": "",
+  "section": "1.1",
+  "pdfPage": 27
+ },
+ {
+  "episodeId": "p02",
+  "tStart": 6233.3,
+  "tEnd": 6418.3,
+  "topic": "线性空间",
+  "heading": "",
+  "section": "1.1",
+  "pdfPage": 27
+ },
+ {
+  "episodeId": "p02",
+  "tStart": 6418.3,
+  "tEnd": 6808.2,
+  "topic": "按向量的加法和数乘，构成一",
+  "heading": "",
+  "section": "1.1",
+  "pdfPage": 27
+ },
+ {
+  "episodeId": "p02",
+  "tStart": 6808.2,
+  "tEnd": 7811.6,
+  "topic": "线性空间",
+  "heading": "",
+  "section": "1.1",
+  "pdfPage": 27
+ },
+ {
+  "episodeId": "p02",
+  "tStart": 7811.6,
+  "tEnd": 7841.6,
+  "topic": "线性空间和线性变换",
+  "heading": "",
+  "section": "1.1",
+  "pdfPage": 27
+ },
+ {
+  "episodeId": "p02",
+  "tStart": 7841.6,
+  "tEnd": 7931.5,
+  "topic": "负向量是唯一的",
+  "heading": "",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p02",
+  "tStart": 7931.5,
+  "tEnd": 7978.3,
+  "topic": "线性组合、线性表示、线性相关",
+  "heading": "",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p02",
+  "tStart": 7978.3,
+  "tEnd": 8058.3,
+  "topic": "线性相关、线性无关",
+  "heading": "",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p02",
+  "tStart": 8058.3,
+  "tEnd": 8113.3,
+  "topic": "的向量组是否线性相关",
+  "heading": "",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p02",
+  "tStart": 8113.3,
+  "tEnd": 9150.0,
+  "topic": "向量组是否线性相关",
+  "heading": "",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p02",
+  "tStart": 9150.0,
+  "tEnd": 9165.0,
+  "topic": "矩阵论三班第一次",
+  "heading": "",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p02",
+  "tStart": 9215.0,
+  "tEnd": 9230.0,
+  "topic": "由线性空间V1,V2生成的子空间",
+  "heading": "",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 247.0,
+  "tEnd": 252.0,
+  "topic": "线性空间的例子",
+  "heading": "Example",
+  "section": "1.1",
+  "pdfPage": 27
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 252.0,
+  "tEnd": 257.0,
+  "topic": "集合V=R+...",
+  "heading": "Example",
+  "section": "1.1",
+  "pdfPage": 27
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 257.0,
+  "tEnd": 467.0,
+  "topic": "线性空间的性质",
+  "heading": "线性空间的性质",
+  "section": "1.1",
+  "pdfPage": 27
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 467.0,
+  "tEnd": 472.0,
+  "topic": "线性相关性",
+  "heading": "Definition",
+  "section": "1.1",
+  "pdfPage": 27
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 472.0,
+  "tEnd": 517.0,
+  "topic": "线性相关",
+  "heading": "Definition",
+  "section": "1.1",
+  "pdfPage": 27
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 517.0,
+  "tEnd": 522.0,
+  "topic": "判断向量组是否线性相关",
+  "heading": "Example",
+  "section": "1.1",
+  "pdfPage": 27
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 522.0,
+  "tEnd": 577.0,
+  "topic": "判别下列线性空间中的向量组是否线性相关",
+  "heading": "Example",
+  "section": "1.1",
+  "pdfPage": 27
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 577.0,
+  "tEnd": 978.7,
+  "topic": "线性相关",
+  "heading": "重要性质",
+  "section": "1.1",
+  "pdfPage": 27
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 978.7,
+  "tEnd": 1038.7,
+  "topic": "线性相关重要性质",
+  "heading": "重要性质",
+  "section": "1.1",
+  "pdfPage": 27
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 1038.7,
+  "tEnd": 1108.7,
+  "topic": "线性相关",
+  "heading": "重要性质",
+  "section": "1.1",
+  "pdfPage": 27
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 1108.7,
+  "tEnd": 1128.7,
+  "topic": "线性表示 线性无关",
+  "heading": "Corollary",
+  "section": "1.1",
+  "pdfPage": 27
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 1128.7,
+  "tEnd": 1178.7,
+  "topic": "线性相关",
+  "heading": "Corollary",
+  "section": "1.1",
+  "pdfPage": 27
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 1178.7,
+  "tEnd": 1193.7,
+  "topic": "若α1,α2,…,αn∈V 满足条件",
+  "heading": "Definition",
+  "section": "1.1",
+  "pdfPage": 27
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 1193.7,
+  "tEnd": 1198.7,
+  "topic": "若α1,…,αn∈V满足条件",
+  "heading": "Definition",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 1198.7,
+  "tEnd": 1203.7,
+  "topic": "若向量组满足条件",
+  "heading": "Definition",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 1203.7,
+  "tEnd": 1383.7,
+  "topic": "是V的一组基",
+  "heading": "Definition",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 1383.7,
+  "tEnd": 1388.7,
+  "topic": "基",
+  "heading": "Definition",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 1388.7,
+  "tEnd": 1886.9,
+  "topic": "维数",
+  "heading": "注记",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 1886.9,
+  "tEnd": 2698.6,
+  "topic": "讨论下列空间的基和维数",
+  "heading": "Example",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 2698.6,
+  "tEnd": 2818.6,
+  "topic": "线性无关的向量均构成V的基",
+  "heading": "Theorem",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 2818.6,
+  "tEnd": 2948.5,
+  "topic": "基和维数",
+  "heading": "Theorem",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 2948.5,
+  "tEnd": 3113.5,
+  "topic": "坐标",
+  "heading": "Definition",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 3113.5,
+  "tEnd": 3193.4,
+  "topic": "在基下的坐标",
+  "heading": "Example",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 3193.4,
+  "tEnd": 3355.2,
+  "topic": "线性空间的基是有序的",
+  "heading": "注记",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 3355.2,
+  "tEnd": 3676.9,
+  "topic": "基和维数",
+  "heading": "Theorem",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 3676.9,
+  "tEnd": 3811.9,
+  "topic": "判断F3[x]中下列向量组的线性相关性",
+  "heading": "Example",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 3811.9,
+  "tEnd": 4111.9,
+  "topic": "判断向量组的线性相关性",
+  "heading": "Example",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 4111.9,
+  "tEnd": 4156.9,
+  "topic": "形式行向量",
+  "heading": "形式记号",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 4156.9,
+  "tEnd": 4241.9,
+  "topic": "形式行向量与坐标表示",
+  "heading": "形式记号",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 4241.9,
+  "tEnd": 4271.9,
+  "topic": "若向量组β1,β2,…,βt可由α1,α2,…,αs线性表示",
+  "heading": "形式记号的性质",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 4271.9,
+  "tEnd": 4713.6,
+  "topic": "形式记号的性质",
+  "heading": "形式记号的性质",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 4713.6,
+  "tEnd": 5245.3,
+  "topic": "证明线性无关与可逆矩阵",
+  "heading": "Example",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 5245.3,
+  "tEnd": 5315.3,
+  "topic": "过渡矩阵",
+  "heading": "Definition",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 5315.3,
+  "tEnd": 5325.3,
+  "topic": "过渡矩阵一定是可逆的",
+  "heading": "过渡矩阵的性质",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 5325.3,
+  "tEnd": 6111.9,
+  "topic": "过渡矩阵的性质",
+  "heading": "过渡矩阵的性质",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 6111.9,
+  "tEnd": 6427.9,
+  "topic": "求从基到基的过渡矩阵",
+  "heading": "Example",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 6427.9,
+  "tEnd": 6799.6,
+  "topic": "坐标变换公式",
+  "heading": "Theorem",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 6799.6,
+  "tEnd": 6879.6,
+  "topic": "V是数域F上的线性空间",
+  "heading": "Definition",
+  "section": "1.2",
+  "pdfPage": 31
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 6879.6,
+  "tEnd": 6904.6,
+  "topic": "子空间的定义",
+  "heading": "Definition",
+  "section": "1.3",
+  "pdfPage": 38
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 6904.6,
+  "tEnd": 7486.3,
+  "topic": "W是V的子空间",
+  "heading": "Definition",
+  "section": "1.3",
+  "pdfPage": 38
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 7486.3,
+  "tEnd": 7822.8,
+  "topic": "子空间的定义 充分必要条件",
+  "heading": "Theorem",
+  "section": "1.3",
+  "pdfPage": 38
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 7822.8,
+  "tEnd": 7882.8,
+  "topic": "齐次线性方程组的解空间",
+  "heading": "两类重要的子空间",
+  "section": "1.3",
+  "pdfPage": 38
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 7882.8,
+  "tEnd": 8027.9,
+  "topic": "两类重要的子空间",
+  "heading": "两类重要的子空间",
+  "section": "1.3",
+  "pdfPage": 38
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 8027.9,
+  "tEnd": 8077.9,
+  "topic": "若W=L(α1,α2,…,αs),则∀αj∈W",
+  "heading": "",
+  "section": "1.3",
+  "pdfPage": 38
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 8077.9,
+  "tEnd": 8272.9,
+  "topic": "子空间的定义 充分必要条件",
+  "heading": "若W=L(α1,α2,…,αs),则∀αj∈W",
+  "section": "1.3",
+  "pdfPage": 38
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 8272.9,
+  "tEnd": 8419.6,
+  "topic": "α₁,α₂,…,αₛ的极大无关组",
+  "heading": "",
+  "section": "1.3",
+  "pdfPage": 38
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 8419.6,
+  "tEnd": 8624.6,
+  "topic": "求W=L(α1,α2,α3,α4)的一组基及其维数",
+  "heading": "Example",
+  "section": "1.3",
+  "pdfPage": 38
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 8624.6,
+  "tEnd": 9061.3,
+  "topic": "求W等于L的一组基及其维数",
+  "heading": "Example",
+  "section": "1.3",
+  "pdfPage": 38
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 9061.3,
+  "tEnd": 9096.3,
+  "topic": "求W=L(α1,α2,α3,α4)的一组基及其维数",
+  "heading": "Example",
+  "section": "1.3",
+  "pdfPage": 38
+ },
+ {
+  "episodeId": "p03",
+  "tStart": 9096.3,
+  "tEnd": 9361.3,
+  "topic": "求子空间的一组基",
+  "heading": "Example",
+  "section": "1.3",
+  "pdfPage": 38
+ },
+ {
+  "episodeId": "p04",
+  "tStart": 60.0,
+  "tEnd": 85.0,
+  "topic": "通常记为-α",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p04",
+  "tStart": 85.0,
+  "tEnd": 100.0,
+  "topic": "线性空间与线性变换",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p04",
+  "tStart": 100.0,
+  "tEnd": 993.7,
+  "topic": "分别称为",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p04",
+  "tStart": 993.7,
+  "tEnd": 1540.4,
+  "topic": "将A，B扩充成R2×2的一组基",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p04",
+  "tStart": 1540.4,
+  "tEnd": 2278.7,
+  "topic": "分别称为",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p04",
+  "tStart": 2278.7,
+  "tEnd": 2388.7,
+  "topic": "交与和的定义",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p04",
+  "tStart": 2643.8,
+  "tEnd": 3622.1,
+  "topic": "dim V1 ∩ V2 维数公式",
+  "heading": "",
+  "section": "1.3",
+  "pdfPage": 38
+ },
+ {
+  "episodeId": "p04",
+  "tStart": 3622.1,
+  "tEnd": 4183.7,
+  "topic": "求V1∩V2的基及维数",
+  "heading": "",
+  "section": "1.3",
+  "pdfPage": 38
+ },
+ {
+  "episodeId": "p04",
+  "tStart": 4208.7,
+  "tEnd": 4770.0,
+  "topic": "及V1∩V2的基及维数",
+  "heading": "",
+  "section": "1.3",
+  "pdfPage": 38
+ },
+ {
+  "episodeId": "p04",
+  "tStart": 4770.0,
+  "tEnd": 5746.5,
+  "topic": "的基及维数",
+  "heading": "",
+  "section": "1.3",
+  "pdfPage": 38
+ },
+ {
+  "episodeId": "p04",
+  "tStart": 5746.5,
+  "tEnd": 6058.2,
+  "topic": "求矩阵B的零空间及维数",
+  "heading": "",
+  "section": "1.3",
+  "pdfPage": 38
+ },
+ {
+  "episodeId": "p04",
+  "tStart": 6058.2,
+  "tEnd": 6278.2,
+  "topic": "直和的定义",
+  "heading": "",
+  "section": "1.3",
+  "pdfPage": 38
+ },
+ {
+  "episodeId": "p04",
+  "tStart": 6278.2,
+  "tEnd": 7059.9,
+  "topic": "直和",
+  "heading": "条件是等价的：",
+  "section": "1.3",
+  "pdfPage": 38
+ },
+ {
+  "episodeId": "p04",
+  "tStart": 7059.9,
+  "tEnd": 7673.2,
+  "topic": "V1⊕V2",
+  "heading": "",
+  "section": "1.3",
+  "pdfPage": 38
+ },
+ {
+  "episodeId": "p04",
+  "tStart": 7673.2,
+  "tEnd": 7728.2,
+  "topic": "直和",
+  "heading": "",
+  "section": "1.3",
+  "pdfPage": 38
+ },
+ {
+  "episodeId": "p04",
+  "tStart": 7728.2,
+  "tEnd": 8554.9,
+  "topic": "则下述条件是等价的",
+  "heading": "",
+  "section": "1.3",
+  "pdfPage": 38
+ },
+ {
+  "episodeId": "p04",
+  "tStart": 8569.9,
+  "tEnd": 8584.9,
+  "topic": "工程矩阵理论",
+  "heading": "",
+  "section": "1.3",
+  "pdfPage": 38
+ },
+ {
+  "episodeId": "p04",
+  "tStart": 8584.9,
+  "tEnd": 8599.9,
+  "topic": "线性空间的基本概念",
+  "heading": "",
+  "section": "1.3",
+  "pdfPage": 38
+ },
+ {
+  "episodeId": "p04",
+  "tStart": 8599.9,
+  "tEnd": 8614.9,
+  "topic": "下列集合是否构成实数域上线性空间",
+  "heading": "习题1",
+  "section": "1.3",
+  "pdfPage": 38
+ },
+ {
+  "episodeId": "p04",
+  "tStart": 8614.9,
+  "tEnd": 9031.6,
+  "topic": "线性变换在基下的矩阵",
+  "heading": "",
+  "section": "1.3",
+  "pdfPage": 38
+ },
+ {
+  "episodeId": "p04",
+  "tStart": 9051.6,
+  "tEnd": 9081.6,
+  "topic": "全体解向量构成一个向量空间",
+  "heading": "定义",
+  "section": "1.3",
+  "pdfPage": 38
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 165.0,
+  "tEnd": 320.0,
+  "topic": "f 是 S 到 T 的映射",
+  "heading": "映射的概念",
+  "section": "1.4",
+  "pdfPage": 45
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 320.0,
+  "tEnd": 477.1,
+  "topic": "f是S到T的映射",
+  "heading": "",
+  "section": "1.4",
+  "pdfPage": 45
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 477.1,
+  "tEnd": 572.1,
+  "topic": "映射与满射",
+  "heading": "",
+  "section": "1.4",
+  "pdfPage": 45
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 572.1,
+  "tEnd": 617.1,
+  "topic": "是S到T的映射",
+  "heading": "",
+  "section": "1.4",
+  "pdfPage": 45
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 617.1,
+  "tEnd": 642.1,
+  "topic": "称为S上的变换",
+  "heading": "",
+  "section": "1.4",
+  "pdfPage": 45
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 642.1,
+  "tEnd": 808.9,
+  "topic": "可逆映射",
+  "heading": "",
+  "section": "1.4",
+  "pdfPage": 45
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 808.9,
+  "tEnd": 1013.9,
+  "topic": "线性映射",
+  "heading": "映射的概念",
+  "section": "1.4",
+  "pdfPage": 45
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 1013.9,
+  "tEnd": 1280.5,
+  "topic": "映射f: F^n → F^s定义为",
+  "heading": "",
+  "section": "1.4",
+  "pdfPage": 45
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 1280.5,
+  "tEnd": 1680.4,
+  "topic": "线性空间和线性变换",
+  "heading": "映射",
+  "section": "1.4",
+  "pdfPage": 45
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 1680.4,
+  "tEnd": 2012.2,
+  "topic": "给定向量考虑下列",
+  "heading": "",
+  "section": "1.4",
+  "pdfPage": 45
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 2012.2,
+  "tEnd": 2773.8,
+  "topic": "线性映射则",
+  "heading": "",
+  "section": "1.4",
+  "pdfPage": 45
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 2773.8,
+  "tEnd": 3290.5,
+  "topic": "值域及核子空间的基和维数",
+  "heading": "",
+  "section": "1.4",
+  "pdfPage": 45
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 3290.5,
+  "tEnd": 3747.2,
+  "topic": "线性变换",
+  "heading": "",
+  "section": "1.4",
+  "pdfPage": 45
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 3747.2,
+  "tEnd": 3817.2,
+  "topic": "构成数域F上的线性空间",
+  "heading": "",
+  "section": "1.4",
+  "pdfPage": 45
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 3817.2,
+  "tEnd": 3832.2,
+  "topic": "线性空间和线性变换",
+  "heading": "",
+  "section": "1.4",
+  "pdfPage": 45
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 3832.2,
+  "tEnd": 4117.1,
+  "topic": "数乘下构成数域F上的线性空间",
+  "heading": "",
+  "section": "1.4",
+  "pdfPage": 45
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 4117.1,
+  "tEnd": 4282.1,
+  "topic": "选定基偶",
+  "heading": "矩阵",
+  "section": "1.5",
+  "pdfPage": 48
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 4282.1,
+  "tEnd": 4740.4,
+  "topic": "定义f为f(x)=Ax求f在两组",
+  "heading": "",
+  "section": "1.5",
+  "pdfPage": 48
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 4740.4,
+  "tEnd": 4935.4,
+  "topic": "求f在两组基下的矩阵",
+  "heading": "",
+  "section": "1.5",
+  "pdfPage": 48
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 4935.4,
+  "tEnd": 5205.4,
+  "topic": "基的坐标是AX",
+  "heading": "",
+  "section": "1.5",
+  "pdfPage": 48
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 5250.4,
+  "tEnd": 5922.1,
+  "topic": "坐标是AX",
+  "heading": "",
+  "section": "1.5",
+  "pdfPage": 48
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 5922.1,
+  "tEnd": 6328.8,
+  "topic": "基的过渡矩阵",
+  "heading": "",
+  "section": "1.5",
+  "pdfPage": 48
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 6328.8,
+  "tEnd": 6493.8,
+  "topic": "基变换与坐标变换",
+  "heading": "",
+  "section": "1.5",
+  "pdfPage": 48
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 6493.8,
+  "tEnd": 6745.4,
+  "topic": "在x^2, p2(x)=1+x, p3(x)=1+2x-x^2下的矩阵",
+  "heading": "",
+  "section": "1.5",
+  "pdfPage": 48
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 6745.4,
+  "tEnd": 7312.2,
+  "topic": "在基下的矩阵分别",
+  "heading": "",
+  "section": "1.5",
+  "pdfPage": 48
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 7312.2,
+  "tEnd": 7497.1,
+  "topic": "线性映射",
+  "heading": "核",
+  "section": "1.6",
+  "pdfPage": 54
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 7497.1,
+  "tEnd": 7517.1,
+  "topic": "R(f)的基",
+  "heading": "",
+  "section": "1.6",
+  "pdfPage": 54
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 7517.1,
+  "tEnd": 8133.8,
+  "topic": "基偶V与U的映射",
+  "heading": "",
+  "section": "1.6",
+  "pdfPage": 54
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 8133.8,
+  "tEnd": 8268.8,
+  "topic": "则f可逆⇔f是单射⇔f是满射",
+  "heading": "",
+  "section": "1.6",
+  "pdfPage": 54
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 8268.8,
+  "tEnd": 8915.5,
+  "topic": "求R(f)及K(f)",
+  "heading": "",
+  "section": "1.6",
+  "pdfPage": 54
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 8930.5,
+  "tEnd": 8945.5,
+  "topic": "正交补、向量到子空间的最短距离",
+  "heading": "2.2 正交补、向量到子空间的最短距离",
+  "section": "1.6",
+  "pdfPage": 54
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 8945.5,
+  "tEnd": 9162.2,
+  "topic": "线性变换矩阵必相似于",
+  "heading": "",
+  "section": "1.6",
+  "pdfPage": 54
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 9177.2,
+  "tEnd": 9192.2,
+  "topic": "工程矩阵理论",
+  "heading": "",
+  "section": "1.6",
+  "pdfPage": 54
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 9207.2,
+  "tEnd": 9222.2,
+  "topic": "数学作业",
+  "heading": "",
+  "section": "1.6",
+  "pdfPage": 54
+ },
+ {
+  "episodeId": "p05",
+  "tStart": 9237.2,
+  "tEnd": 9257.2,
+  "topic": "工程矩阵理论",
+  "heading": "",
+  "section": "1.6",
+  "pdfPage": 54
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 205.0,
+  "tEnd": 325.0,
+  "topic": "线性空间和线性变换",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 325.0,
+  "tEnd": 335.0,
+  "topic": "f是S到T的映射",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 335.0,
+  "tEnd": 411.6,
+  "topic": "dim R(f)+dim K(f)=dim V",
+  "heading": "",
+  "section": "1.6",
+  "pdfPage": 54
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 411.6,
+  "tEnd": 1674.9,
+  "topic": "f可逆⇔f是单射⇔f是满射",
+  "heading": "",
+  "section": "1.6",
+  "pdfPage": 54
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 1674.9,
+  "tEnd": 1976.5,
+  "topic": "不变子空间",
+  "heading": "",
+  "section": "1.6",
+  "pdfPage": 54
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 1976.5,
+  "tEnd": 2086.5,
+  "topic": "f²=f, 证明：f 在 V 的任意基下的矩阵均",
+  "heading": "",
+  "section": "1.6",
+  "pdfPage": 54
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 2086.5,
+  "tEnd": 2096.5,
+  "topic": "线性空间同构",
+  "heading": "",
+  "section": "1.8",
+  "pdfPage": 60
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 2096.5,
+  "tEnd": 2181.6,
+  "topic": "线性空间，则V≌U当且仅",
+  "heading": "",
+  "section": "1.8",
+  "pdfPage": 60
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 2181.6,
+  "tEnd": 2451.6,
+  "topic": "求dim Hom(V,U)",
+  "heading": "",
+  "section": "1.8",
+  "pdfPage": 60
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 2451.6,
+  "tEnd": 2743.2,
+  "topic": "同构的定义、同构映射的性质",
+  "heading": "",
+  "section": "1.8",
+  "pdfPage": 60
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 4026.5,
+  "tEnd": 4036.5,
+  "topic": "内积空间和等距变换",
+  "heading": "",
+  "section": "2.1",
+  "pdfPage": 67
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 4036.5,
+  "tEnd": 4271.5,
+  "topic": "抽象的线性空间",
+  "heading": "",
+  "section": "2.1",
+  "pdfPage": 67
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 4271.5,
+  "tEnd": 4281.5,
+  "topic": "在V上定义了一个二元函",
+  "heading": "",
+  "section": "2.1",
+  "pdfPage": 67
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 4281.5,
+  "tEnd": 4583.3,
+  "topic": "内积(α,β)=β^Tα",
+  "heading": "",
+  "section": "2.1",
+  "pdfPage": 67
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 4583.3,
+  "tEnd": 4643.2,
+  "topic": "内积和等距变换",
+  "heading": "性质",
+  "section": "2.1",
+  "pdfPage": 67
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 4643.2,
+  "tEnd": 5685.0,
+  "topic": "度量矩阵",
+  "heading": "",
+  "section": "2.1",
+  "pdfPage": 67
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 5685.0,
+  "tEnd": 5730.0,
+  "topic": "模与内积",
+  "heading": "",
+  "section": "2.1",
+  "pdfPage": 67
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 5730.0,
+  "tEnd": 5755.0,
+  "topic": "内积空间和等距变换",
+  "heading": "",
+  "section": "2.1",
+  "pdfPage": 67
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 5755.0,
+  "tEnd": 5919.4,
+  "topic": "性相关",
+  "heading": "",
+  "section": "2.1",
+  "pdfPage": 67
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 5919.4,
+  "tEnd": 6631.1,
+  "topic": "工程矩阵理论: 内积空间和等距变换",
+  "heading": "",
+  "section": "2.1",
+  "pdfPage": 67
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 6631.1,
+  "tEnd": 6656.1,
+  "topic": "距离",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 6656.1,
+  "tEnd": 6741.1,
+  "topic": "工程矩阵理论：内积空间和等距变换",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 6741.1,
+  "tEnd": 6851.1,
+  "topic": "内积空间和等距变换",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 6851.1,
+  "tEnd": 7002.7,
+  "topic": "距离",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 7097.7,
+  "tEnd": 7187.7,
+  "topic": "变换f与g满足f²=f,g²=g",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 7981.1,
+  "tEnd": 8091.1,
+  "topic": "度量矩阵",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 8091.1,
+  "tEnd": 8136.0,
+  "topic": "内积空间和等距变换",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 8136.0,
+  "tEnd": 8146.0,
+  "topic": "向量模与单位向量",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 8146.0,
+  "tEnd": 8206.0,
+  "topic": "内积空间和等距变换",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 8206.0,
+  "tEnd": 8216.0,
+  "topic": "若||α||=1，则",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 8216.0,
+  "tEnd": 8456.0,
+  "topic": "范数",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 8456.0,
+  "tEnd": 8496.0,
+  "topic": "为||α||=√⟨α,α⟩，若||α||=1",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 8496.0,
+  "tEnd": 9002.7,
+  "topic": "性相关",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 9002.7,
+  "tEnd": 9232.7,
+  "topic": "性质相关",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 9232.7,
+  "tEnd": 9409.4,
+  "topic": "内积空间和等距变换",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 9409.4,
+  "tEnd": 9429.4,
+  "topic": "工程矩阵理论：内积空间和等距变换",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 9439.4,
+  "tEnd": 9881.0,
+  "topic": "维线性空间V的r维子空间",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 9881.0,
+  "tEnd": 9891.0,
+  "topic": "变换f与g满足",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p06",
+  "tStart": 9891.0,
+  "tEnd": 9966.0,
+  "topic": "线性变换与矩阵相似",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 65.0,
+  "tEnd": 1049.5,
+  "topic": "矩阵分解",
+  "heading": "秩分解",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 1049.5,
+  "tEnd": 1136.2,
+  "topic": "秩分解",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 1136.2,
+  "tEnd": 1151.2,
+  "topic": "线性空间的性质",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 1151.2,
+  "tEnd": 1166.2,
+  "topic": "分解式唯一",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 1166.2,
+  "tEnd": 1206.2,
+  "topic": "习题 1",
+  "heading": "习题 1",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 1206.2,
+  "tEnd": 1441.2,
+  "topic": "维数及一组基",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 1441.2,
+  "tEnd": 1741.2,
+  "topic": "数域F上线性空间V的维数",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 1741.2,
+  "tEnd": 1756.2,
+  "topic": "线性空间",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 1756.2,
+  "tEnd": 2559.5,
+  "topic": "连续函数所构成的线性空间",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 2559.5,
+  "tEnd": 2574.5,
+  "topic": "求(1)之V的一组基",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 2574.5,
+  "tEnd": 2589.5,
+  "topic": "的一组基",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 2589.5,
+  "tEnd": 3146.0,
+  "topic": "连续函数所构成的线性空间",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 3146.0,
+  "tEnd": 3311.2,
+  "topic": "线性变换与基下的矩阵",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 3311.2,
+  "tEnd": 4149.6,
+  "topic": "求线性变换的矩阵",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 4179.6,
+  "tEnd": 4886.2,
+  "topic": "求线性映射的矩阵",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 4886.2,
+  "tEnd": 4931.2,
+  "topic": "内积空间和等距变换",
+  "heading": "内积空间和等距变换",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 4931.2,
+  "tEnd": 5046.3,
+  "topic": "在V上定义了一个二元函",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 5046.3,
+  "tEnd": 5612.9,
+  "topic": "内积(a,β)=βᵀα，则Rᵐ是欧氏空间",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 5612.9,
+  "tEnd": 5742.8,
+  "topic": "描述性质",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 5742.8,
+  "tEnd": 5779.6,
+  "topic": "内积空间和等距变换",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 5779.6,
+  "tEnd": 5879.6,
+  "topic": "单位向量",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 5879.6,
+  "tEnd": 5954.6,
+  "topic": "线性相关",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 5954.6,
+  "tEnd": 5989.6,
+  "topic": "内积空间和等距变换",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 5989.6,
+  "tEnd": 6109.6,
+  "topic": "内积为零，则称α,β是正交的",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 6109.6,
+  "tEnd": 6204.5,
+  "topic": "则称α,β是正交的",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 6204.5,
+  "tEnd": 6429.5,
+  "topic": "正交向量组",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 6429.5,
+  "tEnd": 6651.1,
+  "topic": "内积为零，则称α,β是正交的",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 6651.1,
+  "tEnd": 6706.1,
+  "topic": "线性无关的",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 6706.1,
+  "tEnd": 6776.1,
+  "topic": "等价的标准正交向量组",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 6776.1,
+  "tEnd": 6851.2,
+  "topic": "求V的一组标准正交",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 6851.2,
+  "tEnd": 7071.2,
+  "topic": "标准正交向量组",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 7071.2,
+  "tEnd": 7442.9,
+  "topic": "求V的一组标准正交",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 7442.9,
+  "tEnd": 7532.9,
+  "topic": "若A^HA=I.",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 7532.9,
+  "tEnd": 7552.9,
+  "topic": "A的行(列)向量组是C^n的标准正交",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 7552.9,
+  "tEnd": 7814.5,
+  "topic": "A的行(列)向量组是C^m的标准正交",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 7814.5,
+  "tEnd": 8059.3,
+  "topic": "标准正交基",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 8059.3,
+  "tEnd": 8084.3,
+  "topic": "则A⁻¹，AB都是酉矩阵",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 8084.3,
+  "tEnd": 8546.1,
+  "topic": "则A⁻¹, AB都是酉矩阵",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 8546.1,
+  "tEnd": 8656.2,
+  "topic": "内积空间与基等距变换",
+  "heading": "Example",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 8656.2,
+  "tEnd": 8671.2,
+  "topic": "施密特正交化方法",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 8671.2,
+  "tEnd": 8711.2,
+  "topic": "等价的标准正交向量组",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 8711.2,
+  "tEnd": 9042.8,
+  "topic": "标准正交向量组",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 9042.8,
+  "tEnd": 9277.8,
+  "topic": "求V的一组标准正交",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p07",
+  "tStart": 9277.8,
+  "tEnd": 9774.5,
+  "topic": "求A的UT分解",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 85.0,
+  "tEnd": 335.0,
+  "topic": "内积空间和等距变换",
+  "heading": "理论：内积空间和等距变换",
+  "section": "2.1",
+  "pdfPage": 67
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 335.0,
+  "tEnd": 513.9,
+  "topic": "标准正交基",
+  "heading": "",
+  "section": "2.1",
+  "pdfPage": 67
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 513.9,
+  "tEnd": 528.9,
+  "topic": "是线性无关的.",
+  "heading": "",
+  "section": "2.1",
+  "pdfPage": 67
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 528.9,
+  "tEnd": 668.9,
+  "topic": "是线性无关的",
+  "heading": "",
+  "section": "2.1",
+  "pdfPage": 67
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 668.9,
+  "tEnd": 683.9,
+  "topic": "标准正交基",
+  "heading": "",
+  "section": "2.1",
+  "pdfPage": 67
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 683.9,
+  "tEnd": 895.5,
+  "topic": "称 α⊥W",
+  "heading": "",
+  "section": "2.1",
+  "pdfPage": 67
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 895.5,
+  "tEnd": 1050.5,
+  "topic": "称α⊥W",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 1050.5,
+  "tEnd": 1065.5,
+  "topic": "α⊥W，V1⊥V2",
+  "heading": "α⊥W",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 1065.5,
+  "tEnd": 1115.5,
+  "topic": "W⊥={α∈V|α⊥W}",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 1115.5,
+  "tEnd": 1175.5,
+  "topic": "正交补空间",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 1175.5,
+  "tEnd": 1370.5,
+  "topic": "W在V中的正交补空间",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 1370.5,
+  "tEnd": 1943.8,
+  "topic": "正交补空间",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 1943.8,
+  "tEnd": 1963.8,
+  "topic": "的计算",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 1963.8,
+  "tEnd": 2363.8,
+  "topic": "工程矩阵理论：内积空间和等距变换",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 2363.8,
+  "tEnd": 2508.8,
+  "topic": "值域和核空间分别记",
+  "heading": "计算",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 2508.8,
+  "tEnd": 2540.5,
+  "topic": "性映射f:Cn→Cs",
+  "heading": "计算",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 2540.5,
+  "tEnd": 2555.5,
+  "topic": "值域和核空间分别记",
+  "heading": "计算",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 2555.5,
+  "tEnd": 2575.5,
+  "topic": "正交补计算",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 2575.5,
+  "tEnd": 2590.5,
+  "topic": "正交补空间与核空间计算",
+  "heading": "计算",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 2590.5,
+  "tEnd": 2700.5,
+  "topic": "正交补与核空间",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 2700.5,
+  "tEnd": 2925.5,
+  "topic": "性映射 f:C^n → C^s",
+  "heading": "计算",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 2925.5,
+  "tEnd": 2955.5,
+  "topic": "到W的距离",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 2955.5,
+  "tEnd": 3020.5,
+  "topic": "η到W的距离",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 3020.5,
+  "tEnd": 3075.5,
+  "topic": "点到W的距离与正投影",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 3075.5,
+  "tEnd": 3522.1,
+  "topic": "到W的距离",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 3522.1,
+  "tEnd": 4480.5,
+  "topic": "η到W的距离是指η与W中向量的距",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 4480.5,
+  "tEnd": 4495.5,
+  "topic": "到W的距离",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 4495.5,
+  "tEnd": 5698.8,
+  "topic": "在W中的正投影",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 5698.8,
+  "tEnd": 5713.8,
+  "topic": "成为欧氏空间",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 5713.8,
+  "tEnd": 5763.8,
+  "topic": "在W_n中的正投影",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 5763.8,
+  "tEnd": 5810.5,
+  "topic": "在Wn中的正投影",
+  "heading": "上定义内",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 5810.5,
+  "tEnd": 5960.5,
+  "topic": "成为欧氏空",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 5960.5,
+  "tEnd": 6310.4,
+  "topic": "成为欧氏空间",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 6310.4,
+  "tEnd": 6465.4,
+  "topic": "最佳近似解",
+  "heading": "",
+  "section": "2.2",
+  "pdfPage": 74
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 6465.4,
+  "tEnd": 6507.1,
+  "topic": "正交变换",
+  "heading": "",
+  "section": "2.3",
+  "pdfPage": 79
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 6507.1,
+  "tEnd": 6592.1,
+  "topic": "内积空间和等距变换",
+  "heading": "定义 充要条件 镜像变换",
+  "section": "2.3",
+  "pdfPage": 79
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 6592.1,
+  "tEnd": 6607.1,
+  "topic": "酉变换",
+  "heading": "",
+  "section": "2.3",
+  "pdfPage": 79
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 6607.1,
+  "tEnd": 6687.1,
+  "topic": "下述条件等价：",
+  "heading": "",
+  "section": "2.3",
+  "pdfPage": 79
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 6687.1,
+  "tEnd": 6702.1,
+  "topic": "下述条件等价",
+  "heading": "",
+  "section": "2.3",
+  "pdfPage": 79
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 6702.1,
+  "tEnd": 6727.1,
+  "topic": "上述条件等价",
+  "heading": "",
+  "section": "2.3",
+  "pdfPage": 79
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 6727.1,
+  "tEnd": 7690.4,
+  "topic": "变为标准正交基",
+  "heading": "",
+  "section": "2.3",
+  "pdfPage": 79
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 7690.4,
+  "tEnd": 7705.4,
+  "topic": "下述条件等价",
+  "heading": "",
+  "section": "2.3",
+  "pdfPage": 79
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 7705.4,
+  "tEnd": 8260.4,
+  "topic": "是一个单位向量，映射",
+  "heading": "变换",
+  "section": "2.3",
+  "pdfPage": 79
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 8260.4,
+  "tEnd": 8280.4,
+  "topic": "反射（正交变换）",
+  "heading": "变换",
+  "section": "2.3",
+  "pdfPage": 79
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 8280.4,
+  "tEnd": 8447.1,
+  "topic": "单位向量映射",
+  "heading": "",
+  "section": "2.3",
+  "pdfPage": 79
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 8447.1,
+  "tEnd": 8467.1,
+  "topic": "是一个单位向量，映射",
+  "heading": "变换",
+  "section": "2.3",
+  "pdfPage": 79
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 8467.1,
+  "tEnd": 8522.1,
+  "topic": "上述条件等价",
+  "heading": "",
+  "section": "2.3",
+  "pdfPage": 79
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 8522.1,
+  "tEnd": 8668.8,
+  "topic": "变为标准正交基",
+  "heading": "",
+  "section": "2.3",
+  "pdfPage": 79
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 8668.8,
+  "tEnd": 8908.7,
+  "topic": "单位向量，映射",
+  "heading": "",
+  "section": "2.3",
+  "pdfPage": 79
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 8908.7,
+  "tEnd": 8953.7,
+  "topic": "是否有正交变换到β上",
+  "heading": "",
+  "section": "2.3",
+  "pdfPage": 79
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 8953.7,
+  "tEnd": 9193.8,
+  "topic": "是否有正交变换",
+  "heading": "",
+  "section": "2.3",
+  "pdfPage": 79
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 9193.8,
+  "tEnd": 9208.8,
+  "topic": "正交变换",
+  "heading": "",
+  "section": "2.3",
+  "pdfPage": 79
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 9208.8,
+  "tEnd": 9223.8,
+  "topic": "镜面变换",
+  "heading": "",
+  "section": "2.3",
+  "pdfPage": 79
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 9223.8,
+  "tEnd": 9248.8,
+  "topic": "定义",
+  "heading": "",
+  "section": "2.3",
+  "pdfPage": 79
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 9248.8,
+  "tEnd": 9288.8,
+  "topic": "正交变换",
+  "heading": "",
+  "section": "2.3",
+  "pdfPage": 79
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 9288.8,
+  "tEnd": 9445.5,
+  "topic": "内积空间和等距变换",
+  "heading": "",
+  "section": "2.3",
+  "pdfPage": 79
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 9950.4,
+  "tEnd": 9975.4,
+  "topic": "subalgebra",
+  "heading": "",
+  "section": "2.3",
+  "pdfPage": 79
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 9975.4,
+  "tEnd": 9995.4,
+  "topic": "Correction to \"on ca...",
+  "heading": "",
+  "section": "2.3",
+  "pdfPage": 79
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 9995.4,
+  "tEnd": 10010.4,
+  "topic": "Represent... of solvabl...",
+  "heading": "",
+  "section": "2.3",
+  "pdfPage": 79
+ },
+ {
+  "episodeId": "p08",
+  "tStart": 10010.4,
+  "tEnd": 10030.4,
+  "topic": "Correction to “on ca...",
+  "heading": "",
+  "section": "2.3",
+  "pdfPage": 79
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 170.0,
+  "tEnd": 270.0,
+  "topic": "理论：矩阵",
+  "heading": "",
+  "section": "3.1",
+  "pdfPage": 87
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 270.0,
+  "tEnd": 730.0,
+  "topic": "一最简单的矩阵与之相似",
+  "heading": "",
+  "section": "3.1",
+  "pdfPage": 87
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 730.0,
+  "tEnd": 981.6,
+  "topic": "特征值和特征向量",
+  "heading": "",
+  "section": "3.1",
+  "pdfPage": 87
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 981.6,
+  "tEnd": 1021.6,
+  "topic": "特征值与特征向量",
+  "heading": "",
+  "section": "3.1",
+  "pdfPage": 87
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 1021.6,
+  "tEnd": 1341.6,
+  "topic": "的特征值",
+  "heading": "特征向量",
+  "section": "3.1",
+  "pdfPage": 87
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 1341.6,
+  "tEnd": 1446.5,
+  "topic": "定义为：",
+  "heading": "",
+  "section": "3.1",
+  "pdfPage": 87
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 1446.5,
+  "tEnd": 2084.9,
+  "topic": "特征向量的计算",
+  "heading": "特征向量的计算",
+  "section": "3.1",
+  "pdfPage": 87
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 2084.9,
+  "tEnd": 2374.8,
+  "topic": "则 |λI - A| = |λI - B|",
+  "heading": "",
+  "section": "3.1",
+  "pdfPage": 87
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 2374.8,
+  "tEnd": 2601.6,
+  "topic": "列交叉处的元素构成的k阶子式",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 2601.6,
+  "tEnd": 2751.6,
+  "topic": "矩阵的相似标准形",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 2751.6,
+  "tEnd": 2856.6,
+  "topic": "哈密顿-凯莱定理",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 2856.6,
+  "tEnd": 2871.6,
+  "topic": "为A的迹，记为tr(A)",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 2871.6,
+  "tEnd": 2921.6,
+  "topic": "矩阵的特征值与迹",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 2921.6,
+  "tEnd": 2966.6,
+  "topic": "特征多项式",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 2966.6,
+  "tEnd": 3483.3,
+  "topic": "求A的特征值",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 3483.3,
+  "tEnd": 3593.3,
+  "topic": "f(A)=0,则 A 的特征值均是 f(x)=0 的",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 3593.3,
+  "tEnd": 3959.9,
+  "topic": "A 的特征值只能是0 或 1",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 3959.9,
+  "tEnd": 3984.9,
+  "topic": "存在酉矩阵U使得U^H AU是上三角",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 3984.9,
+  "tEnd": 4761.5,
+  "topic": "存在酉矩阵U使得UᴴAU是上三角",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 4761.5,
+  "tEnd": 4811.5,
+  "topic": "子空间的判定定理",
+  "heading": "Theorem 3.6",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 4811.5,
+  "tEnd": 5440.6,
+  "topic": "Hamilton-Cayley定理",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 5465.6,
+  "tEnd": 6462.2,
+  "topic": "使得 U^HAU 是上三",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 6462.2,
+  "tEnd": 6514.0,
+  "topic": "存在酉矩阵U使得U^HAU是上三角",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 6514.0,
+  "tEnd": 6963.9,
+  "topic": "最小多项式",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 6963.9,
+  "tEnd": 7425.6,
+  "topic": "求 A^100 - 2A^50",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 7425.6,
+  "tEnd": 7505.6,
+  "topic": "最高次项系数为一的化零多项式称为 A",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 7505.6,
+  "tEnd": 7595.6,
+  "topic": "最高次项系数为一的化零多项式称为",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 7595.6,
+  "tEnd": 8147.1,
+  "topic": "最小多项式",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 8147.1,
+  "tEnd": 8533.9,
+  "topic": "矩阵 A 的最小多项式和特征多项式",
+  "heading": "",
+  "section": "3.5",
+  "pdfPage": 121
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 8533.9,
+  "tEnd": 8773.9,
+  "topic": "最小多项式",
+  "heading": "",
+  "section": "3.5",
+  "pdfPage": 121
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 8773.9,
+  "tEnd": 9205.6,
+  "topic": "求A的最小多项式",
+  "heading": "",
+  "section": "3.5",
+  "pdfPage": 121
+ },
+ {
+  "episodeId": "p09",
+  "tStart": 9250.6,
+  "tEnd": 9265.6,
+  "topic": "线性空间的同构",
+  "heading": "Definition 线性空间的同构",
+  "section": "3.5",
+  "pdfPage": 121
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 25.0,
+  "tEnd": 250.0,
+  "topic": "求 A 的最小多项式",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 250.0,
+  "tEnd": 280.0,
+  "topic": "求A的最小多项式",
+  "heading": "定义",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 280.0,
+  "tEnd": 360.0,
+  "topic": "判断是否相似于对角阵",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 360.0,
+  "tEnd": 451.7,
+  "topic": "n 个线性无关的特征向",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 451.7,
+  "tEnd": 546.7,
+  "topic": "最小多项式与可对角化",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 546.7,
+  "tEnd": 1173.2,
+  "topic": "Hom(V,V),则",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 1173.2,
+  "tEnd": 1313.2,
+  "topic": "的特征值，称",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 1313.2,
+  "tEnd": 1388.2,
+  "topic": "dim V_λ0 个线性无关的特征向量",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 1388.2,
+  "tEnd": 1630.0,
+  "topic": "个线性无关的特征向量",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 1630.0,
+  "tEnd": 2728.2,
+  "topic": "最小多项式与可对角化",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 2728.2,
+  "tEnd": 3018.2,
+  "topic": "求f的特征值及相应的",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 3018.2,
+  "tEnd": 3689.9,
+  "topic": "定义为：∀X∈C^{2×2}，f(X)=",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 3689.9,
+  "tEnd": 3734.9,
+  "topic": "最小多项式与可对角化",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 3734.9,
+  "tEnd": 4418.1,
+  "topic": "最小多项式无重根",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 4418.1,
+  "tEnd": 4603.1,
+  "topic": "A相似于对角阵",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 4603.1,
+  "tEnd": 5209.8,
+  "topic": "A 相似于对角阵",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 5209.8,
+  "tEnd": 5359.8,
+  "topic": "则 A 相似于对角阵",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 5359.8,
+  "tEnd": 5399.8,
+  "topic": "A 相似于对角阵",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 5399.8,
+  "tEnd": 5684.9,
+  "topic": "最小多项式与可对角化",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 5764.9,
+  "tEnd": 5811.6,
+  "topic": "如何找一最简单的矩",
+  "heading": "",
+  "section": "3.3",
+  "pdfPage": 99
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 5811.6,
+  "tEnd": 6021.5,
+  "topic": "的矩阵称为Jordan块",
+  "heading": "",
+  "section": "3.4",
+  "pdfPage": 108
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 6021.5,
+  "tEnd": 6056.5,
+  "topic": "矩阵？",
+  "heading": "",
+  "section": "3.4",
+  "pdfPage": 108
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 6056.5,
+  "tEnd": 6271.5,
+  "topic": "矩阵的相似标准形",
+  "heading": "",
+  "section": "3.4",
+  "pdfPage": 108
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 6271.5,
+  "tEnd": 6603.0,
+  "topic": "若当标准形",
+  "heading": "",
+  "section": "3.4",
+  "pdfPage": 108
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 6603.0,
+  "tEnd": 6653.0,
+  "topic": "矩阵A的Jordan标准形",
+  "heading": "",
+  "section": "3.4",
+  "pdfPage": 108
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 6653.0,
+  "tEnd": 6678.0,
+  "topic": "Jordan标准形 唯一性",
+  "heading": "",
+  "section": "3.4",
+  "pdfPage": 108
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 6678.0,
+  "tEnd": 6877.9,
+  "topic": "Jordan标准形是唯一的",
+  "heading": "",
+  "section": "3.4",
+  "pdfPage": 108
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 6877.9,
+  "tEnd": 6897.9,
+  "topic": "Jordan标准形中主对角元为λ0",
+  "heading": "",
+  "section": "3.4",
+  "pdfPage": 108
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 6897.9,
+  "tEnd": 6922.9,
+  "topic": "Jordan标准形是唯一的",
+  "heading": "",
+  "section": "3.4",
+  "pdfPage": 108
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 6922.9,
+  "tEnd": 7986.5,
+  "topic": "工程矩阵理论：矩阵的相似标准形",
+  "heading": "",
+  "section": "3.4",
+  "pdfPage": 108
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 7986.5,
+  "tEnd": 8101.5,
+  "topic": "主对角元为λ0的Jordan块数",
+  "heading": "",
+  "section": "3.4",
+  "pdfPage": 108
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 8101.5,
+  "tEnd": 8121.5,
+  "topic": "Jordan标准形是唯一的",
+  "heading": "",
+  "section": "3.4",
+  "pdfPage": 108
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 8121.5,
+  "tEnd": 8853.2,
+  "topic": "Jordan标准形",
+  "heading": "",
+  "section": "3.4",
+  "pdfPage": 108
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 8853.2,
+  "tEnd": 9169.8,
+  "topic": "求A的Jordan标准形",
+  "heading": "",
+  "section": "3.4",
+  "pdfPage": 108
+ },
+ {
+  "episodeId": "p10",
+  "tStart": 9169.8,
+  "tEnd": 9199.8,
+  "topic": "Jordan标准形中主对角元为λ0的Jordan块数",
+  "heading": "",
+  "section": "3.4",
+  "pdfPage": 108
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 165.0,
+  "tEnd": 1274.8,
+  "topic": "标准形",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 1274.8,
+  "tEnd": 1374.8,
+  "topic": "矩阵最小多项式间有关",
+  "heading": "小多项式",
+  "section": "3.2",
+  "pdfPage": 93
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 1374.8,
+  "tEnd": 2286.4,
+  "topic": "矩阵的最小多项式",
+  "heading": "最小多项式",
+  "section": "3.2",
+  "pdfPage": 93
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 2286.4,
+  "tEnd": 2573.1,
+  "topic": "最小多项式",
+  "heading": "",
+  "section": "3.2",
+  "pdfPage": 93
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 2573.1,
+  "tEnd": 3024.7,
+  "topic": "和最小多项式分别",
+  "heading": "",
+  "section": "3.2",
+  "pdfPage": 93
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 3024.7,
+  "tEnd": 3434.6,
+  "topic": "求 A 的 Jordan 标准形",
+  "heading": "",
+  "section": "3.2",
+  "pdfPage": 93
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 3434.6,
+  "tEnd": 3579.6,
+  "topic": "证明：A²=A",
+  "heading": "",
+  "section": "3.4",
+  "pdfPage": 108
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 3579.6,
+  "tEnd": 3631.4,
+  "topic": "将下列矩阵变成其Jordan标准",
+  "heading": "",
+  "section": "3.4",
+  "pdfPage": 108
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 3631.4,
+  "tEnd": 3701.4,
+  "topic": "B 相似",
+  "heading": "",
+  "section": "3.4",
+  "pdfPage": 108
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 3701.4,
+  "tEnd": 4066.3,
+  "topic": "矩阵的相似标准形",
+  "heading": "",
+  "section": "3.4",
+  "pdfPage": 108
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 4066.3,
+  "tEnd": 4764.7,
+  "topic": "A 与其转置矩阵 A^T 相似",
+  "heading": "",
+  "section": "3.4",
+  "pdfPage": 108
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 4764.7,
+  "tEnd": 5501.4,
+  "topic": "A与其转置矩阵相似",
+  "heading": "",
+  "section": "3.4",
+  "pdfPage": 108
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 5501.4,
+  "tEnd": 5516.4,
+  "topic": "与其转置矩阵AT相似",
+  "heading": "",
+  "section": "3.4",
+  "pdfPage": 108
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 5516.4,
+  "tEnd": 6433.1,
+  "topic": "Hermite二次型",
+  "heading": "理论：Hermite二次型",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 6619.7,
+  "tEnd": 7169.7,
+  "topic": "Hermite二次型与矩阵",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 7169.7,
+  "tEnd": 7241.3,
+  "topic": "Hermite二次型",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 7241.3,
+  "tEnd": 7266.3,
+  "topic": "都是实数",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 7266.3,
+  "tEnd": 7281.3,
+  "topic": "存在正交阵Q，使得",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 7281.3,
+  "tEnd": 7906.3,
+  "topic": "Hermite二次型与矩阵",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 7906.3,
+  "tEnd": 7948.1,
+  "topic": "则称 A 是正规阵",
+  "heading": "正规阵",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 7948.1,
+  "tEnd": 7998.1,
+  "topic": "Hermite二次型与矩阵 正规阵的性质 正规阵",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 7998.1,
+  "tEnd": 8624.6,
+  "topic": "A酉相似于对角阵",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 8624.6,
+  "tEnd": 8789.6,
+  "topic": "Hermite二次型与矩阵 A 的性质 正规阵",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 8789.6,
+  "tEnd": 9071.3,
+  "topic": "值是0或1",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 9071.3,
+  "tEnd": 9156.3,
+  "topic": "共轭合同关系",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 9156.3,
+  "tEnd": 9301.3,
+  "topic": "Hermite二次型的标准形",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 9301.3,
+  "tEnd": 9346.3,
+  "topic": "变成只含平方项的标准形",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 9346.3,
+  "tEnd": 9421.3,
+  "topic": "Hermite二次型的标准形",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 9421.3,
+  "tEnd": 9526.3,
+  "topic": "在可逆线性变换下",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 9526.3,
+  "tEnd": 9591.3,
+  "topic": "Hermite矩阵",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p11",
+  "tStart": 9591.3,
+  "tEnd": 9621.3,
+  "topic": "Hermite 二次型的惯性定理",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p12",
+  "tStart": 280.0,
+  "tEnd": 988.6,
+  "topic": "Hermite二次型的标准形",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p12",
+  "tStart": 988.6,
+  "tEnd": 1550.3,
+  "topic": "二次型的惯性定理",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p12",
+  "tStart": 1550.3,
+  "tEnd": 1595.3,
+  "topic": "Hermite二次型惯性定理",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p12",
+  "tStart": 1595.3,
+  "tEnd": 1881.8,
+  "topic": "Hermite二次型的惯性定理",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p12",
+  "tStart": 1881.8,
+  "tEnd": 2061.8,
+  "topic": "矩阵合同与惯性指数",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p12",
+  "tStart": 2061.8,
+  "tEnd": 2286.8,
+  "topic": "Hermite二次型的惯性定理",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p12",
+  "tStart": 2286.8,
+  "tEnd": 2738.6,
+  "topic": "Hermite二次型",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p12",
+  "tStart": 2738.6,
+  "tEnd": 3931.9,
+  "topic": "则下述条件等价",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p12",
+  "tStart": 3931.9,
+  "tEnd": 4358.6,
+  "topic": "当k为何值时,矩阵正定的",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p12",
+  "tStart": 4358.6,
+  "tEnd": 4638.6,
+  "topic": "存在正定的H矩阵S使",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p12",
+  "tStart": 4638.6,
+  "tEnd": 4915.1,
+  "topic": "工程矩阵理论：Hermite二次型",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p12",
+  "tStart": 4960.1,
+  "tEnd": 5531.9,
+  "topic": "Hermite二次型",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p12",
+  "tStart": 5531.9,
+  "tEnd": 5546.9,
+  "topic": "正定性 其它判正定性 奇值分解",
+  "heading": "",
+  "section": "4.2",
+  "pdfPage": 136
+ },
+ {
+  "episodeId": "p12",
+  "tStart": 5546.9,
+  "tEnd": 5671.9,
+  "topic": "Hermite二次型",
+  "heading": "",
+  "section": "4.3",
+  "pdfPage": 146
+ },
+ {
+  "episodeId": "p12",
+  "tStart": 5671.9,
+  "tEnd": 5911.8,
+  "topic": "则下述条件等价",
+  "heading": "",
+  "section": "4.3",
+  "pdfPage": 146
+ },
+ {
+  "episodeId": "p12",
+  "tStart": 5911.8,
+  "tEnd": 5941.8,
+  "topic": "Hermite二次型",
+  "heading": "",
+  "section": "4.3",
+  "pdfPage": 146
+ },
+ {
+  "episodeId": "p12",
+  "tStart": 5941.8,
+  "tEnd": 6046.8,
+  "topic": "D 是半正定的",
+  "heading": "",
+  "section": "4.3",
+  "pdfPage": 146
+ },
+ {
+  "episodeId": "p12",
+  "tStart": 6046.8,
+  "tEnd": 7396.9,
+  "topic": "则下述条件等价",
+  "heading": "",
+  "section": "4.3",
+  "pdfPage": 146
+ },
+ {
+  "episodeId": "p12",
+  "tStart": 7396.9,
+  "tEnd": 8390.1,
+  "topic": "秩为r的半正定矩",
+  "heading": "",
+  "section": "4.3",
+  "pdfPage": 146
+ },
+ {
+  "episodeId": "p12",
+  "tStart": 8390.1,
+  "tEnd": 8420.1,
+  "topic": "矩阵的等价标准形",
+  "heading": "",
+  "section": "4.3",
+  "pdfPage": 146
+ },
+ {
+  "episodeId": "p12",
+  "tStart": 8420.1,
+  "tEnd": 9431.9,
+  "topic": "则 A^HA 是秩为 r 的半正定矩",
+  "heading": "",
+  "section": "4.3",
+  "pdfPage": 146
+ },
+ {
+  "episodeId": "p12",
+  "tStart": 9476.9,
+  "tEnd": 9516.9,
+  "topic": "le pont du corbeau",
+  "heading": "",
+  "section": "4.3",
+  "pdfPage": 146
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 60.0,
+  "tEnd": 522.7,
+  "topic": "范数和矩阵函数",
+  "heading": "定理：范数和矩阵函数",
+  "section": "5.1",
+  "pdfPage": 154
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 522.7,
+  "tEnd": 832.6,
+  "topic": "矩阵理论·范数和矩阵函数",
+  "heading": "",
+  "section": "5.1",
+  "pdfPage": 154
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 832.6,
+  "tEnd": 952.5,
+  "topic": "积下的长度",
+  "heading": "",
+  "section": "5.1",
+  "pdfPage": 154
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 952.5,
+  "tEnd": 1184.2,
+  "topic": "V上的范数",
+  "heading": "",
+  "section": "5.1",
+  "pdfPage": 154
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 1184.2,
+  "tEnd": 1374.2,
+  "topic": "C^n上的范数",
+  "heading": "",
+  "section": "5.1",
+  "pdfPage": 154
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 1374.2,
+  "tEnd": 1640.9,
+  "topic": "也是C^m上的一种范数",
+  "heading": "范数",
+  "section": "5.1",
+  "pdfPage": 154
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 1640.9,
+  "tEnd": 1695.9,
+  "topic": "定义V上的范",
+  "heading": "",
+  "section": "5.1",
+  "pdfPage": 154
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 1695.9,
+  "tEnd": 1720.9,
+  "topic": "据此可以定义V上的范",
+  "heading": "",
+  "section": "5.1",
+  "pdfPage": 154
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 1720.9,
+  "tEnd": 1826.1,
+  "topic": "V上的范数",
+  "heading": "",
+  "section": "5.1",
+  "pdfPage": 154
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 1826.1,
+  "tEnd": 1861.1,
+  "topic": "在范数||·||下收敛到η0",
+  "heading": "",
+  "section": "5.1",
+  "pdfPage": 154
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 1861.1,
+  "tEnd": 2081.1,
+  "topic": "在范数‖·‖下收敛到η0",
+  "heading": "",
+  "section": "5.1",
+  "pdfPage": 154
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 2081.1,
+  "tEnd": 2747.7,
+  "topic": "则有下列矩阵范数",
+  "heading": "",
+  "section": "5.2",
+  "pdfPage": 163
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 2747.7,
+  "tEnd": 2899.4,
+  "topic": "定义 C^{m×n} 上的实",
+  "heading": "",
+  "section": "5.2",
+  "pdfPage": 163
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 2899.4,
+  "tEnd": 3024.4,
+  "topic": "诱导的算子范数",
+  "heading": "",
+  "section": "5.2",
+  "pdfPage": 163
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 3024.4,
+  "tEnd": 3054.4,
+  "topic": "三个重要的算子范数",
+  "heading": "",
+  "section": "5.2",
+  "pdfPage": 163
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 3054.4,
+  "tEnd": 3209.4,
+  "topic": "算子范数",
+  "heading": "",
+  "section": "5.2",
+  "pdfPage": 163
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 3209.4,
+  "tEnd": 3376.0,
+  "topic": "列模和范数",
+  "heading": "",
+  "section": "5.2",
+  "pdfPage": 163
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 3376.0,
+  "tEnd": 3666.1,
+  "topic": "算子范数",
+  "heading": "",
+  "section": "5.2",
+  "pdfPage": 163
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 3666.1,
+  "tEnd": 3681.1,
+  "topic": "算子范数分别称为算子1-范数",
+  "heading": "",
+  "section": "5.2",
+  "pdfPage": 163
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 3681.1,
+  "tEnd": 3916.1,
+  "topic": "矩阵范数",
+  "heading": "",
+  "section": "5.2",
+  "pdfPage": 163
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 3916.1,
+  "tEnd": 4002.7,
+  "topic": "范数",
+  "heading": "",
+  "section": "5.2",
+  "pdfPage": 163
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 4002.7,
+  "tEnd": 4247.7,
+  "topic": "矩阵2-范数 算子范数",
+  "heading": "",
+  "section": "5.2",
+  "pdfPage": 163
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 4247.7,
+  "tEnd": 4547.7,
+  "topic": "||A||₂ = ρ(A).",
+  "heading": "",
+  "section": "5.2",
+  "pdfPage": 163
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 4547.7,
+  "tEnd": 4607.7,
+  "topic": "范数是相容的",
+  "heading": "",
+  "section": "5.2",
+  "pdfPage": 163
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 4607.7,
+  "tEnd": 4849.4,
+  "topic": "定义了范数",
+  "heading": "",
+  "section": "5.2",
+  "pdfPage": 163
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 4849.4,
+  "tEnd": 5226.0,
+  "topic": "范数是相容的",
+  "heading": "",
+  "section": "5.2",
+  "pdfPage": 163
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 5226.0,
+  "tEnd": 5681.1,
+  "topic": "范数",
+  "heading": "",
+  "section": "5.2",
+  "pdfPage": 163
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 5681.1,
+  "tEnd": 5887.7,
+  "topic": "矩阵序列的收敛性",
+  "heading": "",
+  "section": "5.3",
+  "pdfPage": 169
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 5887.7,
+  "tEnd": 5907.7,
+  "topic": "方阵序列",
+  "heading": "",
+  "section": "5.3",
+  "pdfPage": 169
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 5907.7,
+  "tEnd": 6022.7,
+  "topic": "矩阵方阵序列{Aᵏ}的收敛性",
+  "heading": "",
+  "section": "5.3",
+  "pdfPage": 169
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 6022.7,
+  "tEnd": 6177.6,
+  "topic": "使得 ||A|| < 1, 则 lim A^k = O.",
+  "heading": "",
+  "section": "5.3",
+  "pdfPage": 169
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 6177.6,
+  "tEnd": 6462.6,
+  "topic": "方阵序列",
+  "heading": "",
+  "section": "5.3",
+  "pdfPage": 169
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 6462.6,
+  "tEnd": 6876.0,
+  "topic": "则 ρ(A) ≤ ||A||",
+  "heading": "",
+  "section": "5.3",
+  "pdfPage": 169
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 6876.0,
+  "tEnd": 6951.0,
+  "topic": "相容矩阵",
+  "heading": "",
+  "section": "5.3",
+  "pdfPage": 169
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 6951.0,
+  "tEnd": 6966.0,
+  "topic": "幂级数",
+  "heading": "",
+  "section": "5.4",
+  "pdfPage": 174
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 6966.0,
+  "tEnd": 6991.0,
+  "topic": "矩阵函数",
+  "heading": "",
+  "section": "5.4",
+  "pdfPage": 174
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 6991.0,
+  "tEnd": 7011.0,
+  "topic": "收敛于矩阵 M，则称矩阵幂级",
+  "heading": "",
+  "section": "5.4",
+  "pdfPage": 174
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 7011.0,
+  "tEnd": 7086.0,
+  "topic": "矩阵幂级数",
+  "heading": "",
+  "section": "5.4",
+  "pdfPage": 174
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 7086.0,
+  "tEnd": 7176.0,
+  "topic": "成幂级数",
+  "heading": "",
+  "section": "5.4",
+  "pdfPage": 174
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 7176.0,
+  "tEnd": 7281.1,
+  "topic": "工程矩阵理论：范数和矩阵函数",
+  "heading": "",
+  "section": "5.4",
+  "pdfPage": 174
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 7281.1,
+  "tEnd": 7416.1,
+  "topic": "定义Jordan形矩阵 特征系统",
+  "heading": "",
+  "section": "5.4",
+  "pdfPage": 174
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 7416.1,
+  "tEnd": 7962.7,
+  "topic": "工程矩阵理论:范数和矩阵函数",
+  "heading": "",
+  "section": "5.4",
+  "pdfPage": 174
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 7962.7,
+  "tEnd": 8484.4,
+  "topic": "Jordan形矩阵",
+  "heading": "",
+  "section": "5.4",
+  "pdfPage": 174
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 8484.4,
+  "tEnd": 8529.4,
+  "topic": "Jordan形矩阵 待定系数法",
+  "heading": "",
+  "section": "5.5",
+  "pdfPage": 181
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 8529.4,
+  "tEnd": 8686.1,
+  "topic": "det e^A = e^{trA}",
+  "heading": "证明",
+  "section": "5.5",
+  "pdfPage": 181
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 8686.1,
+  "tEnd": 8871.1,
+  "topic": "det e^A = e^{tr A}",
+  "heading": "证明",
+  "section": "5.5",
+  "pdfPage": 181
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 8871.1,
+  "tEnd": 9061.1,
+  "topic": "矩阵函数",
+  "heading": "",
+  "section": "5.5",
+  "pdfPage": 181
+ },
+ {
+  "episodeId": "p13",
+  "tStart": 9061.1,
+  "tEnd": 9101.1,
+  "topic": "则 ρ(A) ≤ ||A||",
+  "heading": "",
+  "section": "5.5",
+  "pdfPage": 181
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 85.0,
+  "tEnd": 145.0,
+  "topic": "证明：e^{iA}是酉矩阵",
+  "heading": "",
+  "section": "5.5",
+  "pdfPage": 181
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 145.0,
+  "tEnd": 886.6,
+  "topic": "Jordan 形矩阵",
+  "heading": "",
+  "section": "5.5",
+  "pdfPage": 181
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 886.6,
+  "tEnd": 1238.4,
+  "topic": "工程矩阵理论：范数和矩阵函数",
+  "heading": "",
+  "section": "5.5",
+  "pdfPage": 181
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 1238.4,
+  "tEnd": 1859.9,
+  "topic": "则f(A)=g(A)",
+  "heading": "",
+  "section": "5.6",
+  "pdfPage": 186
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 1859.9,
+  "tEnd": 2205.1,
+  "topic": "求 e^A 及 e^{At}",
+  "heading": "",
+  "section": "5.6",
+  "pdfPage": 186
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 2205.1,
+  "tEnd": 2250.1,
+  "topic": "零矩阵",
+  "heading": "",
+  "section": "5.6",
+  "pdfPage": 186
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 2250.1,
+  "tEnd": 2395.1,
+  "topic": "矩阵的指数函数",
+  "heading": "",
+  "section": "5.6",
+  "pdfPage": 186
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 2395.1,
+  "tEnd": 2425.1,
+  "topic": "求 e^A",
+  "heading": "",
+  "section": "5.6",
+  "pdfPage": 186
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 2425.1,
+  "tEnd": 2581.7,
+  "topic": "范数和矩阵函数",
+  "heading": "",
+  "section": "5.6",
+  "pdfPage": 186
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 2581.7,
+  "tEnd": 2626.7,
+  "topic": "广义逆矩阵",
+  "heading": "矩阵理论：广义逆矩阵",
+  "section": "5.6",
+  "pdfPage": 186
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 2626.7,
+  "tEnd": 2661.7,
+  "topic": "一般情形",
+  "heading": "",
+  "section": "6.1",
+  "pdfPage": 195
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 2661.7,
+  "tEnd": 2861.7,
+  "topic": "积分算子的广义逆",
+  "heading": "",
+  "section": "6.1",
+  "pdfPage": 195
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 2861.7,
+  "tEnd": 2973.4,
+  "topic": "满足下述四个条件",
+  "heading": "",
+  "section": "6.1",
+  "pdfPage": 195
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 2973.4,
+  "tEnd": 3088.4,
+  "topic": "则称G是A的",
+  "heading": "",
+  "section": "6.1",
+  "pdfPage": 195
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 3088.4,
+  "tEnd": 3163.4,
+  "topic": "广义逆矩阵是存在的",
+  "heading": "",
+  "section": "6.1",
+  "pdfPage": 195
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 3163.4,
+  "tEnd": 3593.3,
+  "topic": "则称 G 是 A 的",
+  "heading": "",
+  "section": "6.1",
+  "pdfPage": 195
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 3593.3,
+  "tEnd": 3835.0,
+  "topic": "广义逆矩阵是存在的，且是唯一的",
+  "heading": "",
+  "section": "6.1",
+  "pdfPage": 195
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 3835.0,
+  "tEnd": 4270.0,
+  "topic": "Moore-Penrose方程",
+  "heading": "",
+  "section": "6.1",
+  "pdfPage": 195
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 4270.0,
+  "tEnd": 4285.0,
+  "topic": "广义逆矩阵是存在的，且是唯一的",
+  "heading": "",
+  "section": "6.1",
+  "pdfPage": 195
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 4285.0,
+  "tEnd": 4486.7,
+  "topic": "Moore-Penrose方程",
+  "heading": "",
+  "section": "6.1",
+  "pdfPage": 195
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 4486.7,
+  "tEnd": 4616.7,
+  "topic": "求A+",
+  "heading": "",
+  "section": "6.1",
+  "pdfPage": 195
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 4616.7,
+  "tEnd": 4738.4,
+  "topic": "求 A+",
+  "heading": "",
+  "section": "6.2",
+  "pdfPage": 200
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 4738.4,
+  "tEnd": 4893.3,
+  "topic": "求 A⁺",
+  "heading": "",
+  "section": "6.2",
+  "pdfPage": 200
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 4943.3,
+  "tEnd": 4958.3,
+  "topic": "求 A+",
+  "heading": "",
+  "section": "6.2",
+  "pdfPage": 200
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 4958.3,
+  "tEnd": 5033.3,
+  "topic": "广义逆矩阵",
+  "heading": "",
+  "section": "6.2",
+  "pdfPage": 200
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 5033.3,
+  "tEnd": 5060.1,
+  "topic": "印刷错误",
+  "heading": "",
+  "section": "6.2",
+  "pdfPage": 200
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 5440.1,
+  "tEnd": 5796.6,
+  "topic": "分块矩阵的广义逆",
+  "heading": "",
+  "section": "6.2",
+  "pdfPage": 200
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 5796.6,
+  "tEnd": 6271.7,
+  "topic": "广义逆矩阵",
+  "heading": "",
+  "section": "6.2",
+  "pdfPage": 200
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 6271.7,
+  "tEnd": 6321.7,
+  "topic": "工程矩阵理论：广义逆矩阵",
+  "heading": "广义逆矩阵",
+  "section": "6.2",
+  "pdfPage": 200
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 6321.7,
+  "tEnd": 6698.3,
+  "topic": "广义逆矩阵",
+  "heading": "",
+  "section": "6.2",
+  "pdfPage": 200
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 6698.3,
+  "tEnd": 6758.3,
+  "topic": "A+ 也是Hermite矩阵",
+  "heading": "",
+  "section": "6.2",
+  "pdfPage": 200
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 6758.3,
+  "tEnd": 7090.0,
+  "topic": "广义逆矩阵",
+  "heading": "",
+  "section": "6.2",
+  "pdfPage": 200
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 7090.0,
+  "tEnd": 7155.0,
+  "topic": "广义逆的核",
+  "heading": "",
+  "section": "6.2",
+  "pdfPage": 200
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 7155.0,
+  "tEnd": 7205.0,
+  "topic": "广义逆矩阵的恒等关系",
+  "heading": "",
+  "section": "6.2",
+  "pdfPage": 200
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 7205.0,
+  "tEnd": 8206.6,
+  "topic": "广义逆的值域与核",
+  "heading": "",
+  "section": "6.2",
+  "pdfPage": 200
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 8206.6,
+  "tEnd": 8231.6,
+  "topic": "广义逆矩阵的应用",
+  "heading": "",
+  "section": "6.2",
+  "pdfPage": 200
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 8231.6,
+  "tEnd": 8251.6,
+  "topic": "求最好的近似解",
+  "heading": "",
+  "section": "6.3",
+  "pdfPage": 204
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 8251.6,
+  "tEnd": 8308.4,
+  "topic": "最小二乘解 通解公式",
+  "heading": "",
+  "section": "6.3",
+  "pdfPage": 204
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 8308.4,
+  "tEnd": 8358.4,
+  "topic": "最小二乘 通解公式",
+  "heading": "",
+  "section": "6.3",
+  "pdfPage": 204
+ },
+ {
+  "episodeId": "p14",
+  "tStart": 8358.4,
+  "tEnd": 9105.1,
+  "topic": "通解公式",
+  "heading": "",
+  "section": "6.3",
+  "pdfPage": 204
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 270.0,
+  "tEnd": 1746.1,
+  "topic": "考试要求",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 1746.1,
+  "tEnd": 1971.1,
+  "topic": "会运用，能看懂证明",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 1971.1,
+  "tEnd": 2091.1,
+  "topic": "上课讲的例题",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 2091.1,
+  "tEnd": 2121.1,
+  "topic": "满秩分解",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 2121.1,
+  "tEnd": 2184.6,
+  "topic": "秩(A)+秩(D-CA⁻¹B)；",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 2184.6,
+  "tEnd": 2274.6,
+  "topic": "上课讲的例题",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 2274.6,
+  "tEnd": 2289.6,
+  "topic": "称A为对合阵",
+  "heading": "定理",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 2289.6,
+  "tEnd": 2304.6,
+  "topic": "说明λ0是A的特征值",
+  "heading": "证明",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 2304.6,
+  "tEnd": 2319.6,
+  "topic": "A的特征值的最大模为A的谱半径",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 2319.6,
+  "tEnd": 2344.6,
+  "topic": "试适当选择 d1, d2",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 2344.6,
+  "tEnd": 2504.6,
+  "topic": "对角占优矩阵",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 2504.6,
+  "tEnd": 2576.6,
+  "topic": "相容矩阵范数",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 2576.6,
+  "tEnd": 2656.6,
+  "topic": "上课讲的例题",
+  "heading": "习题：",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 2656.6,
+  "tEnd": 2791.6,
+  "topic": "11, 12, 14, 22, 24",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 2791.6,
+  "tEnd": 2876.6,
+  "topic": "11, 12, 14, 22, 2",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 2876.6,
+  "tEnd": 2891.5,
+  "topic": "相容矩阵范数",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 2891.5,
+  "tEnd": 4319.8,
+  "topic": "R(A^H) 的正交补",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 4319.8,
+  "tEnd": 4461.5,
+  "topic": "正交变换的充要条件",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 4461.5,
+  "tEnd": 4486.5,
+  "topic": "此f是等距变换",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 4486.5,
+  "tEnd": 4656.5,
+  "topic": "等距变换",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 4656.5,
+  "tEnd": 4826.5,
+  "topic": "正交变换的充要条件",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 4826.5,
+  "tEnd": 5499.8,
+  "topic": "不变子空间",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 5499.8,
+  "tEnd": 5554.8,
+  "topic": "证明：V_r 是 R[x]_n 的子空间",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 5554.8,
+  "tEnd": 5594.8,
+  "topic": "正交变换的充要条件",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 5594.8,
+  "tEnd": 5609.8,
+  "topic": "行列式按行展开",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 5609.8,
+  "tEnd": 5664.8,
+  "topic": "Jordan标准形",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 5664.8,
+  "tEnd": 5724.8,
+  "topic": "W的任意性，f(a)⊥W",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 5724.8,
+  "tEnd": 6725.4,
+  "topic": "求A^100 - 3A^25",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 6725.4,
+  "tEnd": 6740.4,
+  "topic": "相同的最小多项式",
+  "heading": "求 A^{100} - 3A^{25}",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 6740.4,
+  "tEnd": 6927.1,
+  "topic": "线性变换",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 6927.1,
+  "tEnd": 7268.7,
+  "topic": "求 A^100 - 3A^25",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 7268.7,
+  "tEnd": 7428.7,
+  "topic": "求A^100-3A^25",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 7428.7,
+  "tEnd": 8160.4,
+  "topic": "求A^100 - 3A^25",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 8160.4,
+  "tEnd": 8440.3,
+  "topic": "11, 12, 14, 22, 24,",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 8440.3,
+  "tEnd": 8535.3,
+  "topic": "特征值的模必等于1",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p15",
+  "tStart": 8585.3,
+  "tEnd": 8625.2,
+  "topic": "工程矩阵理论复习",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 30.0,
+  "tEnd": 195.0,
+  "topic": "11, 12, 14, 22, 24",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 195.0,
+  "tEnd": 952.3,
+  "topic": "正定阵",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 952.3,
+  "tEnd": 1239.0,
+  "topic": "半正定阵的充要条件",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 1239.0,
+  "tEnd": 1690.7,
+  "topic": "n元Hermite二次型",
+  "heading": "作n元Hermite二次型",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 1690.7,
+  "tEnd": 1705.7,
+  "topic": "左确定 λ_k，式(4.3.4) 是 μ_k，所以",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 1705.7,
+  "tEnd": 2192.4,
+  "topic": "广义特征值",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 2192.4,
+  "tEnd": 2207.4,
+  "topic": "写出下列线性变换在基",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 2207.4,
+  "tEnd": 2222.4,
+  "topic": "Holder不等式",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 2222.4,
+  "tEnd": 2237.4,
+  "topic": "研究向量序列的极限问题",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 2237.4,
+  "tEnd": 2252.4,
+  "topic": "求 sinA 及 sinAt",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 2252.4,
+  "tEnd": 2267.4,
+  "topic": "矩阵A为n×s元函数",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 2267.4,
+  "tEnd": 2657.4,
+  "topic": "证明范数",
+  "heading": "习题 5",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 2657.4,
+  "tEnd": 2672.4,
+  "topic": "上范数",
+  "heading": "习题 5",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 2672.4,
+  "tEnd": 3029.1,
+  "topic": "相容矩阵范数",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 3029.1,
+  "tEnd": 3044.1,
+  "topic": "11, 12, 14, 22, 24",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 3044.1,
+  "tEnd": 3209.0,
+  "topic": "注意到K(A)是维数与K(AHA)相等的",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 3209.0,
+  "tEnd": 3224.0,
+  "topic": "11, 12, 14, 22, 24",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 3224.0,
+  "tEnd": 3805.6,
+  "topic": "Penrose第一个方程",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 3805.6,
+  "tEnd": 3835.6,
+  "topic": "Penrose 第一个方程",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 3835.6,
+  "tEnd": 4789.2,
+  "topic": "满足 Penrose 第一个方程",
+  "heading": "试证：",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 4789.2,
+  "tEnd": 4909.1,
+  "topic": "11, 12, 14, 22, 24",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 4944.1,
+  "tEnd": 4969.1,
+  "topic": "对于矩阵范数，举例说明",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 4969.1,
+  "tEnd": 4989.1,
+  "topic": "对于矩阵范数举例说明",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 5034.1,
+  "tEnd": 5225.8,
+  "topic": "存在可逆阵P，使得P^H AP与",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 5225.8,
+  "tEnd": 5265.8,
+  "topic": "证明：存在可逆阵P，使P^H AP与",
+  "heading": "命题",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 5265.8,
+  "tEnd": 5300.8,
+  "topic": "存在唯一的Hermite矩阵B",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 5300.8,
+  "tEnd": 5330.8,
+  "topic": "设A为正规矩阵",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 5330.8,
+  "tEnd": 5360.8,
+  "topic": "存在可逆P，使得P^HAP与",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 5360.8,
+  "tEnd": 5380.8,
+  "topic": "两个矩阵的秩相同",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 5395.8,
+  "tEnd": 5410.8,
+  "topic": "正交变换",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 5410.8,
+  "tEnd": 5430.8,
+  "topic": "存在唯一Hermite阵B使得",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 5430.8,
+  "tEnd": 5445.8,
+  "topic": "设V是欧氏空间且ω",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 5495.8,
+  "tEnd": 5640.8,
+  "topic": "设V是欧氏空间",
+  "heading": "1.",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 5640.8,
+  "tEnd": 5655.8,
+  "topic": "设V是欧氏空间且",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 5655.8,
+  "tEnd": 5670.8,
+  "topic": "证明F是F上的正交变换",
+  "heading": "1",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 5670.8,
+  "tEnd": 5690.8,
+  "topic": "单位矩阵的矩阵范数",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 5690.8,
+  "tEnd": 5710.8,
+  "topic": "求V的维数和一组基",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 5710.8,
+  "tEnd": 5725.8,
+  "topic": "f在α1,α2,…,αn下的矩阵",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 5725.8,
+  "tEnd": 5765.8,
+  "topic": "将α1=1/√2(1,",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 5782.5,
+  "tEnd": 5807.5,
+  "topic": "证明正交基",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 5807.5,
+  "tEnd": 5852.5,
+  "topic": "能不能当成练习试卷",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 5852.5,
+  "tEnd": 5867.5,
+  "topic": "求过渡矩阵",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 5867.5,
+  "tEnd": 5882.5,
+  "topic": "值域及核子空间",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 5882.5,
+  "tEnd": 5907.5,
+  "topic": "矩阵的秩",
+  "heading": "Theorem 秩的性质",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 5952.5,
+  "tEnd": 5967.5,
+  "topic": "射的值域及核子空间",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 5967.5,
+  "tEnd": 6042.5,
+  "topic": "已知是上矩阵范数",
+  "heading": "六. (18%) 证明题:",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 6042.5,
+  "tEnd": 6057.5,
+  "topic": "上矩阵∞范数",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 6057.5,
+  "tEnd": 6072.5,
+  "topic": "上矩阵∞范数，实数a≥n",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 6072.5,
+  "tEnd": 6092.5,
+  "topic": "生成的是三维空间的一个二维平面",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 6092.5,
+  "tEnd": 6122.5,
+  "topic": "生成整个二维平面",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 6122.5,
+  "tEnd": 6390.9,
+  "topic": "生成的是三维空间的一个二维平面",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 6390.9,
+  "tEnd": 6405.9,
+  "topic": "值域及核子空间",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 6405.9,
+  "tEnd": 6425.9,
+  "topic": "f是满射和f是单射",
+  "heading": "第五节 线性",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 6425.9,
+  "tEnd": 6492.9,
+  "topic": "射的值域及核子空间",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 6492.9,
+  "tEnd": 6547.9,
+  "topic": "可逆阵的R(A)就有那个维度的所有线性空间",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 6547.9,
+  "tEnd": 6682.9,
+  "topic": "射的值域及核子空间",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 6682.9,
+  "tEnd": 6697.9,
+  "topic": "线性映射的值域及核子空间",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 6712.9,
+  "tEnd": 6742.9,
+  "topic": "它生成的是整个二维平面（二维空间）",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 6742.9,
+  "tEnd": 6757.9,
+  "topic": "射的值域及核子空间",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 6757.9,
+  "tEnd": 6854.7,
+  "topic": "什么可以互推吗",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 6854.7,
+  "tEnd": 6874.7,
+  "topic": "则",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 6874.7,
+  "tEnd": 6889.7,
+  "topic": "证明: 若是V的子空间",
+  "heading": "2. (10%) 设向量组",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 6889.7,
+  "tEnd": 6904.7,
+  "topic": "改为“学号+姓名”",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 6904.7,
+  "tEnd": 6919.7,
+  "topic": "零空间与值域的关系",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 7019.7,
+  "tEnd": 7034.7,
+  "topic": "距离的定义",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 7034.7,
+  "tEnd": 7104.7,
+  "topic": "关乎矩阵的秩",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 7214.3,
+  "tEnd": 7254.3,
+  "topic": "R(A)=R(A^HA)",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 7254.3,
+  "tEnd": 7289.3,
+  "topic": "矩阵的秩",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 7289.3,
+  "tEnd": 7489.3,
+  "topic": "并且，关于矩阵的秩有",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 7489.3,
+  "tEnd": 7539.3,
+  "topic": "判断矩阵是否可逆",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 7539.3,
+  "tEnd": 7559.3,
+  "topic": "R(A^H A)=R(A^H)",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 7559.3,
+  "tEnd": 7581.1,
+  "topic": "关于矩阵的秩，有",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 7581.1,
+  "tEnd": 7641.0,
+  "topic": "关于矩阵的秩有",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 7661.0,
+  "tEnd": 7676.0,
+  "topic": "线性空间中基到基的过渡矩阵",
+  "heading": "过渡矩阵",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 7886.0,
+  "tEnd": 7901.0,
+  "topic": "设α,β都是n维非零列向量",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 7901.0,
+  "tEnd": 7916.0,
+  "topic": "非零列向量",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 7916.0,
+  "tEnd": 7997.9,
+  "topic": "特, 给定理, 证明, 我应该能证出",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 7997.9,
+  "tEnd": 8022.9,
+  "topic": "半正定矩阵",
+  "heading": "定理 6.1.3",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 8037.9,
+  "tEnd": 8052.9,
+  "topic": "设A是s×n矩阵。如果范数",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 8052.9,
+  "tEnd": 8192.9,
+  "topic": "设 n×n 矩阵 A 满",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 8192.9,
+  "tEnd": 8207.9,
+  "topic": "矩阵A+2I的行列式",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 8207.9,
+  "tEnd": 8232.9,
+  "topic": "设α,β是n维非零列向量",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ },
+ {
+  "episodeId": "p16",
+  "tStart": 8646.8,
+  "tEnd": 8688.5,
+  "topic": "存在可逆阵P",
+  "heading": "",
+  "section": null,
+  "pdfPage": null
+ }
+]

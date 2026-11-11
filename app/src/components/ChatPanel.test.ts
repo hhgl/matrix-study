@@ -164,3 +164,38 @@ describe("ChatPanel", () => {
     });
   });
 });
+
+describe("citation chips", () => {
+  it("renders a chip per quoted passage and emits jump on click", async () => {
+    const wrapper = mountPanel();
+    const store = useChatStore();
+    store.messages = [
+      { role: "user", text: "基是什么" },
+      {
+        role: "assistant",
+        text: "基是极大无关组。",
+        citations: [
+          { episodeId: "p03", tStart: 1234, section: "1.2", pdfPage: 31, snippet: "…基…" },
+        ],
+      },
+    ];
+    await wrapper.vm.$nextTick();
+    const chip = wrapper.find("[data-citation='0']");
+    expect(chip.exists()).toBe(true);
+    expect(chip.text()).toContain("§1.2");
+    expect(chip.text()).toContain("p.31");
+    await chip.trigger("click");
+    expect(wrapper.emitted("jump")![0][0]).toMatchObject({ episodeId: "p03", tStart: 1234 });
+  });
+
+  it("renders no chips when the answer has no citations", async () => {
+    const wrapper = mountPanel();
+    const store = useChatStore();
+    store.messages = [
+      { role: "user", text: "q" },
+      { role: "assistant", text: "a" },
+    ];
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find("[data-role='citations']").exists()).toBe(false);
+  });
+});
