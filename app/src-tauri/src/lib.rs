@@ -57,7 +57,8 @@ pub fn run() {
             commands::load_latest_session,
             commands::list_models,
             commands::select_model,
-            commands::test_llm_connection
+            commands::test_llm_connection,
+            commands::load_transcript_lines
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -136,6 +136,20 @@ export function reloadLlmConfig(): Promise<LlmConfig> {
   return invoke<LlmConfig>("reload_llm_config");
 }
 
+/** Subtitle line of one episode (Whisper transcript), ready to display. */
+export interface SubtitleLine {
+  start: number;
+  end: number;
+  text: string;
+}
+
+/** Reads an episode's transcript as subtitle lines (backend filters boilerplate). */
+export function loadTranscriptLines(
+  episodeId: string,
+): Promise<SubtitleLine[]> {
+  return invoke<SubtitleLine[]>("load_transcript_lines", { episodeId });
+}
+
 /** Probes an override (or the active provider when null) with a tiny request. */
 export function testLlmConnection(
   overrideCfg: ManualOverride | null,

@@ -2,7 +2,7 @@
 // Root layout: left index tree, middle PDF viewer, right video player. The
 // chat pane is a placeholder for the next iteration (streaming + screenshots).
 
-import { ref, computed, onMounted, onBeforeUnmount } from "vue";
+import { ref, computed, watch, onMounted, onBeforeUnmount } from "vue";
 import { useIndexStore } from "./stores/index";
 import { useLinkageStore } from "./stores/linkage";
 import { useChatStore } from "./stores/chat";
@@ -16,6 +16,8 @@ import EpisodePicker from "./components/EpisodePicker.vue";
 import type { Citation } from "./api";
 import ModelPicker from "./components/ModelPicker.vue";
 import SettingsPanel from "./components/SettingsPanel.vue";
+import SubtitleCaption from "./components/SubtitleCaption.vue";
+import { loadTranscriptLines, type SubtitleLine } from "./api";
 import type { SectionLocation } from "./lib/segmentQuery";
 import { nearestVideoLocation } from "./lib/segmentQuery";
 import { resolveAsset } from "./api";
@@ -48,6 +50,40 @@ const pdfSrc = ref("");
 const videoSrc = ref("");
 const videoElKey = ref(0); // forces the <video> element to reload on episode change
 const settingsOpen = ref(false);
+
+// ---- subtitles ----------------------------------------------------------
+// The teacher's accent is hard to follow, so the transcript can be shown over
+// the video, synced to the playhead. Preference survives restarts.
+const SUBTITLE_PREF_KEY = "matrixstudy.subtitles";
+const subtitlesOn = ref(
+  typeof localStorage !== "undefined" && localStorage.getItem(SUBTITLE_PREF_KEY) === "1",
+);
+const subtitleLines = ref<SubtitleLine[]>([]);
+
+function toggleSubtitles() {
+  subtitlesOn.value = !subtitlesOn.value;
+  try {
+    localStorage.setItem(SUBTITLE_PREF_KEY, subtitlesOn.value ? "1" : "0");
+  } catch {
+    // storage may be unavailable; the toggle still works for this session
+  }
+}
+
+watch(
+  () => linkage.currentEpisodeId,
+  async (episodeId) => {
+    subtitleLines.value = [];
+    if (!episodeId) return;
+    try {
+      subtitleLines.value = await loadTranscriptLines(episodeId);
+      trace(`subtitles: ${subtitleLines.value.length} lines for ${episodeId}`);
+    } catch (e) {
+      // A missing transcript must not break playback.
+      trace(`subtitles unavailable for ${episodeId}: ${e}`);
+    }
+  },
+  { immediate: true },
+);
 const loadError = ref("");
 const startupError = ref("");
 
@@ -416,6 +452,17 @@ async function reloadLlm() {
             <span class="toolbar-spacer" />
             <button
               type="button"
+              class="subtitle-toggle"
+              :class="{ on: subtitlesOn }"
+              data-action="toggle-subtitles"
+              :disabled="!videoSrc"
+              title="在视频上显示转写字幕"
+              @click="toggleSubtitles"
+            >
+              字幕{{ subtitlesOn ? "开" : "关" }}
+            </button>
+            <button
+              type="button"
               data-action="capture-video-frame"
               :disabled="!videoSrc"
               title="截取当前视频画面作为问题附图"
@@ -424,15 +471,23 @@ async function reloadLlm() {
               📷 截取当前帧
             </button>
           </div>
-          <VideoPlayer
-            v-if="videoSrc"
-            ref="videoPlayerRef"
-            :key="videoElKey"
-            :src="videoSrc"
-            :current-time="linkage.currentTime"
-            :playing="false"
-            @timeupdate="onTimeUpdate"
-          />
+          <div class="video-stage">
+            <VideoPlayer
+              v-if="videoSrc"
+              ref="videoPlayerRef"
+              :key="videoElKey"
+              :src="videoSrc"
+              :current-time="linkage.currentTime"
+              :playing="false"
+              @timeupdate="onTimeUpdate"
+            />
+            <SubtitleCaption
+              v-if="videoSrc"
+              :lines="subtitleLines"
+              :time="linkage.currentTime"
+              :visible="subtitlesOn"
+            />
+          </div>
           <div v-else class="placeholder">
             点击左侧章节开始播放视频。
           </div>
@@ -650,6 +705,17 @@ body,
 .crop-error {
   font-size: 12px;
   color: #ff8080;
+}
+.video-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000;
+}
+.subtitle-toggle.on {
+  border-color: #2563eb;
+  color: #93c5fd;
 }
 .video-toolbar {
   display: flex;

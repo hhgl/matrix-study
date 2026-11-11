@@ -590,6 +590,20 @@ impl AppState {
         Ok(true)
     }
 
+    /// Subtitle lines for one episode, read from its Whisper transcript.
+    pub fn load_transcript_lines(
+        &self,
+        episode_id: &str,
+    ) -> Result<Vec<crate::transcript::Line>, String> {
+        let dir = self.transcripts_dir();
+        let path = crate::transcript::find_file(&dir, episode_id)
+            .ok_or_else(|| format!("episode {episode_id} 没有转写稿"))?;
+        let raw = std::fs::read_to_string(&path)
+            .map_err(|e| format!("读取转写稿失败: {e}"))?;
+        let transcript = Transcript::from_json(&raw).map_err(|e| format!("转写稿解析失败: {e}"))?;
+        Ok(transcript.lines())
+    }
+
     /// Resolves the endpoint the "test connection" button should probe: the
     /// supplied override when valid, otherwise the normally-resolved provider.
     /// Never falls back silently — an invalid override is an error the user sees.
@@ -941,6 +955,29 @@ mod tests {
             store.latest_compaction(&id).unwrap().unwrap().summary,
             "早期内容摘要"
         );
+    }
+
+    #[test]
+    fn loads_subtitle_lines_for_an_episode() {
+        let f = setup();
+        write_transcript(
+            &f,
+            "p01_result.json",
+            r#"{"segments":[
+                {"start":0,"end":5,"text":"请不吝点赞 订阅 转发 打赏支持明镜与点点栏目"},
+                {"start":5,"end":10,"text":"矩阵的满秩分解"}
+            ]}"#,
+        );
+        let lines = f.state.load_transcript_lines("p01").unwrap();
+        assert_eq!(lines.len(), 1, "boilerplate must be dropped: {lines:?}");
+        assert_eq!(lines[0].text, "矩阵的满秩分解");
+    }
+
+    #[test]
+    fn missing_transcript_reports_an_error() {
+        let f = setup();
+        let err = f.state.load_transcript_lines("p99").unwrap_err();
+        assert!(err.contains("p99"), "{err}");
     }
 
     #[test]

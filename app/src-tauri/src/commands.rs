@@ -76,6 +76,15 @@ pub fn save_manual_override(
     state.save_manual_override(&override_cfg)
 }
 
+/// Subtitle lines for an episode (used by the video subtitle overlay).
+#[tauri::command]
+pub fn load_transcript_lines(
+    state: State<'_, AppState>,
+    episode_id: String,
+) -> Result<Vec<crate::transcript::Line>, String> {
+    state.load_transcript_lines(&episode_id)
+}
+
 /// Probes the given override (or the currently-resolved provider) with a tiny
 /// request, so a bad key/URL is caught in settings instead of during a chat.
 #[tauri::command]

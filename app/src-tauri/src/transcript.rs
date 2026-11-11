@@ -8,6 +8,36 @@ pub struct Segment {
     pub text: String,
 }
 
+/// One subtitle line, shaped for the frontend (camelCase over IPC).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Line {
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+}
+
+/// Whisper hallucinations that show up regardless of the audio content.
+const BOILERPLATE: &[&str] = &[
+    "请不吝点赞",
+    "点赞 订阅 转发 打赏",
+    "订阅 转发 打赏",
+    "打赏支持",
+    "明镜与点点栏目",
+    "字幕由amara",
+    "amara.org",
+    "字幕提供",
+    "中文字幕",
+    "感谢观看",
+    "谢谢观看",
+    "请订阅",
+];
+
+fn is_boilerplate(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    BOILERPLATE.iter().any(|b| lower.contains(b))
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Transcript {
     #[serde(default)]
@@ -77,6 +107,24 @@ impl Transcript {
         serde_json::from_slice(&cleaned)
     }
 
+    /// Subtitle lines: blank and hallucinated segments removed, timestamps sane.
+    pub fn lines(&self) -> Vec<Line> {
+        self.segments
+            .iter()
+            .filter_map(|seg| {
+                let text = seg.text.trim().to_string();
+                if text.is_empty() || is_boilerplate(&text) {
+                    return None;
+                }
+                Some(Line {
+                    start: seg.start,
+                    end: seg.end.max(seg.start),
+                    text,
+                })
+            })
+            .collect()
+    }
+
     /// Concatenates the text of every segment overlapping the half-open
     /// window [center - before, center + after).
     ///
@@ -93,6 +141,24 @@ impl Transcript {
         }
         out
     }
+}
+
+/// Transcripts live next to the videos as `pNN_result.json` (preferred) or the
+/// long `pNN - 【…】 …_result.json` variant produced by the downloader.
+pub fn find_file(dir: &std::path::Path, episode_id: &str) -> Option<std::path::PathBuf> {
+    let short = dir.join(format!("{episode_id}_result.json"));
+    if short.exists() {
+        return Some(short);
+    }
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = path.file_name()?.to_str()?;
+        if name.starts_with(&format!("{episode_id} ")) && name.ends_with("_result.json") {
+            return Some(path);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -197,5 +263,39 @@ mod tests {
         };
         let out = t.window_text(10.0, 2.0, 2.0);
         assert_eq!(out, "alpha beta ");
+    }
+
+    #[test]
+    fn lines_drop_boilerplate_and_blanks_and_clamp_end() {
+        let t = Transcript {
+            segments: vec![
+                seg(0.0, 5.0, "请不吝点赞 订阅 转发 打赏支持明镜与点点栏目"),
+                seg(5.0, 10.0, "矩阵的满秩分解"),
+                seg(10.0, 15.0, "   "),
+                seg(15.0, 12.0, "若当标准形"),
+            ],
+        };
+        let lines = t.lines();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].text, "矩阵的满秩分解");
+        assert_eq!(lines[1].text, "若当标准形");
+        assert_eq!(lines[1].end, 15.0, "end must not precede start");
+    }
+
+    #[test]
+    fn finds_the_short_transcript_first() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("p03 - week3_result.json"), "{}").unwrap();
+        std::fs::write(dir.path().join("p03_result.json"), "{}").unwrap();
+        let found = find_file(dir.path(), "p03").unwrap();
+        assert_eq!(found.file_name().unwrap(), "p03_result.json");
+    }
+
+    #[test]
+    fn falls_back_to_the_long_filename() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("p07 - 【工程矩阵理论】习题课_result.json"), "{}").unwrap();
+        assert!(find_file(dir.path(), "p07").is_some());
+        assert!(find_file(dir.path(), "p09").is_none());
     }
 }

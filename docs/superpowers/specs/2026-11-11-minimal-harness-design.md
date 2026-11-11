@@ -449,3 +449,14 @@ enum ChatEvent {
 - 测试：Rust 200 项（新增 23：meter 6 / compaction 6 / store 3 / service 4 / llm 3 / commands 3 — 含召回配对）
 
 **未做**：偏好设置页（用户画像）——按设计，偏好应由用户显式设置，自动抽取被明确否决；留待需要时再开。
+
+### 视频字幕（2026-11-11）
+
+老师口音导致听不清，加上与播放同步的转写字幕：
+
+- 复用已有 `transcript.rs`（原本供 ±2 分钟上下文用）：新增 `Line`、`lines()`（去空白段、去 Whisper 的片头幻觉句）、
+  `find_file()`（优先 `pNN_result.json`，回落 `pNN - 【…】_result.json`）
+- 新命令 `load_transcript_lines(episodeId)`；16 集全部可解析，共 **66,233 行字幕**
+- 前端 `lib/subtitles.ts`：二分查找"当前行"，行结束后**再停留 2.5 秒**避免字幕闪烁；纯函数，5 项测试
+- `SubtitleCaption.vue`：视频底部半透明叠层，显示上一行（暗）+ 当前行（亮）
+- 视频工具栏新增「字幕开/关」，选择存 localStorage
