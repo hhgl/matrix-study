@@ -15,10 +15,20 @@ pub struct Image {
     pub data_base64: String,
 }
 
+/// One already-finished turn replayed to the model (multi-turn support).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ChatTurn {
+    pub role: String,
+    pub content: String,
+}
+
 /// User input for one chat turn.
 #[derive(Debug, Clone, Default)]
 pub struct ChatInput {
     pub question: String,
+    /// Earlier turns of this session, oldest first. Rendered before the new
+    /// user message so the model sees the conversation it is continuing.
+    pub history: Vec<ChatTurn>,
     /// Optional transcript snippet (paused-video context), pre-formatted text.
     pub transcript_context: Option<String>,
     pub images: Vec<Image>,
@@ -39,6 +49,21 @@ pub fn build_request_body(
             "vision is disabled but images are attached; switch to a vision-capable model"
                 .to_string(),
         );
+    }
+
+    // Replay finished turns first so the model continues the conversation.
+    // Only user/assistant are legal here (system goes in `system`); unknown
+    // roles are dropped rather than rejected so a bad stored row cannot break
+    // an otherwise valid request.
+    let mut messages: Vec<Value> = Vec::new();
+    for turn in &input.history {
+        if turn.role != "user" && turn.role != "assistant" {
+            continue;
+        }
+        if turn.content.trim().is_empty() {
+            continue;
+        }
+        messages.push(json!({ "role": turn.role, "content": turn.content }));
     }
 
     let mut content: Vec<Value> = Vec::new();
@@ -68,12 +93,14 @@ pub fn build_request_body(
 
     content.push(json!({ "type": "text", "text": text }));
 
+    messages.push(json!({ "role": "user", "content": content }));
+
     Ok(json!({
         "model": model,
         "max_tokens": 8192,
         "stream": true,
         "system": system,
-        "messages": [ { "role": "user", "content": content } ],
+        "messages": messages,
     }))
 }
 
@@ -276,6 +303,62 @@ mod tests {
 
     fn body(input: &ChatInput, vision: bool) -> Value {
         build_request_body("ark-code-latest", "You are a TA.", input, vision).unwrap()
+    }
+
+    #[test]
+    fn replays_history_before_the_new_question() {
+        let b = body(
+            &ChatInput {
+                history: vec![
+                    ChatTurn { role: "user".into(), content: "什么是分块矩阵？".into() },
+                    ChatTurn { role: "assistant".into(), content: "把矩阵分成若干小块。".into() },
+                ],
+                question: "举个例子".into(),
+                ..Default::default()
+            },
+            false,
+        );
+        let msgs = b["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 3);
+        assert_eq!(msgs[0]["role"], "user");
+        assert_eq!(msgs[0]["content"], "什么是分块矩阵？");
+        assert_eq!(msgs[1]["role"], "assistant");
+        assert_eq!(msgs[2]["role"], "user");
+        assert_eq!(msgs[2]["content"][0]["text"], "举个例子");
+    }
+
+    #[test]
+    fn drops_unknown_history_roles() {
+        let b = body(
+            &ChatInput {
+                history: vec![
+                    ChatTurn { role: "system".into(), content: "ignore".into() },
+                    ChatTurn { role: "user".into(), content: "hi".into() },
+                ],
+                question: "q".into(),
+                ..Default::default()
+            },
+            false,
+        );
+        let msgs = b["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 2, "system turns must not be replayed");
+    }
+
+    #[test]
+    fn images_attach_only_to_the_new_user_message() {
+        let b = body(
+            &ChatInput {
+                history: vec![ChatTurn { role: "user".into(), content: "earlier".into() }],
+                question: "solve".into(),
+                images: vec![Image { media_type: "image/png".into(), data_base64: "AAA=".into() }],
+                ..Default::default()
+            },
+            true,
+        );
+        let msgs = b["messages"].as_array().unwrap();
+        assert_eq!(msgs[0]["content"], "earlier");
+        let last = msgs.last().unwrap()["content"].as_array().unwrap();
+        assert_eq!(last[0]["type"], "image");
     }
 
     #[test]

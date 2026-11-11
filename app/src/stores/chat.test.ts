@@ -8,6 +8,7 @@ let emitEvent: ((e: ChatEvent) => void) | null = null;
 
 const chatMock = vi.fn();
 const windowMock = vi.fn();
+const loadSessionMock = vi.fn();
 const onChatEventMock = vi.fn((handler: (e: ChatEvent) => void) => {
   emitEvent = handler;
   return Promise.resolve(() => {
@@ -19,6 +20,7 @@ beforeEach(() => {
   setActivePinia(createPinia());
   chatMock.mockReset();
   windowMock.mockReset();
+  loadSessionMock.mockReset();
   onChatEventMock.mockClear();
   emitEvent = null;
   // Default: transcript window returns some context.
@@ -31,6 +33,7 @@ function makeStore(opts?: { autoContext?: boolean }) {
     chat: chatMock,
     getTranscriptWindow: windowMock,
     onChatEvent: onChatEventMock,
+    loadLatestSession: loadSessionMock,
   });
   store.setPlayback(() => ({ episodeId: "p03", currentTime: 120 }));
   if (opts?.autoContext === false) store.autoContext = false;
@@ -64,6 +67,7 @@ describe("useChatStore", () => {
     expect(windowMock).toHaveBeenCalledWith("p03", 120, 120, 120);
     expect(chatMock).toHaveBeenCalledWith({
       question: "讲一下?",
+      sessionId: null,
       transcriptContext: "附近的转写文本",
       images: [],
     });
@@ -76,6 +80,7 @@ describe("useChatStore", () => {
     expect(windowMock).not.toHaveBeenCalled();
     expect(chatMock).toHaveBeenCalledWith({
       question: "讲一下?",
+      sessionId: null,
       transcriptContext: null,
       images: [],
     });
@@ -89,6 +94,7 @@ describe("useChatStore", () => {
     expect(windowMock).not.toHaveBeenCalled();
     expect(chatMock).toHaveBeenCalledWith({
       question: "hello",
+      sessionId: null,
       transcriptContext: null,
       images: [],
     });
@@ -178,6 +184,7 @@ describe("useChatStore", () => {
       await store.send("解释下这个公式");
       expect(chatMock).toHaveBeenCalledWith({
         question: "解释下这个公式",
+        sessionId: null,
         transcriptContext: "附近的转写文本",
         images: [{ mediaType: "image/png", dataBase64: "shot1" }],
       });
@@ -190,6 +197,7 @@ describe("useChatStore", () => {
       await store.send("纯文本问题");
       expect(chatMock).toHaveBeenCalledWith({
         question: "纯文本问题",
+        sessionId: null,
         transcriptContext: "附近的转写文本",
         images: [],
       });
@@ -206,6 +214,7 @@ describe("chat store - failover switch", () => {
       chat: vi.fn(),
       getTranscriptWindow: vi.fn(),
       onChatEvent: vi.fn(),
+      loadLatestSession: vi.fn().mockResolvedValue({ sessionId: null, title: "", messages: [] }),
     });
     store.handleEvent({
       type: "switched",
@@ -225,6 +234,7 @@ describe("chat store - failover switch", () => {
       chat: vi.fn(),
       getTranscriptWindow: vi.fn(),
       onChatEvent: vi.fn(),
+      loadLatestSession: vi.fn().mockResolvedValue({ sessionId: null, title: "", messages: [] }),
     });
     store.handleEvent({
       type: "switched",
@@ -238,5 +248,58 @@ describe("chat store - failover switch", () => {
     });
     expect(store.switchNotice).toContain("minimax-m3");
     expect(store.switchNotice).not.toContain("doubao-seed-2.0-lite");
+  });
+});
+
+describe("conversation persistence (P1)", () => {
+  it("restores the latest conversation on startup", async () => {
+    const store = makeStore();
+    loadSessionMock.mockResolvedValue({
+      sessionId: "s-1",
+      title: "讲讲若当标准形",
+      messages: [
+        { seq: 0, role: "user", content: "什么是若当标准形？" },
+        { seq: 1, role: "assistant", content: "一种相似标准形。" },
+      ],
+    });
+    await store.restore();
+    expect(store.sessionId).toBe("s-1");
+    expect(store.messages).toEqual([
+      { role: "user", text: "什么是若当标准形？" },
+      { role: "assistant", text: "一种相似标准形。" },
+    ]);
+  });
+
+  it("leaves the panel empty when there is no stored conversation", async () => {
+    const store = makeStore();
+    loadSessionMock.mockResolvedValue({ sessionId: null, title: "", messages: [] });
+    await store.restore();
+    expect(store.sessionId).toBeNull();
+    expect(store.messages).toEqual([]);
+  });
+
+  it("sends the current session id so the backend continues the same conversation", async () => {
+    const store = makeStore();
+    store.sessionId = "s-7";
+    chatMock.mockResolvedValue(undefined);
+    await store.send("接着讲");
+    expect(chatMock).toHaveBeenCalledWith(
+      expect.objectContaining({ question: "接着讲", sessionId: "s-7" }),
+    );
+  });
+
+  it("adopts the session id announced by the backend", () => {
+    const store = makeStore();
+    store.handleEvent({ type: "sessionStarted", sessionId: "s-9" });
+    expect(store.sessionId).toBe("s-9");
+  });
+
+  it("clearing the conversation forgets the session id", async () => {
+    const store = makeStore();
+    store.sessionId = "s-3";
+    store.messages = [{ role: "user", text: "q" }];
+    store.clear();
+    expect(store.messages).toEqual([]);
+    expect(store.sessionId).toBeNull();
   });
 });

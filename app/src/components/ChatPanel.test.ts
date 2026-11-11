@@ -9,6 +9,7 @@ vi.mock("../api", () => ({
   chat: vi.fn(() => Promise.resolve()),
   getTranscriptWindow: vi.fn(() => Promise.resolve("ctx")),
   onChatEvent: vi.fn(() => Promise.resolve(() => {})),
+  loadLatestSession: vi.fn(() => Promise.resolve({ sessionId: null, title: "", messages: [] })),
 }));
 
 let pinia: ReturnType<typeof createPinia>;

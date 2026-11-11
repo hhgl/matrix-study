@@ -1,4 +1,5 @@
 mod ccs;
+mod history;
 mod commands;
 mod config;
 pub mod failover;
@@ -10,6 +11,7 @@ pub mod models;
 mod paths;
 mod service;
 mod settings;
+mod store;
 mod transcript;
 
 use tauri::Manager;
@@ -34,7 +36,8 @@ pub fn run() {
             commands::save_manual_override,
             commands::log_frontend,
             commands::log_frontend_error,
-            commands::chat
+            commands::chat,
+            commands::load_latest_session
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

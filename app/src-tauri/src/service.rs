@@ -116,6 +116,13 @@ impl AppState {
     }
 
     /// Reads and parses the bundled index.
+    /// Opens the conversation store (`study.db` in the app data dir).
+    /// Cheap enough to open per command: SQLite + WAL handles it, and it keeps
+    /// the store out of the shared state's lock.
+    pub fn open_store(&self) -> Result<crate::store::SessionStore, String> {
+        crate::store::SessionStore::open(self.app_data_dir.join("study.db"))
+    }
+
     pub fn load_index(&self) -> Result<Index, String> {
         let path = self.index_path();
         let json = std::fs::read_to_string(&path)

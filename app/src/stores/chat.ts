@@ -10,9 +10,11 @@ import {
   chat as apiChat,
   getTranscriptWindow as apiGetTranscriptWindow,
   onChatEvent as apiOnChatEvent,
+  loadLatestSession as apiLoadLatestSession,
   type ChatEvent,
   type ChatRequest,
   type ChatImage,
+  type SessionView,
 } from "../api";
 
 export interface ChatMessage {
@@ -38,9 +40,14 @@ export interface ChatBackend {
     afterSec: number,
   ) => Promise<string>;
   onChatEvent: (handler: (e: ChatEvent) => void) => Promise<() => void>;
+  loadLatestSession: (sessionId?: string | null) => Promise<SessionView>;
 }
 
 interface State {
+  /** Conversation this panel is continuing; null until the backend announces one. */
+  sessionId: string | null;
+  /** True once restore() ran, so repeated mounts don't reload mid-conversation. */
+  restored: boolean;
   messages: ChatMessage[];
   streaming: boolean;
   error: string;
@@ -62,6 +69,7 @@ function defaultBackend(): ChatBackend {
     chat: apiChat,
     getTranscriptWindow: apiGetTranscriptWindow,
     onChatEvent: apiOnChatEvent,
+    loadLatestSession: apiLoadLatestSession,
   };
 }
 
@@ -69,6 +77,8 @@ let switchTimer: ReturnType<typeof setTimeout> | null = null;
 
 export const useChatStore = defineStore("chat", {
   state: (): State => ({
+    sessionId: null,
+    restored: false,
     messages: [],
     streaming: false,
     error: "",
@@ -106,8 +116,25 @@ export const useChatStore = defineStore("chat", {
       if (this.unlisten) return;
       this.unlisten = await this.backend.onChatEvent((e) => this.handleEvent(e));
     },
+    /** Loads the stored conversation so a restart continues where it stopped. */
+    async restore() {
+      if (this.restored) return;
+      this.restored = true;
+      try {
+        const view = await this.backend.loadLatestSession(null);
+        this.sessionId = view.sessionId;
+        this.messages = view.messages
+          .filter((m) => m.role === "user" || m.role === "assistant")
+          .map((m) => ({ role: m.role, text: m.content }));
+      } catch (e) {
+        // Restoring is best-effort: a broken store must not block asking.
+        this.error = `历史对话恢复失败: ${e instanceof Error ? e.message : String(e)}`;
+      }
+    },
     handleEvent(event: ChatEvent) {
-      if (event.type === "chunk") {
+      if (event.type === "sessionStarted") {
+        this.sessionId = event.sessionId;
+      } else if (event.type === "chunk") {
         const last = this.messages[this.messages.length - 1];
         if (last && last.role === "assistant") last.text += event.text;
       } else if (event.type === "truncated") {
@@ -166,6 +193,7 @@ export const useChatStore = defineStore("chat", {
       try {
         await this.backend.chat({
           question: q,
+          sessionId: this.sessionId,
           transcriptContext,
           images,
         });
@@ -176,6 +204,7 @@ export const useChatStore = defineStore("chat", {
     },
     clear() {
       this.messages = [];
+      this.sessionId = null;
       this.error = "";
     },
   },

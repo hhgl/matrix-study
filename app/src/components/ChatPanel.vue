@@ -14,6 +14,7 @@ const listRef = ref<HTMLElement | null>(null);
 
 onMounted(() => {
   void chat.connect();
+  void chat.restore();
 });
 
 const canSend = computed(

@@ -81,6 +81,9 @@ pub fn save_manual_override(
 #[serde(rename_all = "camelCase")]
 pub struct ChatRequest {
     pub question: String,
+    /// Existing conversation to continue; `None` starts a new session.
+    #[serde(default)]
+    pub session_id: Option<String>,
     #[serde(default)]
     pub transcript_context: Option<String>,
     #[serde(default)]
@@ -103,14 +106,62 @@ impl From<ImageInput> for Image {
     }
 }
 
-impl From<ChatRequest> for ChatInput {
-    fn from(r: ChatRequest) -> Self {
-        ChatInput {
-            question: r.question,
-            transcript_context: r.transcript_context,
-            images: r.images.into_iter().map(Into::into).collect(),
-        }
-    }
+/// Frontend view of a stored conversation, used to restore the chat panel on
+/// startup. `session_id: None` means "no conversation yet".
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionView {
+    pub session_id: Option<String>,
+    pub title: String,
+    pub messages: Vec<MessageView>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageView {
+    pub seq: i64,
+    pub role: String,
+    pub content: String,
+}
+
+/// Loads the conversation to restore: `session_id` when given (and known),
+/// otherwise the most recently touched session.
+fn load_session_view(state: &AppState, session_id: Option<&str>) -> Result<SessionView, String> {
+    let store = state.open_store()?;
+    let session = match session_id {
+        Some(id) => store.session(id)?,
+        None => store.latest_session()?,
+    };
+    let Some(session) = session else {
+        return Ok(SessionView {
+            session_id: None,
+            title: String::new(),
+            messages: Vec::new(),
+        });
+    };
+    let messages = store
+        .load_messages(&session.id)?
+        .into_iter()
+        .map(|m| MessageView {
+            seq: m.seq,
+            role: m.role,
+            content: m.content,
+        })
+        .collect();
+    Ok(SessionView {
+        session_id: Some(session.id),
+        title: session.title,
+        messages,
+    })
+}
+
+/// Commands the Tauri layer calls to restore the chat panel after a restart.
+#[tauri::command]
+pub fn load_latest_session(
+    state: State<'_, AppState>,
+    session_id: Option<String>,
+) -> Result<SessionView, String> {
+    load_session_view(&state, session_id.as_deref())
 }
 
 /// Events emitted to the frontend over the chat channel.
@@ -125,6 +176,10 @@ enum ChatEvent {
     /// or a terminal `Error` (the retry also failed).
     #[serde(rename_all = "camelCase")]
     Switched { provider_name: String, model: String },
+    /// A new conversation was created (or the existing one resumed); the UI
+    /// stores this id and sends it back on the next turn.
+    #[serde(rename_all = "camelCase")]
+    SessionStarted { session_id: String },
     Done,
     Error { message: String },
 }
@@ -148,14 +203,70 @@ pub fn log_frontend_error(kind: String, message: String, stack: Option<String>) 
     log_frontend(kind, message, stack);
 }
 
+/// How much stored conversation is replayed to the model each turn.
+/// ~12k Chinese chars ≈ 7–8k tokens, leaving room for the system prompt,
+/// retrieval (P2) and the answer inside a 24k budget.
+const HISTORY_BUDGET_CHARS: usize = 12_000;
+const HISTORY_MAX_TURNS: usize = 40;
+
+fn session_title(question: &str) -> String {
+    let title: String = question.chars().take(40).collect();
+    let title = title.trim().to_string();
+    if title.is_empty() {
+        "新的对话".to_string()
+    } else {
+        title
+    }
+}
+
+/// Resolves the conversation, trims the stored history to the prompt budget and
+/// records the user turn *before* any network call — a failed answer must not
+/// lose the question. Extracted from the command so it is unit-testable.
+fn prepare_turn(state: &AppState, request: ChatRequest) -> Result<(String, ChatInput), String> {
+    let mut store = state.open_store()?;
+    let session_id = match request.session_id.as_deref() {
+        Some(id) if store.session(id)?.is_some() => id.to_string(),
+        _ => store.create_session(&session_title(&request.question))?,
+    };
+    let rows = store.load_messages(&session_id)?;
+    let history = crate::history::trim(&rows, HISTORY_BUDGET_CHARS, HISTORY_MAX_TURNS);
+    let images_json = if request.images.is_empty() {
+        None
+    } else {
+        let names: Vec<_> = request.images.iter().map(|i| i.media_type.clone()).collect();
+        Some(serde_json::to_string(&names).unwrap_or_default())
+    };
+    store.append_message(&session_id, "user", &request.question, images_json.as_deref(), None)?;
+    let input = ChatInput {
+        question: request.question,
+        history,
+        transcript_context: request.transcript_context,
+        images: request.images.into_iter().map(Into::into).collect(),
+    };
+    Ok((session_id, input))
+}
+
+/// Appends the finished answer. Called once, right before emitting `Done`.
+fn persist_answer(state: &AppState, session_id: &str, answer: &str) {
+    if answer.trim().is_empty() {
+        return;
+    }
+    if let Ok(mut store) = state.open_store() {
+        let _ = store.append_message(session_id, "assistant", answer, None, None);
+    }
+}
+
 #[tauri::command]
 pub async fn chat(
     app: AppHandle,
     state: State<'_, AppState>,
     request: ChatRequest,
 ) -> Result<(), String> {
-    let input: ChatInput = request.into();
     let max_attempts = state.effective_providers().len().max(1);
+
+    let (session_id, input) = prepare_turn(&state, request)?;
+    let session_for_task = session_id.clone();
+    let _ = app.emit("chat://event", ChatEvent::SessionStarted { session_id });
 
     // The retry loop lives in a spawned task. We re-acquire the managed
     // state inside the task via `app.state::<AppState>()` because the
@@ -224,11 +335,15 @@ pub async fn chat(
             any_succeeded = true;
 
             let mut had_success = false;
+            let mut answer = String::new();
             futures_util::pin_mut!(stream);
             use futures_util::StreamExt;
             while let Some(item) = stream.next().await {
                 let event = match item {
-                    Ok(SseEvent::TextDelta(text)) => ChatEvent::Chunk { text },
+                    Ok(SseEvent::TextDelta(text)) => {
+                        answer.push_str(&text);
+                        ChatEvent::Chunk { text }
+                    }
                     Ok(SseEvent::Truncated) => ChatEvent::Truncated,
                     Ok(SseEvent::Done) => ChatEvent::Done,
                     Ok(SseEvent::Error(message)) => ChatEvent::Error { message },
@@ -245,6 +360,11 @@ pub async fn chat(
                     continue 'outer_attempt;
                 }
 
+                if matches!(event, ChatEvent::Done) {
+                    // Persist the completed answer before telling the UI it's done,
+                    // so a restart right after `Done` still has the full exchange.
+                    persist_answer(&app.state::<AppState>(), &session_for_task, &answer);
+                }
                 let is_terminal = matches!(event, ChatEvent::Done | ChatEvent::Error { .. });
                 if matches!(event, ChatEvent::Chunk { .. } | ChatEvent::Truncated) {
                     had_success = true;
@@ -301,6 +421,108 @@ mod tests {
         assert_eq!(v["model"], "doubao-seed-2.0-lite");
         // provider_name must be camelCased, not snake_cased.
         assert!(v.get("provider_name").is_none(), "got: {json}");
+    }
+
+    fn state_with_temp_store() -> (tempfile::TempDir, AppState) {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(
+            dir.path().join("media"),
+            dir.path().join("data"),
+            dir.path().join("appdata"),
+            dir.path().join("home"),
+        );
+        (dir, state)
+    }
+
+    #[test]
+    fn session_view_restores_the_latest_conversation() {
+        let (_dir, state) = state_with_temp_store();
+        let mut store = state.open_store().unwrap();
+        let id = store.create_session("讲讲若当标准形").unwrap();
+        store.append_message(&id, "user", "什么是若当标准形？", None, None).unwrap();
+        store.append_message(&id, "assistant", "一种相似标准形。", None, None).unwrap();
+
+        let view = load_session_view(&state, None).unwrap();
+        assert_eq!(view.session_id.as_deref(), Some(id.as_str()));
+        assert_eq!(view.title, "讲讲若当标准形");
+        assert_eq!(view.messages.len(), 2);
+        assert_eq!(view.messages[1].role, "assistant");
+        assert_eq!(view.messages[1].content, "一种相似标准形。");
+    }
+
+    #[test]
+    fn session_view_without_sessions_is_empty() {
+        let (_dir, state) = state_with_temp_store();
+        let view = load_session_view(&state, None).unwrap();
+        assert!(view.session_id.is_none());
+        assert!(view.messages.is_empty());
+    }
+
+    #[test]
+    fn session_view_of_unknown_id_falls_back_to_nothing() {
+        let (_dir, state) = state_with_temp_store();
+        let view = load_session_view(&state, Some("does-not-exist")).unwrap();
+        assert!(view.session_id.is_none());
+        assert!(view.messages.is_empty());
+    }
+
+    fn request(question: &str, session: Option<&str>) -> ChatRequest {
+        ChatRequest {
+            question: question.into(),
+            session_id: session.map(|s| s.to_string()),
+            transcript_context: None,
+            images: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn first_turn_creates_a_session_and_stores_the_question() {
+        let (_dir, state) = state_with_temp_store();
+        let (session_id, input) = prepare_turn(&state, request("什么是若当标准形？", None)).unwrap();
+        assert!(input.history.is_empty(), "new session has no history");
+        let store = state.open_store().unwrap();
+        let rows = store.load_messages(&session_id).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].role, "user");
+        assert_eq!(rows[0].content, "什么是若当标准形？");
+    }
+
+    #[test]
+    fn second_turn_replays_the_first_exchange_before_the_new_question() {
+        let (_dir, state) = state_with_temp_store();
+        let (session_id, _) = prepare_turn(&state, request("第一问", None)).unwrap();
+        persist_answer(&state, &session_id, "第一答");
+        let (same_id, input) = prepare_turn(&state, request("再讲一遍", Some(&session_id))).unwrap();
+        assert_eq!(same_id, session_id, "must continue the same conversation");
+        assert_eq!(input.history.len(), 2, "user + assistant replayed");
+        assert_eq!(input.history[0].content, "第一问");
+        assert_eq!(input.history[1].content, "第一答");
+        assert_eq!(input.question, "再讲一遍");
+    }
+
+    #[test]
+    fn unknown_session_id_starts_a_new_conversation() {
+        let (_dir, state) = state_with_temp_store();
+        let (session_id, input) = prepare_turn(&state, request("hi", Some("ghost"))).unwrap();
+        assert_ne!(session_id, "ghost");
+        assert!(input.history.is_empty());
+    }
+
+    #[test]
+    fn empty_answer_is_not_persisted() {
+        let (_dir, state) = state_with_temp_store();
+        let (session_id, _) = prepare_turn(&state, request("q", None)).unwrap();
+        persist_answer(&state, &session_id, "   ");
+        let store = state.open_store().unwrap();
+        assert_eq!(store.message_count(&session_id).unwrap(), 1, "only the user turn");
+    }
+
+    #[test]
+    fn chat_event_session_started_serializes_camel_case() {
+        let ev = ChatEvent::SessionStarted { session_id: "s-1".into() };
+        let v = serde_json::to_value(ev).unwrap();
+        assert_eq!(v["type"], "sessionStarted");
+        assert_eq!(v["sessionId"], "s-1");
     }
 
     #[test]

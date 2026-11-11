@@ -34,8 +34,24 @@ export interface ChatImage {
 
 export interface ChatRequest {
   question: string;
+  /** Conversation to continue; null/undefined starts a new one. */
+  sessionId?: string | null;
   transcriptContext?: string | null;
   images?: ChatImage[];
+}
+
+/** One persisted message, as restored from the SQLite conversation store. */
+export interface SessionMessage {
+  seq: number;
+  role: "user" | "assistant";
+  content: string;
+}
+
+/** What `load_latest_session` returns; `sessionId: null` means "nothing stored". */
+export interface SessionView {
+  sessionId: string | null;
+  title: string;
+  messages: SessionMessage[];
 }
 
 export type ChatEvent =
@@ -43,7 +59,8 @@ export type ChatEvent =
   | { type: "truncated" }
   | { type: "done" }
   | { type: "error"; message: string }
-  | { type: "switched"; providerName: string; model: string };
+  | { type: "switched"; providerName: string; model: string }
+  | { type: "sessionStarted"; sessionId: string };
 
 export function loadIndex(): Promise<Index> {
   return invoke<Index>("load_index");
@@ -91,6 +108,11 @@ export function saveManualOverride(
 
 export function chat(request: ChatRequest): Promise<void> {
   return invoke<void>("chat", { request });
+}
+
+/** Reads the conversation to restore: the given session, else the most recent. */
+export function loadLatestSession(sessionId?: string | null): Promise<SessionView> {
+  return invoke<SessionView>("load_latest_session", { sessionId: sessionId ?? null });
 }
 
 export function toAssetUrl(absolutePath: string): string {
