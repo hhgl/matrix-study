@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// Version of the course-index content pipeline (bump to force a rebuild).
-const COURSE_INDEX_VERSION: u64 = 5;
+const COURSE_INDEX_VERSION: u64 = 6;
 
 /// Token budget for replayed history. Compaction keeps the session under it.
 pub const HISTORY_BUDGET_TOKENS: usize = 7_500;

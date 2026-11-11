@@ -327,6 +327,7 @@ const PHRASES: &[(&str, &str)] = &[
     ("对角症", "对角阵"),         // 89: 分块对角症
     ("内结", "内积"),             // 18
     ("线形", "线性"),             // 10: 线形表示 / 线形无关
+    ("公司", "公式"),             // 76: 我们有一个公司可以算 -> 公式
 ];
 
 /// Replaces Traditional characters, then the known homophone mistakes. The
@@ -424,5 +425,11 @@ mod tests {
         assert_eq!(correct("所以它的功额转值就是转值"), "所以它的共轭转置就是转置");
         assert_eq!(correct("A的供额转值"), "A的共轭转置");
         assert_eq!(correct("每个元素去供额"), "每个元素去共轭");
+    }
+
+    #[test]
+    fn fixes_company_to_formula() {
+        assert_eq!(correct("我们有一个公司可以算"), "我们有一个公式可以算");
+        assert_eq!(correct("把公式代进去"), "把公式代进去");
     }
 }
