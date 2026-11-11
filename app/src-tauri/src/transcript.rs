@@ -24,6 +24,8 @@ const BOILERPLATE: &[&str] = &[
     "订阅 转发 打赏",
     "打赏支持",
     "明镜与点点栏目",
+    "明镜与点栏目",
+    "点栏目",
     "字幕由amara",
     "amara.org",
     "字幕提供",
@@ -32,6 +34,28 @@ const BOILERPLATE: &[&str] = &[
     "谢谢观看",
     "请订阅",
 ];
+
+/// Whisper also emits purely repetitive junk ("楼档楼档楼档…", "担担担担…")
+/// when the audio is unclear; those carry no information and pollute retrieval.
+fn is_repetition(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
+    if chars.len() < 6 {
+        return false;
+    }
+    let mut run = 1usize;
+    for w in chars.windows(2) {
+        if w[0] == w[1] {
+            run += 1;
+            if run >= 4 {
+                return true;
+            }
+        } else {
+            run = 1;
+        }
+    }
+    let unique: std::collections::HashSet<char> = chars.iter().copied().collect();
+    unique.len() <= 2
+}
 
 fn is_boilerplate(text: &str) -> bool {
     let lower = text.to_lowercase();
@@ -104,7 +128,21 @@ impl Transcript {
                 i += 1;
             }
         }
-        serde_json::from_slice(&cleaned)
+        let mut transcript: Transcript = serde_json::from_slice(&cleaned)?;
+        // Whisper's systematic homophone errors are fixed at the single point
+        // where a transcript enters the app, so subtitles, retrieval and the
+        // ±2 min context all see the corrected text.
+        for seg in &mut transcript.segments {
+            if !seg.text.trim().is_empty() {
+                seg.text = crate::corrections::correct(&seg.text);
+            }
+        }
+        // Drop hallucinated segments here, once, so captions, retrieval and the
+        // ±2 min context all agree instead of each filtering separately.
+        transcript
+            .segments
+            .retain(|seg| !is_boilerplate(&seg.text) && !is_repetition(&seg.text));
+        Ok(transcript)
     }
 
     /// Subtitle lines: blank and hallucinated segments removed, timestamps sane.
@@ -266,6 +304,17 @@ mod tests {
     }
 
     #[test]
+    fn parsing_applies_term_corrections() {
+        let json = r#"{"segments":[
+            {"start":0,"end":5,"text":"这个举证的内极"},
+            {"start":5,"end":9,"text":"這個線性空間"}
+        ]}"#;
+        let t = Transcript::from_json(json).unwrap();
+        assert_eq!(t.segments[0].text, "这个矩阵的内积");
+        assert_eq!(t.segments[1].text, "这个线性空间");
+    }
+
+    #[test]
     fn lines_drop_boilerplate_and_blanks_and_clamp_end() {
         let t = Transcript {
             segments: vec![
@@ -298,4 +347,18 @@ mod tests {
         assert!(find_file(dir.path(), "p07").is_some());
         assert!(find_file(dir.path(), "p09").is_none());
     }
+
+    #[test]
+    fn parsing_drops_hallucinated_segments() {
+        let json = r#"{"segments":[
+            {"start":0,"end":5,"text":"请不吝点赞 订阅 转发 打赏支持明镜与点点栏目"},
+            {"start":5,"end":9,"text":"担担担担担担担担"},
+            {"start":9,"end":13,"text":"楼档楼档楼档楼档楼档"},
+            {"start":13,"end":17,"text":"矩阵的满秩分解"}
+        ]}"#;
+        let t = Transcript::from_json(json).unwrap();
+        assert_eq!(t.segments.len(), 1, "junk leaked: {:?}", t.segments);
+        assert_eq!(t.segments[0].text, "矩阵的满秩分解");
+    }
+
 }

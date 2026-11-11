@@ -14,6 +14,9 @@ use crate::transcript::Transcript;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+/// Version of the course-index content pipeline (bump to force a rebuild).
+const COURSE_INDEX_VERSION: u64 = 5;
+
 /// Token budget for replayed history. Compaction keeps the session under it.
 pub const HISTORY_BUDGET_TOKENS: usize = 7_500;
 /// System prompt used only to fold old turns into a summary.
@@ -290,6 +293,9 @@ impl AppState {
             entries.push(("courseware.json".to_string(), meta.len(), mtime));
         }
         entries.sort();
+        // Bump when the *content* pipeline changes (e.g. term corrections) so an
+        // existing index is rebuilt even though the transcript files are unchanged.
+        entries.push(("pipeline-version".to_string(), COURSE_INDEX_VERSION, 0));
         let mut hasher = DefaultHasher::new();
         entries.hash(&mut hasher);
         format!("{:x}", hasher.finish())
@@ -318,18 +324,6 @@ impl AppState {
     /// Reads the transcripts (one file per episode) and turns them into chunks
     /// annotated with the section/page from index.json.
     fn build_course_chunks(&self, dir: &Path) -> Result<Vec<crate::retrieval::Chunk>, String> {
-        #[derive(serde::Deserialize)]
-        struct RawSegment {
-            start: f64,
-            end: f64,
-            text: String,
-        }
-        #[derive(serde::Deserialize)]
-        struct RawTranscript {
-            #[serde(default)]
-            segments: Vec<RawSegment>,
-        }
-
         let index = self.load_index().ok();
         let mut per_episode: std::collections::BTreeMap<String, PathBuf> =
             std::collections::BTreeMap::new();
@@ -368,7 +362,9 @@ impl AppState {
                 eprintln!("[course-index] cannot read {}", path.display());
                 continue;
             };
-            let parsed = match serde_json::from_str::<RawTranscript>(&sanitize_python_json(&raw)) {
+            // Same parser as the subtitles: NaN sanitising AND term corrections
+            // are applied here, so the index and the captions agree.
+            let parsed = match crate::transcript::Transcript::from_json(&raw) {
                 Ok(p) => p,
                 Err(e) => {
                     eprintln!("[course-index] bad transcript {}: {e}", path.display());
@@ -769,19 +765,6 @@ impl AppState {
     }
 }
 
-/// Whisper's `_result.json` is written by Python, which emits bare `NaN` /
-/// `Infinity` tokens for undefined floats. Those are not valid JSON and make
-/// serde reject the whole file, so normalize them before parsing. Only value
-/// positions (after a colon) are touched, so text fields are unaffected.
-fn sanitize_python_json(raw: &str) -> String {
-    raw.replace(": NaN", ": null")
-        .replace(":NaN", ":null")
-        .replace(": -Infinity", ": null")
-        .replace(":-Infinity", ":-null")
-        .replace(": Infinity", ": null")
-        .replace(":Infinity", ":null")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1103,14 +1086,6 @@ mod tests {
         let dir = f.tmp.path().join("media").join("transcripts");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(name), body).unwrap();
-    }
-
-    #[test]
-    fn sanitizes_python_nan_tokens() {
-        let raw = r#"{"segments":[{"start":0,"end":1,"text":"a","avg_logprob":NaN}]}"#;
-        let fixed = sanitize_python_json(raw);
-        assert!(!fixed.contains("NaN"), "{fixed}");
-        assert!(serde_json::from_str::<serde_json::Value>(&fixed).is_ok());
     }
 
     #[test]

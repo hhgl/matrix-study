@@ -1,5 +1,6 @@
 mod catalog;
 mod ccs;
+mod corrections;
 mod compaction;
 mod history;
 mod commands;
