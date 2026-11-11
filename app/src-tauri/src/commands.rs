@@ -155,6 +155,24 @@ fn load_session_view(state: &AppState, session_id: Option<&str>) -> Result<Sessi
     })
 }
 
+/// Everything the model picker can switch to. Grouped by `providerId` in the UI.
+#[tauri::command]
+pub fn list_models(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::catalog::ModelOption>, String> {
+    state.list_models()
+}
+
+/// Persists the user's model choice (or clears it with `null`). The change
+/// applies from the next request; the returned config is the new active one.
+#[tauri::command]
+pub fn select_model(
+    state: State<'_, AppState>,
+    selection: Option<crate::settings::ModelSelection>,
+) -> Result<crate::config::LlmConfig, String> {
+    state.select_model(selection)
+}
+
 /// Commands the Tauri layer calls to restore the chat panel after a restart.
 #[tauri::command]
 pub fn load_latest_session(
@@ -515,6 +533,25 @@ mod tests {
         persist_answer(&state, &session_id, "   ");
         let store = state.open_store().unwrap();
         assert_eq!(store.message_count(&session_id).unwrap(), 1, "only the user turn");
+    }
+
+    #[test]
+    fn model_option_serializes_camel_case_without_token() {
+        let opt = crate::catalog::ModelOption {
+            id: "ark::doubao-seed-2.0-lite".into(),
+            provider_id: "ark".into(),
+            provider_name: "火山".into(),
+            model: "doubao-seed-2.0-lite".into(),
+            vision: true,
+            source: "ccswitch".into(),
+        };
+        let v = serde_json::to_value(&opt).unwrap();
+        assert_eq!(v["providerId"], "ark");
+        assert_eq!(v["providerName"], "火山");
+        assert_eq!(v["model"], "doubao-seed-2.0-lite");
+        assert_eq!(v["vision"], true);
+        assert_eq!(v["source"], "ccswitch");
+        assert!(v.get("authToken").is_none(), "tokens must never reach the UI");
     }
 
     #[test]

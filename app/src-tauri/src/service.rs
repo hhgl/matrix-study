@@ -9,7 +9,7 @@ use crate::llm::ChatEndpoint;
 use crate::media::MediaServer;
 use crate::models::{Episode, Index};
 use crate::paths::{AssetKind, MediaRoots};
-use crate::settings::ManualOverride;
+use crate::settings::{ManualOverride, ModelSelection};
 use crate::transcript::Transcript;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -164,9 +164,86 @@ impl AppState {
 
     /// Returns the effective LLM config (ccSwitch active provider, merged with
     /// any enabled manual override), without exposing the token.
+    /// Where the user's model choice is persisted (separate from settings.json
+    /// so the manual-override format stays backwards compatible).
+    fn selection_path(&self) -> PathBuf {
+        self.app_data_dir.join("selection.json")
+    }
+
+    /// Every model the app can talk to: ccSwitch providers + active env +
+    /// manual override + failover chain.
+    fn catalog(&self) -> Vec<crate::catalog::CatalogEntry> {
+        let ov = ManualOverride::load(&self.override_path()).ok().flatten();
+        crate::catalog::build(&self.home, ov.as_ref())
+    }
+
+    pub fn list_models(&self) -> Result<Vec<crate::catalog::ModelOption>, String> {
+        Ok(self.catalog().into_iter().map(|e| e.option).collect())
+    }
+
+    /// Resolves the saved selection into a provider, or None when nothing is
+    /// selected or the selected model disappeared from the catalog (DSH keeps
+    /// the id but falls back rather than failing to send).
+    fn selected_provider(&self) -> Option<ActiveProvider> {
+        let sel = ModelSelection::load(&self.selection_path()).ok().flatten()?;
+        let entry = self
+            .catalog()
+            .into_iter()
+            .find(|e| e.option.provider_id == sel.provider_id && e.option.model == sel.model)?;
+        Some(ActiveProvider {
+            provider_name: entry.option.provider_name,
+            base_url: entry.base_url,
+            model: entry.option.model,
+            auth_token: entry.auth_token,
+        })
+    }
+
+    /// Persists (or clears, with `None`) the user's model choice. The change
+    /// takes effect from the next request; running streams are untouched.
+    pub fn select_model(
+        &self,
+        selection: Option<ModelSelection>,
+    ) -> Result<LlmConfig, String> {
+        let path = self.selection_path();
+        match selection {
+            None => {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(format!("cannot clear selection: {e}")),
+                }
+            }
+            Some(sel) => {
+                let known = self
+                    .catalog()
+                    .iter()
+                    .any(|e| e.option.provider_id == sel.provider_id && e.option.model == sel.model);
+                if !known {
+                    return Err(format!(
+                        "unknown model {}::{}",
+                        sel.provider_id, sel.model
+                    ));
+                }
+                sel.save(&path)?;
+            }
+        }
+        // A manually restored model must be retried, not skipped for the rest
+        // of the session (same rule as reload_llm_config).
+        if let Ok(mut marks) = self.failed_marks.lock() {
+            marks.clear();
+        }
+        if let Ok(mut slot) = self.last_selection.lock() {
+            *slot = None;
+        }
+        self.llm_config()
+    }
+
     pub fn llm_config(&self) -> Result<LlmConfig, String> {
         let vision = self.manual_override_vision();
         if let Some(p) = self.last_selection_snapshot() {
+            return Ok(p.to_public(vision));
+        }
+        if let Some(p) = self.selected_provider() {
             return Ok(p.to_public(vision));
         }
         let provider = self.effective_provider()?;
@@ -228,13 +305,30 @@ impl AppState {
     /// list is used verbatim (capped at two entries). Otherwise the legacy
     /// single-provider resolution (ccSwitch + manual override) is used.
     pub fn effective_providers(&self) -> Vec<ActiveProvider> {
+        let mut out: Vec<ActiveProvider> = Vec::new();
+        if let Some(sel) = self.selected_provider() {
+            out.push(sel);
+        }
         if let Some(providers) = self.load_failover_providers() {
-            return providers;
+            for p in providers {
+                if !out
+                    .iter()
+                    .any(|x| x.base_url == p.base_url && x.model == p.model)
+                {
+                    out.push(p);
+                }
+            }
+            return out;
         }
-        match self.effective_provider() {
-            Ok(p) => vec![p],
-            Err(_) => Vec::new(),
+        if let Ok(p) = self.effective_provider() {
+            if !out
+                .iter()
+                .any(|x| x.base_url == p.base_url && x.model == p.model)
+            {
+                out.push(p);
+            }
         }
+        out
     }
 
     /// Reads `settings.json` for a non-empty `failover.providers` array and
@@ -385,6 +479,112 @@ mod tests {
 
         let state = AppState::new(media, data, appdata, home);
         Fixture { tmp, state }
+    }
+
+    #[test]
+    fn catalog_exposes_the_active_ccswitch_model() {
+        let f = setup();
+        let models = f.state.list_models().unwrap();
+        assert!(
+            models.iter().any(|m| m.model == "ark-code-latest"),
+            "catalog: {models:?}"
+        );
+    }
+
+    #[test]
+    fn selecting_a_model_persists_and_becomes_the_primary() {
+        let f = setup();
+        let pick = f
+            .state
+            .list_models()
+            .unwrap()
+            .into_iter()
+            .find(|m| m.model == "ark-code-latest")
+            .expect("active model in catalog");
+        let cfg = f
+            .state
+            .select_model(Some(crate::settings::ModelSelection {
+                provider_id: pick.provider_id.clone(),
+                model: pick.model.clone(),
+            }))
+            .unwrap();
+        assert_eq!(cfg.model, "ark-code-latest");
+        assert!(
+            f.tmp.path().join("appdata").join("selection.json").exists(),
+            "selection must be persisted"
+        );
+        assert_eq!(f.state.effective_providers()[0].model, "ark-code-latest");
+    }
+
+    #[test]
+    fn selecting_an_unknown_model_is_rejected() {
+        let f = setup();
+        let err = f
+            .state
+            .select_model(Some(crate::settings::ModelSelection {
+                provider_id: "nope".into(),
+                model: "ghost".into(),
+            }))
+            .unwrap_err();
+        assert!(err.contains("unknown model"), "got: {err}");
+        assert!(!f.tmp.path().join("appdata").join("selection.json").exists());
+    }
+
+    #[test]
+    fn clearing_the_selection_restores_the_ccswitch_default() {
+        let f = setup();
+        let pick = f.state.list_models().unwrap().remove(0);
+        f.state
+            .select_model(Some(crate::settings::ModelSelection {
+                provider_id: pick.provider_id,
+                model: pick.model,
+            }))
+            .unwrap();
+        f.state.select_model(None).unwrap();
+        assert!(!f.tmp.path().join("appdata").join("selection.json").exists());
+        assert_eq!(f.state.effective_providers()[0].model, "ark-code-latest");
+    }
+
+    #[test]
+    fn selection_precedes_the_failover_chain_and_keeps_the_fallback() {
+        use crate::failover::{FailoverConfig, FailoverProvider};
+        let f = setup();
+        f.state
+            .save_manual_override(&ManualOverride {
+                enabled: false,
+                base_url: String::new(),
+                model: String::new(),
+                token: String::new(),
+                vision: false,
+                provider_name: String::new(),
+                failover: Some(FailoverConfig {
+                    providers: vec![FailoverProvider {
+                        name: "minimax".into(),
+                        base_url: "https://minimax/api".into(),
+                        auth_token: "mt".into(),
+                        model: "MiniMax-M3.1-Flash".into(),
+                        vision: true,
+                    }],
+                }),
+            })
+            .unwrap();
+        // select the ccSwitch model; the failover entry stays as fallback
+        let pick = f
+            .state
+            .list_models()
+            .unwrap()
+            .into_iter()
+            .find(|m| m.model == "ark-code-latest")
+            .unwrap();
+        f.state
+            .select_model(Some(crate::settings::ModelSelection {
+                provider_id: pick.provider_id,
+                model: pick.model,
+            }))
+            .unwrap();
+        let providers = f.state.effective_providers();
+        assert_eq!(providers[0].model, "ark-code-latest");
+        assert!(providers.iter().any(|p| p.model == "MiniMax-M3.1-Flash"));
     }
 
     #[test]

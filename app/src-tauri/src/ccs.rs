@@ -43,6 +43,59 @@ pub fn parse_claude_settings(json: &str) -> Result<ClaudeEnv, String> {
     })
 }
 
+/// Parses the `env` block of a ccSwitch `settings_config` column.
+fn parse_settings_config(cfg: &str) -> Result<ClaudeEnv, String> {
+    parse_claude_settings(cfg)
+}
+
+/// Reads every provider ccSwitch knows about, with its configured model.
+/// Rows without a usable base_url/token/model are skipped (ccSwitch also
+/// stores app entries that carry no Anthropic config).
+pub fn list_providers(db_path: &Path) -> Result<Vec<ProviderEntry>, String> {
+    let conn = rusqlite::Connection::open(db_path)
+        .map_err(|e| format!("cannot open {}: {e}", db_path.display()))?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, name, settings_config FROM providers
+             WHERE app_type IS NULL OR app_type = 'claude'
+             ORDER BY sort_index",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, name, cfg) = row.map_err(|e| e.to_string())?;
+        let Some(cfg) = cfg else { continue };
+        let Ok(env) = parse_settings_config(&cfg) else { continue };
+        out.push(ProviderEntry {
+            id,
+            name,
+            base_url: env.base_url,
+            auth_token: env.auth_token,
+            model: env.model,
+        });
+    }
+    Ok(out)
+}
+
+/// A provider row usable as a chat endpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderEntry {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub auth_token: String,
+    pub model: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,6 +122,61 @@ mod tests {
         let env = parse_claude_settings(VALID).unwrap();
         // No field for UNRELATED; just ensure parsing succeeds and model set.
         assert_eq!(env.model, "ark-code-latest");
+    }
+
+    fn fake_db(dir: &Path, rows: &[(&str, &str, Option<&str>)]) -> std::path::PathBuf {
+        let path = dir.join("cc-switch.db");
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE providers (id TEXT PRIMARY KEY, app_type TEXT, name TEXT NOT NULL,
+             settings_config TEXT, sort_index INTEGER DEFAULT 0);",
+        )
+        .unwrap();
+        for (i, (id, name, cfg)) in rows.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO providers (id, app_type, name, settings_config, sort_index)
+                 VALUES (?1, 'claude', ?2, ?3, ?4)",
+                rusqlite::params![id, name, cfg, i as i64],
+            )
+            .unwrap();
+        }
+        path
+    }
+
+    const CFG_A: &str = r#"{"env":{"ANTHROPIC_BASE_URL":"https://a/api","ANTHROPIC_AUTH_TOKEN":"ta","ANTHROPIC_MODEL":"Model-A"}}"#;
+    const CFG_B: &str = r#"{"env":{"ANTHROPIC_BASE_URL":"https://b/api","ANTHROPIC_AUTH_TOKEN":"tb","ANTHROPIC_MODEL":"Model-B"}}"#;
+
+    #[test]
+    fn lists_providers_with_usable_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = fake_db(
+            dir.path(),
+            &[
+                ("id-a", "Provider A", Some(CFG_A)),
+                ("id-empty", "No Config", None),
+                ("id-bad", "Bad Config", Some("{not json")),
+                ("id-b", "Provider B", Some(CFG_B)),
+            ],
+        );
+        let entries = list_providers(&db).unwrap();
+        assert_eq!(entries.len(), 2, "only usable rows: {entries:?}");
+        assert_eq!(entries[0].model, "Model-A");
+        assert_eq!(entries[1].name, "Provider B");
+        assert_eq!(entries[1].auth_token, "tb");
+    }
+
+    #[test]
+    fn list_providers_skips_rows_missing_the_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let no_model = r#"{"env":{"ANTHROPIC_BASE_URL":"https://c/api","ANTHROPIC_AUTH_TOKEN":"tc"}}"#;
+        let db = fake_db(dir.path(), &[("id-c", "No Model", Some(no_model))]);
+        assert!(list_providers(&db).unwrap().is_empty());
+    }
+
+    #[test]
+    fn list_providers_errors_when_db_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(list_providers(&dir.path().join("nope.db")).is_err());
     }
 
     #[test]

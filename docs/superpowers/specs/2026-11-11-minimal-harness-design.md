@@ -369,3 +369,17 @@ enum ChatEvent {
 - 前端：`chat` store 增加 `sessionId` / `restore()`；`ChatPanel` 挂载时恢复；`api` 增加 `loadLatestSession`
 - 测试：Rust 125 项（新增 24 项：存储 8 / 历史 6 / 请求体 3 / 会话视图 4 / 回合端到端 3）、前端 186 项（新增 5 项）；`tsc` 无错、无 warning
 - 实机验收：启动时从 `study.db` 恢复上次对话（已种入一条四轮会话验证，验证后清空）
+
+### 模型目录与动态切换（2026-11-11，独立于 P1）
+
+模型已经多到需要选择，因此把"用哪个模型"从 ccSwitch 独占变成应用内可选：
+
+- `src-tauri/src/catalog.rs`：目录 = ccSwitch `providers` 表（只取 `app_type='claude'`）+ 当前激活 env
+  + 手动覆盖 + failover 链；按 (base_url, model) 去重；**剥掉 Claude Code 的 `[1M]` 上下文后缀**
+  （端点不认这个后缀，实测 400）
+- `settings.ModelSelection`：选择存 `selection.json`（独立文件，不动 ManualOverride 格式）
+- `AppState::select_model`：校验目录成员 → 落盘 → 清空失败标记（手动切回的模型要重试）→ 返回新配置；
+  解析顺序 **选择 > failover 链 > ccSwitch/手动覆盖**
+- `list_models` / `select_model` 命令；`ModelPicker.vue` 标题栏下拉（按 provider 分组、显示视觉能力、
+  可"跟随 ccSwitch"）；选择从**下一轮请求生效**，运行中的流不受影响（与 DSH 语义一致）
+- 测试：Rust 143 项（目录 10 / provider 列表 3 / 选择集成 5）、前端 191 项（选择器 5）

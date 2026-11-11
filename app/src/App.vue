@@ -13,6 +13,7 @@ import VideoPlayer from "./components/VideoPlayer.vue";
 import ChatPanel from "./components/ChatPanel.vue";
 import Divider from "./components/Divider.vue";
 import EpisodePicker from "./components/EpisodePicker.vue";
+import ModelPicker from "./components/ModelPicker.vue";
 import type { SectionLocation } from "./lib/segmentQuery";
 import { nearestVideoLocation } from "./lib/segmentQuery";
 import { resolveAsset } from "./api";
@@ -293,16 +294,7 @@ async function reloadLlm() {
       <span class="app-title">工程矩阵理论 · 学习</span>
       <span v-if="linkage.followMode" class="badge follow-on">跟随模式</span>
       <span v-else class="badge follow-off">已暂停跟随</span>
-      <span
-        v-if="llm.config.value"
-        class="llm-badge"
-        :class="{ 'vision-on': llm.config.value.vision, 'vision-off': !llm.config.value.vision }"
-        :title="`provider: ${llm.config.value.providerName} | base: ${llm.config.value.baseUrl} | vision: ${llm.config.value.vision}`"
-      >
-        {{ llm.config.value.model }}
-        <span class="vision-pill">{{ llm.config.value.vision ? '视觉' : '纯文本' }}</span>
-      </span>
-      <span v-else-if="llm.loading.value" class="llm-badge loading">读取模型…</span>
+      <ModelPicker />
       <span
         v-if="llm.config.value"
         class="llm-reload"

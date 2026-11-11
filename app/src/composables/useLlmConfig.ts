@@ -10,18 +10,32 @@
 // the same config ref. To reset state (in tests), call reset().
 
 import { ref, type Ref } from "vue";
-import { getLlmConfig, reloadLlmConfig, type LlmConfig } from "../api";
+import {
+  getLlmConfig,
+  listModels,
+  reloadLlmConfig,
+  selectModel,
+  type LlmConfig,
+  type ModelOption,
+  type ModelSelection,
+} from "../api";
 
 const config: Ref<LlmConfig | null> = ref(null);
 const loading: Ref<boolean> = ref(false);
 const error: Ref<string> = ref("");
+const models: Ref<ModelOption[]> = ref([]);
+const selecting: Ref<boolean> = ref(false);
 
 export interface LlmConfigController {
   config: Ref<LlmConfig | null>;
+  models: Ref<ModelOption[]>;
   loading: Ref<boolean>;
+  selecting: Ref<boolean>;
   error: Ref<string>;
   load(): Promise<void>;
   reload(): Promise<void>;
+  loadModels(): Promise<void>;
+  select(selection: ModelSelection | null): Promise<void>;
 }
 
 export function useLlmConfig(): LlmConfigController {
@@ -49,12 +63,34 @@ export function useLlmConfig(): LlmConfigController {
     }
   }
 
-  return { config, loading, error, load, reload };
+  async function loadModels() {
+    try {
+      models.value = await listModels();
+    } catch (e) {
+      error.value = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  async function select(selection: ModelSelection | null) {
+    selecting.value = true;
+    error.value = "";
+    try {
+      config.value = await selectModel(selection);
+    } catch (e) {
+      error.value = e instanceof Error ? e.message : String(e);
+    } finally {
+      selecting.value = false;
+    }
+  }
+
+  return { config, models, loading, selecting, error, load, reload, loadModels, select };
 }
 
 /** Reset module state (for tests). */
 export function resetLlmConfigState(): void {
   config.value = null;
+  models.value = [];
   loading.value = false;
+  selecting.value = false;
   error.value = "";
 }

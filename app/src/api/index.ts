@@ -40,6 +40,22 @@ export interface ChatRequest {
   images?: ChatImage[];
 }
 
+/** One switchable model, from the backend catalog (ccSwitch + manual + failover). */
+export interface ModelOption {
+  id: string;
+  providerId: string;
+  providerName: string;
+  model: string;
+  vision: boolean;
+  source: "ccswitch" | "manual" | "failover" | string;
+}
+
+/** The user's persisted model choice; null clears it (follow ccSwitch). */
+export interface ModelSelection {
+  providerId: string;
+  model: string;
+}
+
 /** One persisted message, as restored from the SQLite conversation store. */
 export interface SessionMessage {
   seq: number;
@@ -90,6 +106,14 @@ export function getTranscriptWindow(
     beforeSec,
     afterSec,
   });
+}
+
+export function listModels(): Promise<ModelOption[]> {
+  return invoke<ModelOption[]>("list_models");
+}
+
+export function selectModel(selection: ModelSelection | null): Promise<LlmConfig> {
+  return invoke<LlmConfig>("select_model", { selection });
 }
 
 export function getLlmConfig(): Promise<LlmConfig> {

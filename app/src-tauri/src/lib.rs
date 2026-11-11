@@ -1,3 +1,4 @@
+mod catalog;
 mod ccs;
 mod history;
 mod commands;
@@ -37,7 +38,9 @@ pub fn run() {
             commands::log_frontend,
             commands::log_frontend_error,
             commands::chat,
-            commands::load_latest_session
+            commands::load_latest_session,
+            commands::list_models,
+            commands::select_model
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

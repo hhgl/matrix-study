@@ -30,6 +30,36 @@ pub struct ManualOverride {
     pub failover: Option<crate::failover::FailoverConfig>,
 }
 
+/// The model the user picked in the UI. Separate file (`selection.json`) so the
+/// override format stays backwards compatible; a selection survives catalog
+/// churn — if it disappears, resolution falls back rather than erroring.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelSelection {
+    pub provider_id: String,
+    pub model: String,
+}
+
+impl ModelSelection {
+    pub fn load(path: &Path) -> Result<Option<Self>, String> {
+        match std::fs::read_to_string(path) {
+            Ok(s) => serde_json::from_str(&s)
+                .map(Some)
+                .map_err(|e| format!("invalid selection: {e}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("cannot read selection: {e}")),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        std::fs::write(path, json).map_err(|e| format!("cannot write selection: {e}"))
+    }
+}
+
 impl ManualOverride {
     /// Reads the override file. Returns Ok(None) if the file does not exist;
     /// errors if it exists but is malformed.
