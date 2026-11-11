@@ -302,7 +302,12 @@ fn prepare_turn(state: &AppState, request: ChatRequest) -> Result<(String, ChatI
         Some(id) if store.session(id)?.is_some() => id.to_string(),
         _ => store.create_session(&session_title(&request.question))?,
     };
-    let rows = store.load_messages(&session_id)?;
+    // Only the post-compaction tail is replayed verbatim; older turns live on as
+    // a summary (their originals stay in the DB and remain searchable).
+    let latest = store.latest_compaction(&session_id)?;
+    let after = latest.as_ref().map(|c| c.to_seq).unwrap_or(-1);
+    let summary = latest.map(|c| c.summary);
+    let rows = store.messages_after(&session_id, after)?;
     let history = crate::history::trim(&rows, HISTORY_BUDGET_CHARS, HISTORY_MAX_TURNS);
     let images_json = if request.images.is_empty() {
         None
@@ -311,11 +316,19 @@ fn prepare_turn(state: &AppState, request: ChatRequest) -> Result<(String, ChatI
         Some(serde_json::to_string(&names).unwrap_or_default())
     };
     store.append_message(&session_id, "user", &request.question, images_json.as_deref(), None)?;
+    // Cross-session recall: earlier exchanges that share terms with the question.
+    let recall_terms = crate::retrieval::query_terms(&request.question);
+    let past_qa = store
+        .search_message_history(&recall_terms, Some(&session_id), 3)
+        .unwrap_or_default();
+
     let mut input = ChatInput {
         question: request.question,
         history,
         transcript_context: request.transcript_context,
         retrieved: Vec::new(),
+        compaction_summary: summary,
+        past_qa,
         images: request.images.into_iter().map(Into::into).collect(),
     };
     // P2: quote the best course passages so the answer can cite them.
@@ -424,6 +437,7 @@ pub async fn chat(
 
             let mut had_success = false;
             let mut answer = String::new();
+            let request_chars = llm::input_chars(&input);
             futures_util::pin_mut!(stream);
             use futures_util::StreamExt;
             while let Some(item) = stream.next().await {
@@ -431,6 +445,11 @@ pub async fn chat(
                     Ok(SseEvent::TextDelta(text)) => {
                         answer.push_str(&text);
                         ChatEvent::Chunk { text }
+                    }
+                    Ok(SseEvent::Usage(tokens)) => {
+                        // Calibrate the local estimate from the provider's own count.
+                        app.state::<AppState>().record_usage(request_chars, tokens);
+                        continue;
                     }
                     Ok(SseEvent::Truncated) => ChatEvent::Truncated,
                     Ok(SseEvent::Done) => ChatEvent::Done,
@@ -452,6 +471,14 @@ pub async fn chat(
                     // Persist the completed answer before telling the UI it's done,
                     // so a restart right after `Done` still has the full exchange.
                     persist_answer(&app.state::<AppState>(), &session_for_task, &answer);
+                    // Best-effort compaction: a failed summary must not surface.
+                    if let Err(e) = app
+                        .state::<AppState>()
+                        .maybe_compact(&session_for_task)
+                        .await
+                    {
+                        eprintln!("[compaction] skipped: {e}");
+                    }
                 }
                 let is_terminal = matches!(event, ChatEvent::Done | ChatEvent::Error { .. });
                 if matches!(event, ChatEvent::Chunk { .. } | ChatEvent::Truncated) {
@@ -599,6 +626,61 @@ mod tests {
         let (session_id, input) = prepare_turn(&state, request("hi", Some("ghost"))).unwrap();
         assert_ne!(session_id, "ghost");
         assert!(input.history.is_empty());
+    }
+
+    #[test]
+    fn prepare_turn_replays_only_the_tail_after_a_compaction() {
+        let (_dir, state) = state_with_temp_store();
+        let (session_id, _) = prepare_turn(&state, request("第一问", None)).unwrap();
+        persist_answer(&state, &session_id, "第一答");
+        {
+            let mut store = state.open_store().unwrap();
+            store.append_compaction(&session_id, 0, 1, "第一问的摘要", 1).unwrap();
+            store.append_message(&session_id, "user", "第二问", None, None).unwrap();
+            store.append_message(&session_id, "assistant", "第二答", None, None).unwrap();
+        }
+        let (same, input) = prepare_turn(&state, request("第三问", Some(&session_id))).unwrap();
+        assert_eq!(same, session_id);
+        assert_eq!(input.compaction_summary.as_deref(), Some("第一问的摘要"));
+        assert!(
+            input.history.iter().all(|t| !t.content.contains("第一问")),
+            "folded turns must not be replayed verbatim: {:?}",
+            input.history
+        );
+        assert!(input.history.iter().any(|t| t.content.contains("第二答")));
+    }
+
+    #[test]
+    fn prepare_turn_recalls_matching_exchanges_from_earlier_sessions() {
+        let (_dir, state) = state_with_temp_store();
+        // An older conversation about 若当标准形
+        let old = {
+            let mut store = state.open_store().unwrap();
+            let id = store.create_session("若当标准形").unwrap();
+            store.append_message(&id, "user", "若当标准形怎么求？", None, None).unwrap();
+            store
+                .append_message(&id, "assistant", "先求特征值再看特征向量个数", None, None)
+                .unwrap();
+            id
+        };
+        // A brand-new session asking about it again
+        let (session_id, input) = prepare_turn(&state, request("若当标准形怎么求", None)).unwrap();
+        assert_ne!(session_id, old);
+        assert!(!input.past_qa.is_empty(), "should recall the older exchange");
+        assert!(input.past_qa.iter().all(|h| h.session_id == old));
+        assert!(input.past_qa.iter().any(|h| h.content.contains("特征值")));
+    }
+
+    #[test]
+    fn prepare_turn_does_not_recall_from_the_current_session() {
+        let (_dir, state) = state_with_temp_store();
+        let (session_id, _) = prepare_turn(&state, request("矩阵的分块", None)).unwrap();
+        {
+            let mut store = state.open_store().unwrap();
+            store.append_message(&session_id, "user", "矩阵的分块怎么理解", None, None).unwrap();
+        }
+        let (_, input) = prepare_turn(&state, request("矩阵的分块再看一遍", Some(&session_id))).unwrap();
+        assert!(input.past_qa.is_empty(), "current session must not be recalled as history");
     }
 
     #[test]

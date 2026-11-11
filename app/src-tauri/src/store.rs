@@ -22,6 +22,28 @@ pub struct Session {
     pub updated_at: i64,
 }
 
+/// A past exchange that matched the current question (cross-session recall).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecallHit {
+    pub session_id: String,
+    pub session_title: String,
+    pub role: String,
+    pub content: String,
+    pub created_at: i64,
+    /// How many query terms this message contains.
+    pub matched: usize,
+}
+
+/// One persisted compaction (a folded range of the conversation).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Compaction {
+    pub from_seq: i64,
+    pub to_seq: i64,
+    pub summary: String,
+    pub generation: i64,
+}
+
 /// One persisted message. `seq` is per-session and gap-free from 0.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoredMessage {
@@ -245,6 +267,150 @@ impl SessionStore {
 
     /// Exposed for the session list/status UI and for tests.
     #[allow(dead_code)]
+    /// Records a compaction: `[from_seq, to_seq]` was folded into `summary`.
+    pub fn append_compaction(
+        &mut self,
+        session_id: &str,
+        from_seq: i64,
+        to_seq: i64,
+        summary: &str,
+        generation: i64,
+    ) -> Result<String, String> {
+        let id = new_id("c");
+        self.conn
+            .execute(
+                "INSERT INTO compactions
+                   (id, session_id, from_seq, to_seq, summary, created_at, generation)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![id, session_id, from_seq, to_seq, summary, now_millis(), generation],
+            )
+            .map_err(e)?;
+        Ok(id)
+    }
+
+    /// The most recent compaction of a session, if any.
+    pub fn latest_compaction(&self, session_id: &str) -> Result<Option<Compaction>, String> {
+        self.conn
+            .query_row(
+                "SELECT from_seq, to_seq, summary, generation
+                   FROM compactions WHERE session_id = ?1
+                  ORDER BY generation DESC, created_at DESC LIMIT 1",
+                params![session_id],
+                |row| {
+                    Ok(Compaction {
+                        from_seq: row.get(0)?,
+                        to_seq: row.get(1)?,
+                        summary: row.get(2)?,
+                        generation: row.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(e)
+    }
+
+    /// Messages with `seq > after_seq` — what stays verbatim after a compaction.
+    pub fn messages_after(
+        &self,
+        session_id: &str,
+        after_seq: i64,
+    ) -> Result<Vec<StoredMessage>, String> {
+        let all = self.load_messages(session_id)?;
+        Ok(all.into_iter().filter(|m| m.seq > after_seq).collect())
+    }
+
+    /// Cross-session recall: past messages that share query terms with the new
+    /// question. Deliberately a LIKE scan — at a few thousand messages this is
+    /// far cheaper than a second FTS index, and recall is best-effort anyway.
+    pub fn search_message_history(
+        &self,
+        terms: &[String],
+        exclude_session: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<RecallHit>, String> {
+        if terms.is_empty() {
+            return Ok(Vec::new());
+        }
+        let terms: Vec<String> = terms.iter().take(12).cloned().collect();
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT m.session_id, COALESCE(s.title, ''), m.role, m.content, m.created_at, m.seq
+                   FROM messages m LEFT JOIN sessions s ON s.id = m.session_id
+                  ORDER BY m.created_at DESC
+                  LIMIT 2000",
+            )
+            .map_err(e)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, i64>(5)?,
+                ))
+            })
+            .map_err(e)?;
+
+        let min_terms = if terms.len() <= 2 { 1 } else { 2 };
+        let mut hits: Vec<RecallHit> = Vec::new();
+        let mut pairs: Vec<(String, String, i64, usize)> = Vec::new(); // session, title, seq, matched
+        for row in rows {
+            let (session_id, session_title, role, content, created_at, seq) = row.map_err(e)?;
+            if Some(session_id.as_str()) == exclude_session {
+                continue;
+            }
+            let matched = terms.iter().filter(|t| content.contains(t.as_str())).count();
+            if matched < min_terms {
+                continue;
+            }
+            hits.push(RecallHit {
+                session_id: session_id.clone(),
+                session_title: session_title.clone(),
+                role,
+                content,
+                created_at,
+                matched,
+            });
+            pairs.push((session_id, session_title, seq, matched));
+        }
+        // A matched question is only useful with its answer: attach the assistant
+        // reply that follows it in the same session.
+        for (session_id, session_title, seq, matched) in pairs {
+            let answer: Option<(String, i64)> = self
+                .conn
+                .query_row(
+                    "SELECT content, created_at FROM messages
+                      WHERE session_id = ?1 AND seq = ?2 AND role = 'assistant'",
+                    params![session_id, seq + 1],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(e)?;
+            if let Some((content, created_at)) = answer {
+                if !hits.iter().any(|h| {
+                    h.session_id == session_id && h.content == content && h.role == "assistant"
+                }) {
+                    hits.push(RecallHit {
+                        session_id,
+                        session_title,
+                        role: "assistant".to_string(),
+                        content,
+                        created_at,
+                        matched,
+                    });
+                }
+            }
+        }
+        hits.sort_by(|a, b| b.matched.cmp(&a.matched).then(b.created_at.cmp(&a.created_at)));
+        hits.truncate(limit);
+        Ok(hits)
+    }
+
+    /// Used by tests and the upcoming session-list UI.
+    #[allow(dead_code)]
     pub fn message_count(&self, session_id: &str) -> Result<i64, String> {
         self.conn
             .query_row(
@@ -419,6 +585,68 @@ mod tests {
         s.append_message(&id, "user", "a", None, None).unwrap();
         s.append_message(&id, "user", "b", None, None).unwrap();
         assert_eq!(s.message_count(&id).unwrap(), 2);
+    }
+
+    #[test]
+    fn recalls_past_messages_across_sessions() {
+        let (_d, mut s) = store();
+        let old = s.create_session("若当标准形").unwrap();
+        s.append_message(&old, "user", "若当标准形怎么求？", None, None).unwrap();
+        s.append_message(&old, "assistant", "先求特征值再看特征向量个数", None, None).unwrap();
+        let other = s.create_session("范数").unwrap();
+        s.append_message(&other, "user", "矩阵范数怎么算", None, None).unwrap();
+
+        let hits = s
+            .search_message_history(&["若当".into(), "标准".into(), "准形".into()], None, 5)
+            .unwrap();
+        assert!(!hits.is_empty(), "should recall the older session");
+        assert_eq!(hits[0].session_id, old);
+        assert_eq!(hits[0].session_title, "若当标准形");
+        assert!(hits[0].matched >= 2);
+
+        // the current session is excluded
+        let hits = s
+            .search_message_history(&["若当".into(), "标准".into()], Some(&old), 5)
+            .unwrap();
+        assert!(hits.iter().all(|h| h.session_id != old));
+    }
+
+    #[test]
+    fn recall_of_unrelated_terms_returns_nothing() {
+        let (_d, mut s) = store();
+        let id = s.create_session("s").unwrap();
+        s.append_message(&id, "user", "矩阵的分块", None, None).unwrap();
+        assert!(s.search_message_history(&["范数".into(), "相容".into()], None, 5).unwrap().is_empty());
+    }
+
+    #[test]
+    fn stores_and_reads_back_compactions() {
+        let (_d, mut s) = store();
+        let id = s.create_session("s").unwrap();
+        s.append_message(&id, "user", "q1", None, None).unwrap();
+        s.append_message(&id, "assistant", "a1", None, None).unwrap();
+        assert!(s.latest_compaction(&id).unwrap().is_none());
+        s.append_compaction(&id, 0, 1, "分块矩阵的复习", 1).unwrap();
+        let c = s.latest_compaction(&id).unwrap().unwrap();
+        assert_eq!(c.from_seq, 0);
+        assert_eq!(c.to_seq, 1);
+        assert_eq!(c.summary, "分块矩阵的复习");
+        assert_eq!(c.generation, 1);
+        // newer generation wins
+        s.append_compaction(&id, 2, 3, "更近的摘要", 2).unwrap();
+        assert_eq!(s.latest_compaction(&id).unwrap().unwrap().summary, "更近的摘要");
+    }
+
+    #[test]
+    fn messages_after_returns_only_the_tail() {
+        let (_d, mut s) = store();
+        let id = s.create_session("s").unwrap();
+        for i in 0..4 {
+            s.append_message(&id, "user", &format!("m{i}"), None, None).unwrap();
+        }
+        let tail = s.messages_after(&id, 1).unwrap();
+        assert_eq!(tail.len(), 2);
+        assert_eq!(tail[0].seq, 2);
     }
 
     #[test]

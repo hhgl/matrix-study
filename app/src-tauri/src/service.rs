@@ -14,6 +14,13 @@ use crate::transcript::Transcript;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+/// Token budget for replayed history. Compaction keeps the session under it.
+pub const HISTORY_BUDGET_TOKENS: usize = 7_500;
+/// System prompt used only to fold old turns into a summary.
+pub const SUMMARY_PROMPT: &str = "你在为一个学习助手压缩对话历史。把下面这段「学生与助教的早期对话」\
+压缩成不超过 200 字的中文摘要，保留：学生问过的概念、已经解释清楚的关键结论、仍未解决的问题。\
+只输出摘要正文，不要任何前后缀。";
+
 /// System prompt for the study assistant.
 pub const SYSTEM_PROMPT: &str = "你是工程矩阵理论课程助教，依据东南大学周建华教授讲课内容和教材回答学生问题。\
 回答用中文，推导清晰；若问题超出课程范围或你不确定，明确说明，不要编造。\
@@ -478,6 +485,111 @@ impl AppState {
     }
 
     /// Persists a manual override and returns the resulting public config.
+    /// Calibrated characters-per-token ratio (heuristic until the provider has
+    /// reported usage at least once).
+    pub fn chars_per_token(&self) -> f64 {
+        self.open_store()
+            .ok()
+            .and_then(|s| s.meta_get("chars_per_token").ok().flatten())
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| *v > 0.1)
+            .unwrap_or(crate::meter::DEFAULT_CHARS_PER_TOKEN)
+    }
+
+    /// Feeds one provider-reported usage sample into the calibration. Best effort:
+    /// a broken store must never affect the chat turn.
+    pub fn record_usage(&self, chars: usize, tokens: usize) {
+        if chars == 0 || tokens == 0 {
+            return;
+        }
+        let Ok(store) = self.open_store() else { return };
+        let current = self.chars_per_token();
+        let next = crate::meter::calibrate(current, chars, tokens);
+        let _ = store.meta_set("chars_per_token", &format!("{next:.4}"));
+    }
+
+    /// Token estimate for a session's replayable history (post-compaction tail
+    /// plus the summary itself).
+    fn history_tokens(&self, messages: &[crate::store::StoredMessage], summary: Option<&str>) -> usize {
+        let ratio = self.chars_per_token();
+        let mut total = summary.map(|s| crate::meter::estimate_tokens(s, ratio)).unwrap_or(0);
+        for m in messages {
+            total += crate::meter::estimate_tokens(&m.content, ratio);
+        }
+        total
+    }
+
+    /// Decides whether a session needs compaction and builds the summariser input.
+    /// No network here, so the policy is unit-testable.
+    pub fn compaction_candidate(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<(crate::compaction::Plan, String)>, String> {
+        let store = self.open_store()?;
+        let latest = store.latest_compaction(session_id)?;
+        let (summary, after_seq) = match &latest {
+            Some(c) => (Some(c.summary.clone()), c.to_seq),
+            None => (None, -1),
+        };
+        let pending = store.messages_after(session_id, after_seq)?;
+        let tokens = self.history_tokens(&pending, summary.as_deref());
+        let pressure = crate::meter::pressure(tokens, HISTORY_BUDGET_TOKENS);
+        if !crate::meter::should_compact(pressure) {
+            return Ok(None);
+        }
+        // Keep ~the last RETAIN_RATIO of the budget verbatim; fold the rest.
+        let keep_chars = (HISTORY_BUDGET_TOKENS as f64
+            * crate::meter::RETAIN_RATIO
+            * self.chars_per_token()) as usize;
+        let Some(plan) = crate::compaction::plan(&pending, keep_chars) else {
+            return Ok(None);
+        };
+        let folded: Vec<String> = pending
+            .iter()
+            .filter(|m| m.seq >= plan.from_seq && m.seq <= plan.to_seq)
+            .map(|m| format!("{}: {}", if m.role == "user" { "学生" } else { "助教" }, m.content))
+            .collect();
+        let prompt = format!(
+            "早期对话（按时间顺序）：\n{}\n\n请输出中文摘要。",
+            folded.join("\n")
+        );
+        Ok(Some((plan, prompt)))
+    }
+
+    /// Persists a compaction produced by the summariser.
+    pub fn apply_compaction(
+        &self,
+        session_id: &str,
+        plan: &crate::compaction::Plan,
+        summary: &str,
+    ) -> Result<String, String> {
+        let mut store = self.open_store()?;
+        let generation = store
+            .latest_compaction(session_id)?
+            .map(|c| c.generation + 1)
+            .unwrap_or(1);
+        store.append_compaction(session_id, plan.from_seq, plan.to_seq, summary, generation)
+    }
+
+    /// Best-effort: fold old turns once the replayable history gets too long.
+    /// Never fails a chat turn — a summary error just leaves history intact.
+    pub async fn maybe_compact(&self, session_id: &str) -> Result<bool, String> {
+        let Some((plan, prompt)) = self.compaction_candidate(session_id)? else {
+            return Ok(false);
+        };
+        let provider = self.effective_provider()?;
+        let endpoint = ChatEndpoint {
+            base_url: provider.base_url,
+            auth_token: provider.auth_token,
+            model: provider.model,
+            system: SUMMARY_PROMPT.to_string(),
+            vision: false,
+        };
+        let summary = crate::llm::complete(&endpoint, SUMMARY_PROMPT, &prompt, 800).await?;
+        self.apply_compaction(session_id, &plan, &summary)?;
+        Ok(true)
+    }
+
     /// Resolves the endpoint the "test connection" button should probe: the
     /// supplied override when valid, otherwise the normally-resolved provider.
     /// Never falls back silently — an invalid override is an error the user sees.
@@ -788,6 +900,60 @@ mod tests {
         // No override supplied: probe whatever the app would use.
         let target = f.state.connection_target(None).unwrap();
         assert_eq!(target.model, "ark-code-latest");
+    }
+
+    fn seed_long_session(f: &Fixture, turns: usize, chars: usize) -> String {
+        let mut store = f.state.open_store().unwrap();
+        let id = store.create_session("长会话").unwrap();
+        for i in 0..turns {
+            let role = if i % 2 == 0 { "user" } else { "assistant" };
+            store
+                .append_message(&id, role, &"字".repeat(chars), None, None)
+                .unwrap();
+        }
+        id
+    }
+
+    #[test]
+    fn compaction_candidate_appears_only_when_history_exceeds_the_budget() {
+        let f = setup();
+        let small = f.state.open_store().unwrap().create_session("短").unwrap();
+        {
+            let mut store = f.state.open_store().unwrap();
+            store.append_message(&small, "user", "你好", None, None).unwrap();
+        }
+        assert!(f.state.compaction_candidate(&small).unwrap().is_none());
+
+        let long = seed_long_session(&f, 40, 300); // ~12k chars >> 7.5k token budget
+        let candidate = f.state.compaction_candidate(&long).unwrap().expect("should compact");
+        assert!(candidate.1.contains("学生") && candidate.1.contains("助教"), "{}", candidate.1);
+    }
+
+    #[test]
+    fn applying_a_compaction_hides_the_folded_range_from_the_next_candidate() {
+        let f = setup();
+        let id = seed_long_session(&f, 40, 300);
+        let (plan, _prompt) = f.state.compaction_candidate(&id).unwrap().unwrap();
+        f.state.apply_compaction(&id, &plan, "早期内容摘要").unwrap();
+        assert!(f.state.compaction_candidate(&id).unwrap().is_none(), "tail now fits");
+        let store = f.state.open_store().unwrap();
+        assert_eq!(
+            store.latest_compaction(&id).unwrap().unwrap().summary,
+            "早期内容摘要"
+        );
+    }
+
+    #[test]
+    fn usage_samples_calibrate_the_token_ratio() {
+        let f = setup();
+        // no sample yet -> heuristic default
+        assert!((f.state.chars_per_token() - 1.6).abs() < 1e-9);
+        // provider reports 100 tokens for 160 chars -> 1.6; a denser sample pulls it down
+        f.state.record_usage(160, 100);
+        let after = f.state.chars_per_token();
+        assert!(after > 0.5 && after <= 1.6, "{after}");
+        f.state.record_usage(100, 100); // 1.0 chars/token
+        assert!(f.state.chars_per_token() < after);
     }
 
     #[test]

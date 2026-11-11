@@ -34,6 +34,10 @@ pub struct ChatInput {
     /// Course passages retrieved for this question; rendered as numbered
     /// references so the answer can cite them back to the UI.
     pub retrieved: Vec<crate::retrieval::SearchHit>,
+    /// Summary of the folded part of this conversation (compaction).
+    pub compaction_summary: Option<String>,
+    /// Earlier sessions' exchanges that matched this question.
+    pub past_qa: Vec<crate::store::RecallHit>,
     pub images: Vec<Image>,
 }
 
@@ -83,9 +87,21 @@ pub fn build_request_body(
         }));
     }
 
-    // Build the user text: course references, then the transcript context,
-    // then the question.
+    // Build the user text: folded-history summary, earlier sessions, course
+    // references, the transcript context, then the question.
     let mut text = String::new();
+    if let Some(summary) = &input.compaction_summary {
+        text.push_str(&crate::compaction::prompt_block(summary));
+    }
+    if !input.past_qa.is_empty() {
+        text.push_str("【之前问过（来自更早的对话，可能不准确）】\n");
+        for hit in &input.past_qa {
+            let who = if hit.role == "user" { "学生" } else { "助教" };
+            let snippet: String = hit.content.chars().take(120).collect();
+            text.push_str(&format!("- （{}）{}：{}\n", hit.session_title, who, snippet));
+        }
+        text.push_str("\n");
+    }
     if !input.retrieved.is_empty() {
         text.push_str("【课程资料片段】\n");
         for (i, hit) in input.retrieved.iter().enumerate() {
@@ -136,6 +152,9 @@ pub enum SseEvent {
     /// `stop_reason: "max_tokens"`); the answer is incomplete. The frontend
     /// should warn the user rather than presenting it as a full answer.
     Truncated,
+    /// Provider-reported input token count (`message_start`). Used to calibrate
+    /// the local token estimate; harmless if a provider omits it.
+    Usage(usize),
     /// The stream finished (`message_stop`).
     Done,
     /// The server sent an `error` event.
@@ -211,6 +230,17 @@ fn parse_event(raw: &str) -> Option<SseEvent> {
             }
             None
         }
+        "message_start" => {
+            if let Ok(v) = serde_json::from_str::<Value>(&data) {
+                let tokens = v["message"]["usage"]["input_tokens"]
+                    .as_u64()
+                    .or_else(|| v["usage"]["input_tokens"].as_u64());
+                if let Some(t) = tokens {
+                    return Some(SseEvent::Usage(t as usize));
+                }
+            }
+            None
+        }
         "message_delta" => {
             // Surfaced only when the model ran out of output tokens; a normal
             // end_turn/stop_sequence is ignored (message_stop ends the stream).
@@ -281,6 +311,79 @@ pub async fn ping(ep: &ChatEndpoint) -> Result<String, String> {
     let value: Value = resp.json().await.map_err(|e| format!("响应解析失败: {e}"))?;
     let tokens = value["usage"]["input_tokens"].as_u64().unwrap_or(0);
     Ok(format!("{} 可用（输入 {} tokens）", ep.model, tokens))
+}
+
+/// Approximate size of the request we are about to send, in characters. Used to
+/// calibrate the token estimate against the provider's own `input_tokens`.
+pub fn input_chars(input: &ChatInput) -> usize {
+    let mut chars = input.question.chars().count();
+    if let Some(ctx) = &input.transcript_context {
+        chars += ctx.chars().count();
+    }
+    if let Some(sum) = &input.compaction_summary {
+        chars += sum.chars().count();
+    }
+    for turn in &input.history {
+        chars += turn.content.chars().count();
+    }
+    for hit in &input.retrieved {
+        chars += hit.snippet.chars().count() + 40;
+    }
+    for past in &input.past_qa {
+        chars += past.content.chars().count().min(120) + 40;
+    }
+    chars
+}
+
+/// Non-streaming completion, used for compaction summaries. Returns the text.
+pub async fn complete(
+    ep: &ChatEndpoint,
+    system: &str,
+    prompt: &str,
+    max_tokens: u32,
+) -> Result<String, String> {
+    let url = format!("{}/v1/messages", ep.base_url.trim_end_matches('/'));
+    let body = json!({
+        "model": ep.model,
+        "max_tokens": max_tokens,
+        "system": system,
+        "messages": [ { "role": "user", "content": prompt } ],
+    });
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(90))
+        .build()
+        .map_err(|e| format!("client: {e}"))?;
+    let resp = client
+        .post(&url)
+        .header("content-type", "application/json")
+        .header("x-api-key", &ep.auth_token)
+        .header("authorization", format!("Bearer {}", ep.auth_token))
+        .header("anthropic-version", "2023-06-01")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("摘要请求失败: {e}"))?;
+    if !resp.status().is_success() {
+        let status = resp.status().as_u16();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(format!("HTTP {status}: {}", text.trim()));
+    }
+    let value: Value = resp.json().await.map_err(|e| format!("摘要解析失败: {e}"))?;
+    let text: String = value["content"]
+        .as_array()
+        .map(|blocks| {
+            blocks
+                .iter()
+                .filter(|b| b["type"] == "text")
+                .filter_map(|b| b["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("")
+        })
+        .unwrap_or_default();
+    if text.trim().is_empty() {
+        return Err("摘要为空".to_string());
+    }
+    Ok(text)
 }
 
 /// POSTs to `{base_url}/v1/messages` and returns a stream of parsed SSE events.
@@ -362,6 +465,49 @@ mod tests {
 
     fn body(input: &ChatInput, vision: bool) -> Value {
         build_request_body("ark-code-latest", "You are a TA.", input, vision).unwrap()
+    }
+
+    #[test]
+    fn renders_past_sessions_before_the_question() {
+        let b = body(
+            &ChatInput {
+                question: "那若当块呢".into(),
+                past_qa: vec![crate::store::RecallHit {
+                    session_id: "s-old".into(),
+                    session_title: "若当标准形".into(),
+                    role: "assistant".into(),
+                    content: "先求特征值，再看特征向量个数".into(),
+                    created_at: 1,
+                    matched: 3,
+                }],
+                ..Default::default()
+            },
+            false,
+        );
+        let text = b["messages"][0]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("【之前问过"), "{text}");
+        assert!(text.contains("若当标准形"), "{text}");
+        assert!(text.contains("特征向量"), "{text}");
+        assert!(text.find("【之前问过").unwrap() < text.find("那若当块呢").unwrap());
+    }
+
+    #[test]
+    fn renders_the_compaction_summary_before_everything_else() {
+        let b = body(
+            &ChatInput {
+                question: "接着讲".into(),
+                compaction_summary: Some("早前讲了分块矩阵".into()),
+                ..Default::default()
+            },
+            false,
+        );
+        let text = b["messages"][0]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("<compacted-summary>"), "{text}");
+        assert!(text.contains("早前讲了分块矩阵"), "{text}");
+        assert!(
+            text.find("早前讲了分块矩阵").unwrap() < text.find("接着讲").unwrap(),
+            "{text}"
+        );
     }
 
     #[test]

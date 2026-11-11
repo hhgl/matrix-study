@@ -312,7 +312,7 @@ enum ChatEvent {
 |---|---|---|
 | **P1** ✅ 已完成 | 多轮 + SQLite 持久化 + 会话恢复 | 关掉 app 再打开，历史还在；能问"刚才那个例子再讲一遍"并答对（实施记录见文末） |
 | **P2** ✅ 已完成 | FTS5 索引（转写稿+课件）+ 检索注入 + 引用 chip | 问"满秩分解怎么求"能命中 §0.2 片段，引用点击跳到对应视频秒数（实施记录见 §14） |
-| **P3** | 压缩记忆（压力触发摘要）+ 跨会话召回 + 偏好设置 | 长会话不溢出；新会话里问"上次讲的若当标准形"，能召回上次原话 |
+| **P3** ✅ 已完成（偏好设置除外） | 压缩记忆（压力触发摘要）+ 跨会话召回 | 长会话不溢出；新会话里问"上次讲的若当标准形"，能召回上次原话 |
 | **P4（可选）** | 工具化 loop + 联网搜索 | 复杂问题模型自己多次检索；联网作为独立开关 |
 
 工时估算：P1 1–2 天、P2 2–3 天、P3 1–2 天、P4 2 天（含测试）。
@@ -434,3 +434,18 @@ enum ChatEvent {
 - `retrieval::search` 在所有命中都被判为噪音时返回空（`returns_nothing_when_every_hit_is_noise`）
 - `llm::build_request_body` 在 `retrieved` 为空时不得输出 `【课程资料片段】` 块
   （`omits_the_quotation_block_when_nothing_was_retrieved`）
+
+### P3（2026-11-11 完成，除偏好设置）
+
+- `src-tauri/src/meter.rs`：token 估算（中文 1.6 字/token + 8 开销）、压力 = 估算/预算、阈值 0.8、保留比例 0.16；
+  **用 provider `message_start` 里的 `usage.input_tokens` 反向校准**（EWMA，写入 `meta.chars_per_token`），异常样本丢弃
+- `src-tauri/src/compaction.rs`：纯规划（折叠最老的一段、至少保留 4 条）与 `<compacted-summary>` 渲染
+- `store`：`compactions` 读写、`messages_after(seq)`
+- `service`：`compaction_candidate()`（无网络，可测）→ `maybe_compact()`（调 `llm::complete` 摘要，失败只记日志）→
+  `apply_compaction()`；`record_usage()` 校准；`prepare_turn` 只回放压缩点之后的消息并带上摘要
+- **跨会话召回**：`store.search_message_history()` 在消息表上按查询词项扫描（数量级小，不另建索引），
+  命中后自动带出同轮的助手回答；`build_request_body` 渲染 `【之前问过（来自更早的对话，可能不准确）】`
+- 触发时机遵循 DSH：**上下文压力触发**（HistOry 预算 7.5k tokens）而不是会话结束；摘要失败不影响回答
+- 测试：Rust 200 项（新增 23：meter 6 / compaction 6 / store 3 / service 4 / llm 3 / commands 3 — 含召回配对）
+
+**未做**：偏好设置页（用户画像）——按设计，偏好应由用户显式设置，自动抽取被明确否决；留待需要时再开。

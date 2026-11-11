@@ -1,11 +1,13 @@
 mod catalog;
 mod ccs;
+mod compaction;
 mod history;
 mod commands;
 mod config;
 pub mod failover;
 mod llm;
 mod media;
+mod meter;
 /// Public so the integration test in `tests/` can validate the shipped
 /// index.json against the real serde model.
 pub mod models;
