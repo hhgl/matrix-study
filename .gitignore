@@ -5,3 +5,6 @@ target/
 .superpowers/
 .vite/
 work_dir/
+
+# local backup of the previous section index
+app/src/data/index.json.bak

@@ -245,13 +245,23 @@
       "segments": [
         {
           "section": "0.1",
-          "videoStart": 0.0,
-          "videoEnd": 9303.8,
+          "videoStart": 5.0,
+          "videoEnd": 4528.0,
           "bookPage": 1,
           "pdfPage": 9,
-          "summary": "第0章 复习与引申(课程介绍与预备知识)",
+          "summary": "矩阵的分块：课程介绍，复习引申",
           "confidence": "medium",
-          "evidence": "文件名标注第0章;片头为课程介绍,随后复习矩阵分块等第0章内容"
+          "evidence": "课程介绍，复习引申"
+        },
+        {
+          "section": "0.2",
+          "videoStart": 4528.0,
+          "videoEnd": 9303.8,
+          "bookPage": 5,
+          "pdfPage": 13,
+          "summary": "矩阵的秩、线性方程组及矩阵的满秩分解：矩阵的代数运算",
+          "confidence": "medium",
+          "evidence": "矩阵的代数运算"
         }
       ]
     },
@@ -264,23 +274,53 @@
       "segments": [
         {
           "section": "0.1",
-          "videoStart": 0.0,
-          "videoEnd": 4078.9,
+          "videoStart": 5.0,
+          "videoEnd": 130.0,
           "bookPage": 1,
           "pdfPage": 9,
-          "summary": "第0章 复习与引申(续)",
-          "confidence": "high",
-          "evidence": "4078.9s处明确说“回来之后呢我们就开始讲第1章”,故前段为第0章"
+          "summary": "矩阵的分块：March 4, 2022",
+          "confidence": "medium",
+          "evidence": "March 4, 2022"
+        },
+        {
+          "section": "0.2",
+          "videoStart": 130.0,
+          "videoEnd": 3747.0,
+          "bookPage": 5,
+          "pdfPage": 13,
+          "summary": "矩阵的秩、线性方程组及矩阵的满秩分解：极大无关组",
+          "confidence": "medium",
+          "evidence": "极大无关组"
+        },
+        {
+          "section": "0.3",
+          "videoStart": 3747.0,
+          "videoEnd": 4172.0,
+          "bookPage": 9,
+          "pdfPage": 17,
+          "summary": "应用举例：矩阵的满秩分解",
+          "confidence": "medium",
+          "evidence": "矩阵的满秩分解"
         },
         {
           "section": "1.1",
-          "videoStart": 4078.9,
-          "videoEnd": 9224.5,
+          "videoStart": 4172.0,
+          "videoEnd": 6233.0,
           "bookPage": 19,
           "pdfPage": 27,
-          "summary": "第1章 线性空间与线性变换(开始)",
-          "confidence": "high",
-          "evidence": "4078.9s:“回来之后呢我们就开始讲第1章”"
+          "summary": "线性空间的基本概念：理论：线性空间和线性变换",
+          "confidence": "medium",
+          "evidence": "理论：线性空间和线性变换"
+        },
+        {
+          "section": "1.2",
+          "videoStart": 6233.0,
+          "videoEnd": 9224.5,
+          "bookPage": 23,
+          "pdfPage": 31,
+          "summary": "基、维数与坐标变换：线性空间",
+          "confidence": "medium",
+          "evidence": "线性空间"
         }
       ]
     },
@@ -294,42 +334,32 @@
         {
           "section": "1.1",
           "videoStart": 0.0,
-          "videoEnd": 2490.5,
+          "videoEnd": 1179.0,
           "bookPage": 19,
           "pdfPage": 27,
-          "summary": "请不吝点赞订阅转发打赏支持明镜与点点栏目明镜与点点",
-          "confidence": "high",
-          "evidence": "请不吝点赞订阅转发打赏支持明镜与点点栏目明镜与点点栏目明镜与点点栏目"
+          "summary": "线性空间的基本概念：线性空间的例子",
+          "confidence": "medium",
+          "evidence": "画面主题未与具体节对应，沿用前一节"
         },
         {
           "section": "1.2",
-          "videoStart": 2490.5,
-          "videoEnd": 7197.1,
+          "videoStart": 1179.0,
+          "videoEnd": 6800.0,
           "bookPage": 23,
           "pdfPage": 31,
-          "summary": "首先一个前提前提条件α呢它是属于G的比如在G里面不",
-          "confidence": "high",
-          "evidence": "首先一个前提前提条件啊这个α呢它是属于G的比如在G里面不能跑到G外面去吧这个呢因为R等于22呢是政策数政策数当然在比利比"
+          "summary": "基、维数与坐标变换：若α1,α2,…,αn∈V 满足条件",
+          "confidence": "medium",
+          "evidence": "若α1,α2,…,αn∈V 满足条件"
         },
         {
           "section": "1.3",
-          "videoStart": 7197.1,
-          "videoEnd": 8039.3,
+          "videoStart": 6800.0,
+          "videoEnd": 9734.6,
           "bookPage": 30,
           "pdfPage": 38,
-          "summary": "要具备封闭性还有第三个要素呢我们要验证他的八条功底",
+          "summary": "子空间的和与交：V是数域F上的线性空间",
           "confidence": "medium",
-          "evidence": "要具备封闭性还有第三个要素呢我们要验证他的八条功底八条功底因为他的运算跟实当中运算是一致的所以这八条功底呀有许多的功力呢"
-        },
-        {
-          "section": "1.4",
-          "videoStart": 8039.3,
-          "videoEnd": 9734.6,
-          "bookPage": 37,
-          "pdfPage": 45,
-          "summary": "因为α1可以形成过是1乘上α1加上0乘α2加上0乘",
-          "confidence": "medium",
-          "evidence": "因为α1可以形成过是1乘上α1加上0乘α2加上0乘αs所以α1可以由α1到αs现行表示但是W呢?是α1到αs的所有的现行"
+          "evidence": "V是数域F上的线性空间"
         }
       ]
     },
@@ -342,13 +372,43 @@
       "segments": [
         {
           "section": "1.1",
-          "videoStart": 0.0,
-          "videoEnd": 9107.7,
+          "videoStart": 60.0,
+          "videoEnd": 994.0,
           "bookPage": 19,
           "pdfPage": 27,
-          "summary": "第1章 线性空间与线性变换(子空间等)",
-          "confidence": "high",
-          "evidence": "文件名标注第1章"
+          "summary": "线性空间的基本概念：通常记为-α",
+          "confidence": "medium",
+          "evidence": "通常记为-α"
+        },
+        {
+          "section": "1.2",
+          "videoStart": 994.0,
+          "videoEnd": 2279.0,
+          "bookPage": 23,
+          "pdfPage": 31,
+          "summary": "基、维数与坐标变换：将A，B扩充成R2×2的一组基",
+          "confidence": "medium",
+          "evidence": "将A，B扩充成R2×2的一组基"
+        },
+        {
+          "section": "1.3",
+          "videoStart": 2279.0,
+          "videoEnd": 5746.0,
+          "bookPage": 30,
+          "pdfPage": 38,
+          "summary": "子空间的和与交：交与和的定义",
+          "confidence": "medium",
+          "evidence": "交与和的定义"
+        },
+        {
+          "section": "1.6",
+          "videoStart": 5746.0,
+          "videoEnd": 9107.7,
+          "bookPage": 46,
+          "pdfPage": 54,
+          "summary": "线性映射的值域与核：求矩阵B的零空间及维数",
+          "confidence": "medium",
+          "evidence": "求矩阵B的零空间及维数"
         }
       ]
     },
@@ -360,44 +420,34 @@
       "durationSec": 9261.9,
       "segments": [
         {
-          "section": "1.1",
-          "videoStart": 0.0,
-          "videoEnd": 7866.3,
-          "bookPage": 19,
-          "pdfPage": 27,
-          "summary": "请不吝点赞订阅转发打赏支持明镜与点点栏目明镜与点点",
-          "confidence": "medium",
-          "evidence": "请不吝点赞订阅转发打赏支持明镜与点点栏目明镜与点点栏目明镜与点点栏目"
-        },
-        {
-          "section": "1.2",
-          "videoStart": 7866.3,
-          "videoEnd": 7982.4,
-          "bookPage": 23,
-          "pdfPage": 31,
-          "summary": "这要找到它的基础解析就行了如果如果这X1X2接着到",
-          "confidence": "high",
-          "evidence": "那么这要找到它的基础解析就行了如果如果这X1X2接着到XN-R因为A的这等于R嘛基础解析里面还有R向量它是AX等于0它的"
-        },
-        {
-          "section": "1.3",
-          "videoStart": 7982.4,
-          "videoEnd": 8859.9,
-          "bookPage": 30,
-          "pdfPage": 38,
-          "summary": "坐标是解这项量就在海空机里其次你要说明它是机还要说",
-          "confidence": "medium",
-          "evidence": "坐标是解这项量就在海空机里其次你要说明它是机还要说明两个条件第一个条件A1到AN-R要线性无关为什么线性无关因为他们的坐"
-        },
-        {
           "section": "1.4",
-          "videoStart": 8859.9,
-          "videoEnd": 9261.9,
+          "videoStart": 0.0,
+          "videoEnd": 4117.0,
           "bookPage": 37,
           "pdfPage": 45,
-          "summary": "X4取一就是负一一负一一基础解析里面还有一个解析但",
+          "summary": "线性映射：f 是 S 到 T 的映射",
           "confidence": "medium",
-          "evidence": "X4取一就是负一一负一一基础解析里面还有一个解析但重解X4并不是这个海空解析所以这个KF呢它有一组G有G是什么东西呢跟这"
+          "evidence": "画面主题未与具体节对应，沿用前一节"
+        },
+        {
+          "section": "1.5",
+          "videoStart": 4117.0,
+          "videoEnd": 7312.0,
+          "bookPage": 40,
+          "pdfPage": 48,
+          "summary": "线性映射的矩阵：选定基偶",
+          "confidence": "medium",
+          "evidence": "选定基偶"
+        },
+        {
+          "section": "1.6",
+          "videoStart": 7312.0,
+          "videoEnd": 9261.9,
+          "bookPage": 46,
+          "pdfPage": 54,
+          "summary": "线性映射的值域与核：线性映射",
+          "confidence": "medium",
+          "evidence": "线性映射"
         }
       ]
     },
@@ -409,44 +459,64 @@
       "durationSec": 10054.6,
       "segments": [
         {
-          "section": "1.4",
+          "section": "1.1",
           "videoStart": 0.0,
-          "videoEnd": 1319.4,
-          "bookPage": 37,
-          "pdfPage": 45,
-          "summary": "请不吝点赞订阅转发打赏支持明镜与点点栏目明镜与点点",
+          "videoEnd": 335.0,
+          "bookPage": 19,
+          "pdfPage": 27,
+          "summary": "线性空间的基本概念：线性空间和线性变换",
           "confidence": "medium",
-          "evidence": "请不吝点赞订阅转发打赏支持明镜与点点栏目明镜与点点栏目明镜与点点栏目"
+          "evidence": "画面主题未与具体节对应，沿用前一节"
         },
         {
           "section": "1.6",
-          "videoStart": 1319.4,
-          "videoEnd": 1444.2,
+          "videoStart": 335.0,
+          "videoEnd": 2086.0,
           "bookPage": 46,
           "pdfPage": 54,
-          "summary": "這個兩個子宮女和是不是滋核這套做法還熟悉的話那麼我",
+          "summary": "线性映射的值域与核：dim R(f)+dim K(f)=dim V",
           "confidence": "medium",
-          "evidence": "二合在一塊就是三下面我們要證明這三個條件相互等價跟我們"
-        },
-        {
-          "section": "1.7",
-          "videoStart": 1444.2,
-          "videoEnd": 4339.4,
-          "bookPage": 50,
-          "pdfPage": 58,
-          "summary": "那這樣這個空間的尾數就這個它不是職的職的職核嗎這個",
-          "confidence": "medium",
-          "evidence": "成立到你要弄清楚下面我們再看看2怎麼推到1假如說V是等"
+          "evidence": "dim R(f)+dim K(f)=dim V"
         },
         {
           "section": "1.8",
-          "videoStart": 4339.4,
-          "videoEnd": 10054.6,
+          "videoStart": 2086.0,
+          "videoEnd": 4026.0,
           "bookPage": 52,
           "pdfPage": 60,
-          "summary": "是一个信息运射嘛我们前面在谈论信息运射的一般的性质",
-          "confidence": "low",
-          "evidence": "是一个信息运射嘛我们前面在谈论信息运射的一般的性质的时候曾经讲到过它一定是把信息相关的元素呢变成过信息相关的向量组呢一定"
+          "summary": "线性空间的同构：线性空间同构",
+          "confidence": "medium",
+          "evidence": "线性空间同构"
+        },
+        {
+          "section": "2.1",
+          "videoStart": 4026.0,
+          "videoEnd": 6631.0,
+          "bookPage": 59,
+          "pdfPage": 67,
+          "summary": "内积空间基本概念：内积空间和等距变换",
+          "confidence": "medium",
+          "evidence": "内积空间和等距变换"
+        },
+        {
+          "section": "2.2",
+          "videoStart": 6631.0,
+          "videoEnd": 7098.0,
+          "bookPage": 66,
+          "pdfPage": 74,
+          "summary": "正交补、向量到子空间的最短距离：距离",
+          "confidence": "medium",
+          "evidence": "距离"
+        },
+        {
+          "section": "2.3",
+          "videoStart": 7098.0,
+          "videoEnd": 10054.6,
+          "bookPage": 71,
+          "pdfPage": 79,
+          "summary": "等距变换：变换f与g满足f²=f,g²=g",
+          "confidence": "medium",
+          "evidence": "变换f与g满足f²=f,g²=g"
         }
       ]
     },
@@ -460,22 +530,32 @@
         {
           "section": "0.1",
           "videoStart": 0.0,
-          "videoEnd": 4889.0,
+          "videoEnd": 1136.0,
           "bookPage": 1,
           "pdfPage": 9,
-          "summary": "第0、1章习题课(近似挂载到0.1)",
+          "summary": "矩阵的分块：矩阵分解",
           "confidence": "medium",
-          "evidence": "107s处说明本课第一部分为“把第零章和第一章的一些习题说明一下”;为跨章习题课,不严格对应0.1节,近似挂载"
+          "evidence": "画面主题未与具体节对应，沿用前一节"
+        },
+        {
+          "section": "1.1",
+          "videoStart": 1136.0,
+          "videoEnd": 4886.0,
+          "bookPage": 19,
+          "pdfPage": 27,
+          "summary": "线性空间的基本概念：线性空间的性质",
+          "confidence": "medium",
+          "evidence": "线性空间的性质"
         },
         {
           "section": "2.1",
-          "videoStart": 4889.0,
+          "videoStart": 4886.0,
           "videoEnd": 9938.3,
           "bookPage": 59,
           "pdfPage": 67,
-          "summary": "第2章 内积空间与等距变换(续讲)",
-          "confidence": "high",
-          "evidence": "4889s处“下面我们说第二件事情…继续…内积空间和等距变换”"
+          "summary": "内积空间基本概念：内积空间和等距变换",
+          "confidence": "medium",
+          "evidence": "内积空间和等距变换"
         }
       ]
     },
@@ -489,32 +569,32 @@
         {
           "section": "2.1",
           "videoStart": 0.0,
-          "videoEnd": 874.0,
+          "videoEnd": 684.0,
           "bookPage": 59,
           "pdfPage": 67,
-          "summary": "请不吝点赞订阅转发打赏支持明镜与点点栏目请不吝点赞",
+          "summary": "内积空间基本概念：内积空间和等距变换",
           "confidence": "medium",
-          "evidence": "请不吝点赞订阅转发打赏支持明镜与点点栏目请不吝点赞订阅转发打赏支持明镜与点点栏目请不吝点赞订阅转发打赏支持明镜与点点栏目"
+          "evidence": "画面主题未与具体节对应，沿用前一节"
         },
         {
           "section": "2.2",
-          "videoStart": 874.0,
-          "videoEnd": 6157.8,
+          "videoStart": 684.0,
+          "videoEnd": 6465.0,
           "bookPage": 66,
           "pdfPage": 74,
-          "summary": "它自己是正交的吗?它跟自己的内积等于0吗?只要Al",
+          "summary": "正交补、向量到子空间的最短距离：称 α⊥W",
           "confidence": "medium",
-          "evidence": "个子空G正交?你接下来个问题,怎么样判断一个项量是不是"
+          "evidence": "称 α⊥W"
         },
         {
           "section": "2.3",
-          "videoStart": 6157.8,
+          "videoStart": 6465.0,
           "videoEnd": 10064.9,
           "bookPage": 71,
           "pdfPage": 79,
-          "summary": "要在它的正交谱空间里面但是我们不是算过了吗A的G的",
+          "summary": "等距变换：正交变换",
           "confidence": "medium",
-          "evidence": "要在它的这个正交谱空间里面但是我们不是算过了吗A的G的正交谱就是A的公额转制的空间那么也就是说这样的事件就是A的公额转制"
+          "evidence": "正交变换"
         }
       ]
     },
@@ -527,13 +607,43 @@
       "segments": [
         {
           "section": "3.1",
-          "videoStart": 247.0,
-          "videoEnd": 9282.0,
+          "videoStart": 0.0,
+          "videoEnd": 2085.0,
           "bookPage": 79,
           "pdfPage": 87,
-          "summary": "第3章 矩阵的相似标准形(开始)",
-          "confidence": "high",
-          "evidence": "247.6s:“我们就开始讲第三章了”(片头247s前为课前组织)"
+          "summary": "特征值、特征向量：理论：矩阵",
+          "confidence": "medium",
+          "evidence": "画面主题未与具体节对应，沿用前一节"
+        },
+        {
+          "section": "3.2",
+          "videoStart": 2085.0,
+          "videoEnd": 2602.0,
+          "bookPage": 85,
+          "pdfPage": 93,
+          "summary": "Schur引理、Hamilton-Cayley定理：则 |λI - A| = |λI - B|",
+          "confidence": "medium",
+          "evidence": "则 |λI - A| = |λI - B|"
+        },
+        {
+          "section": "3.3",
+          "videoStart": 2602.0,
+          "videoEnd": 4762.0,
+          "bookPage": 91,
+          "pdfPage": 99,
+          "summary": "相似对角化的充要条件：矩阵的相似标准形",
+          "confidence": "medium",
+          "evidence": "矩阵的相似标准形"
+        },
+        {
+          "section": "3.4",
+          "videoStart": 4762.0,
+          "videoEnd": 9282.0,
+          "bookPage": 100,
+          "pdfPage": 108,
+          "summary": "Jordan标准形：子空间的判定定理",
+          "confidence": "medium",
+          "evidence": "子空间的判定定理"
         }
       ]
     },
@@ -545,14 +655,34 @@
       "durationSec": 9363.9,
       "segments": [
         {
-          "section": "3.1",
-          "videoStart": 0.0,
+          "section": "3.2",
+          "videoStart": 25.0,
+          "videoEnd": 280.0,
+          "bookPage": 85,
+          "pdfPage": 93,
+          "summary": "Schur引理、Hamilton-Cayley定理：求 A 的最小多项式",
+          "confidence": "medium",
+          "evidence": "求 A 的最小多项式"
+        },
+        {
+          "section": "3.3",
+          "videoStart": 280.0,
+          "videoEnd": 5765.0,
+          "bookPage": 91,
+          "pdfPage": 99,
+          "summary": "相似对角化的充要条件：判断是否相似于对角阵",
+          "confidence": "medium",
+          "evidence": "判断是否相似于对角阵"
+        },
+        {
+          "section": "3.4",
+          "videoStart": 5765.0,
           "videoEnd": 9363.9,
-          "bookPage": 79,
-          "pdfPage": 87,
-          "summary": "第3章 矩阵的相似标准形(Jordan标准形等)",
-          "confidence": "high",
-          "evidence": "文件名标注第3章"
+          "bookPage": 100,
+          "pdfPage": 108,
+          "summary": "Jordan标准形：如何找一最简单的矩",
+          "confidence": "medium",
+          "evidence": "如何找一最简单的矩"
         }
       ]
     },
@@ -564,24 +694,34 @@
       "durationSec": 9792.0,
       "segments": [
         {
-          "section": "3.1",
+          "section": "3.2",
           "videoStart": 0.0,
-          "videoEnd": 5471.7,
-          "bookPage": 79,
-          "pdfPage": 87,
-          "summary": "第3章 相似标准形(收尾,特征值分布等)",
-          "confidence": "high",
-          "evidence": "5471.7s处明确“我们就开始讲第四章了”,故前段为第3章收尾"
+          "videoEnd": 3025.0,
+          "bookPage": 85,
+          "pdfPage": 93,
+          "summary": "Schur引理、Hamilton-Cayley定理：标准形",
+          "confidence": "medium",
+          "evidence": "画面主题未与具体节对应，沿用前一节"
         },
         {
-          "section": "4.1",
-          "videoStart": 5471.7,
+          "section": "3.4",
+          "videoStart": 3025.0,
+          "videoEnd": 5516.0,
+          "bookPage": 100,
+          "pdfPage": 108,
+          "summary": "Jordan标准形：求 A 的 Jordan 标准形",
+          "confidence": "medium",
+          "evidence": "求 A 的 Jordan 标准形"
+        },
+        {
+          "section": "4.2",
+          "videoStart": 5516.0,
           "videoEnd": 9792.0,
-          "bookPage": 126,
-          "pdfPage": 134,
-          "summary": "第4章 Hermite二次型(开始)",
-          "confidence": "high",
-          "evidence": "5471.7s:“我们就开始讲第四章了”"
+          "bookPage": 128,
+          "pdfPage": 136,
+          "summary": "Hermite二次型：Hermite二次型",
+          "confidence": "medium",
+          "evidence": "Hermite二次型"
         }
       ]
     },
@@ -593,14 +733,24 @@
       "durationSec": 9527.3,
       "segments": [
         {
-          "section": "4.1",
+          "section": "4.2",
           "videoStart": 0.0,
+          "videoEnd": 5532.0,
+          "bookPage": 128,
+          "pdfPage": 136,
+          "summary": "Hermite二次型：Hermite二次型的标准形",
+          "confidence": "medium",
+          "evidence": "画面主题未与具体节对应，沿用前一节"
+        },
+        {
+          "section": "4.3",
+          "videoStart": 5532.0,
           "videoEnd": 9527.3,
-          "bookPage": 126,
-          "pdfPage": 134,
-          "summary": "第4章 Hermite二次型",
-          "confidence": "high",
-          "evidence": "文件名标注第4章"
+          "bookPage": 138,
+          "pdfPage": 146,
+          "summary": "Rayleigh商：正定性 其它判正定性 奇值分解",
+          "confidence": "medium",
+          "evidence": "正定性 其它判正定性 奇值分解"
         }
       ]
     },
@@ -613,13 +763,53 @@
       "segments": [
         {
           "section": "5.1",
-          "videoStart": 514.0,
-          "videoEnd": 9144.3,
+          "videoStart": 60.0,
+          "videoEnd": 2081.0,
           "bookPage": 146,
           "pdfPage": 154,
-          "summary": "第5章 范数及矩阵函数(开始)",
-          "confidence": "high",
-          "evidence": "514.7s:“下面我就讲这个第五章”(片头为课前组织)"
+          "summary": "范数的基本概念：范数和矩阵函数",
+          "confidence": "medium",
+          "evidence": "范数和矩阵函数"
+        },
+        {
+          "section": "5.2",
+          "videoStart": 2081.0,
+          "videoEnd": 5681.0,
+          "bookPage": 155,
+          "pdfPage": 163,
+          "summary": "矩阵的范数：则有下列矩阵范数",
+          "confidence": "medium",
+          "evidence": "则有下列矩阵范数"
+        },
+        {
+          "section": "5.3",
+          "videoStart": 5681.0,
+          "videoEnd": 6951.0,
+          "bookPage": 161,
+          "pdfPage": 169,
+          "summary": "两个收敛定理：矩阵序列的收敛性",
+          "confidence": "medium",
+          "evidence": "矩阵序列的收敛性"
+        },
+        {
+          "section": "5.4",
+          "videoStart": 6951.0,
+          "videoEnd": 8484.0,
+          "bookPage": 166,
+          "pdfPage": 174,
+          "summary": "矩阵函数：幂级数",
+          "confidence": "medium",
+          "evidence": "幂级数"
+        },
+        {
+          "section": "5.5",
+          "videoStart": 8484.0,
+          "videoEnd": 9144.3,
+          "bookPage": 173,
+          "pdfPage": 181,
+          "summary": "矩阵函数e^A与线性微分方程组：Jordan形矩阵 待定系数法",
+          "confidence": "medium",
+          "evidence": "Jordan形矩阵 待定系数法"
         }
       ]
     },
@@ -631,24 +821,54 @@
       "durationSec": 9198.4,
       "segments": [
         {
-          "section": "5.1",
+          "section": "5.5",
           "videoStart": 0.0,
-          "videoEnd": 5000.0,
-          "bookPage": 146,
-          "pdfPage": 154,
-          "summary": "第5章 范数及矩阵函数(收尾,矩阵函数等)",
-          "confidence": "low",
-          "evidence": "文件名标注第5、6章;第5→第6章切换点未能从明确宣告定位,约在后半段,需LLM精修"
+          "videoEnd": 1238.0,
+          "bookPage": 173,
+          "pdfPage": 181,
+          "summary": "矩阵函数e^A与线性微分方程组：证明：e^{iA}是酉矩阵",
+          "confidence": "medium",
+          "evidence": "画面主题未与具体节对应，沿用前一节"
+        },
+        {
+          "section": "5.6",
+          "videoStart": 1238.0,
+          "videoEnd": 2582.0,
+          "bookPage": 178,
+          "pdfPage": 186,
+          "summary": "矩阵对矩阵的导数：则f(A)=g(A)",
+          "confidence": "medium",
+          "evidence": "则f(A)=g(A)"
         },
         {
           "section": "6.1",
-          "videoStart": 5000.0,
-          "videoEnd": 9198.4,
+          "videoStart": 2582.0,
+          "videoEnd": 4487.0,
           "bookPage": 187,
           "pdfPage": 195,
-          "summary": "第6章 矩阵的广义逆(开始)",
-          "confidence": "low",
-          "evidence": "5499s已在讨论“广义逆矩阵的情形”,章节起点取约5000s,需LLM精修"
+          "summary": "广义逆及其性质：广义逆矩阵",
+          "confidence": "medium",
+          "evidence": "广义逆矩阵"
+        },
+        {
+          "section": "6.2",
+          "videoStart": 4487.0,
+          "videoEnd": 8207.0,
+          "bookPage": 192,
+          "pdfPage": 200,
+          "summary": "A^+的求法：求A+",
+          "confidence": "medium",
+          "evidence": "求A+"
+        },
+        {
+          "section": "6.3",
+          "videoStart": 8207.0,
+          "videoEnd": 9198.4,
+          "bookPage": 196,
+          "pdfPage": 204,
+          "summary": "广义逆的一个应用：广义逆矩阵的应用",
+          "confidence": "medium",
+          "evidence": "广义逆矩阵的应用"
         }
       ]
     },
@@ -660,14 +880,34 @@
       "durationSec": 8643.7,
       "segments": [
         {
-          "section": "3.1",
+          "section": "0.1",
           "videoStart": 0.0,
-          "videoEnd": 8643.7,
+          "videoEnd": 2275.0,
+          "bookPage": 1,
+          "pdfPage": 9,
+          "summary": "矩阵的分块：考试要求",
+          "confidence": "medium",
+          "evidence": "画面主题未与具体节对应，沿用前一节"
+        },
+        {
+          "section": "3.1",
+          "videoStart": 2275.0,
+          "videoEnd": 2505.0,
           "bookPage": 79,
           "pdfPage": 87,
-          "summary": "习题课/复习课(含第3、5章题目)",
-          "confidence": "low",
-          "evidence": "文件名标注习题课、复习课;转写中分别提及第三章、第五章题目,未按教材顺序成段讲解"
+          "summary": "特征值、特征向量：称A为对合阵",
+          "confidence": "medium",
+          "evidence": "称A为对合阵"
+        },
+        {
+          "section": "5.1",
+          "videoStart": 2505.0,
+          "videoEnd": 8643.7,
+          "bookPage": 146,
+          "pdfPage": 154,
+          "summary": "范数的基本概念：相容矩阵范数",
+          "confidence": "medium",
+          "evidence": "相容矩阵范数"
         }
       ]
     },
@@ -679,14 +919,34 @@
       "durationSec": 8714.0,
       "segments": [
         {
-          "section": "3.1",
-          "videoStart": 0.0,
+          "section": "4.1",
+          "videoStart": 30.0,
+          "videoEnd": 2267.0,
+          "bookPage": 126,
+          "pdfPage": 134,
+          "summary": "Hermite阵、正规阵：11, 12, 14, 22, 24",
+          "confidence": "medium",
+          "evidence": "11, 12, 14, 22, 24"
+        },
+        {
+          "section": "5.1",
+          "videoStart": 2267.0,
+          "videoEnd": 3224.0,
+          "bookPage": 146,
+          "pdfPage": 154,
+          "summary": "范数的基本概念：证明范数",
+          "confidence": "medium",
+          "evidence": "证明范数"
+        },
+        {
+          "section": "6.1",
+          "videoStart": 3224.0,
           "videoEnd": 8714.0,
-          "bookPage": 79,
-          "pdfPage": 87,
-          "summary": "习题课/复习课(总复习)",
-          "confidence": "low",
-          "evidence": "文件名标注习题课、复习课,为综合复习,无明确章节切分"
+          "bookPage": 187,
+          "pdfPage": 195,
+          "summary": "广义逆及其性质：Penrose第一个方程",
+          "confidence": "medium",
+          "evidence": "Penrose第一个方程"
         }
       ]
     }
