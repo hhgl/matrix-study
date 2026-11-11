@@ -216,11 +216,11 @@ describe("nearestVideoLocation", () => {
     expect(loc).toEqual({ episodeId: "p05", videoStart: 0, pdfPage: 29 });
   });
 
-  it("picks the nearest start time when multiple chapters have candidates", () => {
-    // 1.5 unmapped: chapter 1 has 0.1 (p02@0) and 1.1 (p05@0). Both at 0; first wins.
+  it("ignores segments outside the target chapter", () => {
+    // 1.5 lives in chapter 1 only: chapter-0 material (0.1 in p02) must not win even
+    // though it also starts at 0 s.
     const loc = nearestVideoLocation(episodes(), "1.5");
-    expect(["p02", "p05"]).toContain(loc!.episodeId);
-    expect(loc!.videoStart).toBe(0);
+    expect(loc!.episodeId).toBe("p05");
   });
 
   it("returns undefined when the entire chapter has no video mappings", () => {
@@ -230,5 +230,57 @@ describe("nearestVideoLocation", () => {
 
   it("returns undefined for an empty episode list", () => {
     expect(nearestVideoLocation([], "1.2")).toBeUndefined();
+  });
+
+  it("picks the nearest section by number, not the earliest segment in the chapter", () => {
+    // 1.5 sits next to 1.4 (distance 0.1), far from 1.1 (distance 0.4). Landing on
+    // 1.1@0 just because it has the smallest videoStart would point the user at the
+    // start of the chapter instead of the lecture that actually covers this material.
+    expect(nearestVideoLocation(episodes(), "1.5")).toEqual({
+      episodeId: "p05",
+      videoStart: 600,
+      pdfPage: 55,
+    });
+  });
+
+  it("prefers the preceding section when the target falls between two mapped ones", () => {
+    // §1.7 is unmapped in the real index (the lecturer skipped it). Bounded by 1.6
+    // and 1.8, it must land on 1.6 — the material taught immediately before it.
+    const withGap: Episode[] = [
+      {
+        id: "p06",
+        title: "ep6",
+        videoFile: "p06.mp4",
+        transcriptFile: "p06.json",
+        durationSec: 10000,
+        segments: [
+          {
+            section: "1.6",
+            videoStart: 360,
+            videoEnd: 2100,
+            bookPage: 46,
+            pdfPage: 54,
+            summary: "",
+            confidence: "medium",
+            evidence: "",
+          },
+          {
+            section: "1.8",
+            videoStart: 2100,
+            videoEnd: 4020,
+            bookPage: 52,
+            pdfPage: 60,
+            summary: "",
+            confidence: "medium",
+            evidence: "",
+          },
+        ],
+      },
+    ];
+    expect(nearestVideoLocation(withGap, "1.7")).toEqual({
+      episodeId: "p06",
+      videoStart: 360,
+      pdfPage: 54,
+    });
   });
 });

@@ -93,9 +93,14 @@ export function sectionLocations(
 
 /**
  * Fallback when `sectionNumber` has no direct video mapping: return the
- * video location closest to it within the same chapter. Returns undefined if
- * the chapter itself has no mappings at all (e.g. chapters the lecture series
- * never covered).
+ * location of the *nearest* taught section in the same chapter.
+ *
+ * Ordering: smallest section-number distance first (1.5 -> 1.4, not 1.1),
+ * then the preceding section on a tie (a skipped §1.7 lands on §1.6, the
+ * material taught right before it), then the earliest video start.
+ *
+ * Returns undefined if the chapter has no mappings at all (chapters the
+ * lecture series never covered).
  *
  * Caller should still call `sectionLocations` first; this is only used when
  * the user clicks an unmapped section and we don't want to silently do
@@ -106,19 +111,38 @@ export function nearestVideoLocation(
   sectionNumber: string,
 ): SectionLocation | undefined {
   const chapter = sectionNumber.split(".")[0];
+  const target = Number(sectionNumber);
+  if (!Number.isFinite(target)) return undefined;
+
   let best: SectionLocation | undefined;
+  let bestKey: [number, number, number] | undefined;
   for (const ep of episodes) {
     for (const s of ep.segments) {
       if (s.section.split(".")[0] !== chapter) continue;
-      const candidate: SectionLocation = {
-        episodeId: ep.id,
-        videoStart: s.videoStart,
-        pdfPage: s.pdfPage,
-      };
-      if (!best || candidate.videoStart < best.videoStart) {
-        best = candidate;
+      const value = Number(s.section);
+      if (!Number.isFinite(value)) continue;
+      const distance = Math.abs(value - target);
+      const after = value > target ? 1 : 0; // 0 = preceding, preferred on ties
+      const key: [number, number, number] = [distance, after, s.videoStart];
+      if (!bestKey || lessKey(key, bestKey)) {
+        bestKey = key;
+        best = {
+          episodeId: ep.id,
+          videoStart: s.videoStart,
+          pdfPage: s.pdfPage,
+        };
       }
     }
   }
   return best;
+}
+
+function lessKey(
+  a: [number, number, number],
+  b: [number, number, number],
+): boolean {
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return a[i] < b[i];
+  }
+  return false;
 }
