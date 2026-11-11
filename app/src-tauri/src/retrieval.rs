@@ -144,10 +144,34 @@ pub fn index_text(text: &str) -> String {
     terms(text).join(" ")
 }
 
+/// Characters that make a bigram a function word rather than content. Cross-word
+/// bigrams ("什么场景" -> 么场) also contain one, so this drops them too.
+const FUNCTION_CHARS: &[char] = &[
+    '的', '了', '是', '在', '有', '和', '与', '我', '你', '他', '这', '那', '什', '么', '怎',
+    '为', '吗', '呢', '吧', '个', '就', '都', '也', '还', '很', '太', '一', '些', '把', '被',
+    '着', '过', '要', '会', '能', '可', '以', '对', '从', '到', '而', '并', '或', '但', '如',
+    '果', '所', '因', '此', '其', '之', '者', '得', '地', '上', '下', '中', '里',
+];
+
+/// Query terms used for search: all bigrams minus function-word ones, so a long
+/// question does not match noise that merely shares 什么/我们/应用.
+pub fn query_terms(text: &str) -> Vec<String> {
+    terms(text)
+        .into_iter()
+        .filter(|t| {
+            let chars: Vec<char> = t.chars().collect();
+            if chars.len() != 2 {
+                return true; // ascii words and single CJK chars are kept
+            }
+            !chars.iter().any(|c| FUNCTION_CHARS.contains(c))
+        })
+        .collect()
+}
+
 /// FTS5 MATCH expression: every term OR-ed, each quoted so user input can never
 /// be interpreted as FTS5 syntax.
 pub fn match_expr(query: &str) -> String {
-    let terms = terms(query);
+    let terms = query_terms(query);
     if terms.is_empty() {
         return String::new();
     }
@@ -208,7 +232,7 @@ pub fn search(
     if expr.is_empty() {
         return Ok(Vec::new());
     }
-    let terms = terms(query);
+    let terms = query_terms(query);
     let mut stmt = conn
         .prepare(
             "SELECT c.episode_id, c.t_start, c.t_end, c.section, c.pdf_page, c.text
@@ -234,7 +258,15 @@ pub fn search(
     let mut hits = Vec::new();
     for row in rows {
         let chunk = row.map_err(|e| e.to_string())?;
+        let matched = terms.iter().filter(|t| chunk.text.contains(t.as_str())).count();
         let coverage = coverage(&terms, &chunk.text);
+        // A single shared bigram (e.g. just "工程") is noise, not a match: long
+        // questions are full of those (什么/场景/应用) and bm25 happily returns
+        // course intros. Require real overlap.
+        let min_terms = if terms.len() <= 2 { 1 } else { 2 };
+        if matched < min_terms || coverage < 0.25 {
+            continue;
+        }
         let snippet = snippet(&chunk.text, &terms, 90);
         hits.push(SearchHit {
             chunk,
@@ -377,6 +409,50 @@ mod tests {
         assert!(hits[0].chunk.text.contains("满秩分解"), "{:?}", hits[0]);
         assert!(hits[0].coverage > 0.5);
         assert!(hits[0].snippet.contains("满秩"), "{}", hits[0].snippet);
+    }
+
+    #[test]
+    fn query_terms_drop_function_word_bigrams() {
+        assert_eq!(
+            query_terms("工程应用有什么场景"),
+            vec!["工程", "程应", "应用", "场景"]
+        );
+        assert_eq!(query_terms("什么是范数"), vec!["范数"]);
+        assert_eq!(query_terms("范数"), vec!["范数"]);
+        assert_eq!(query_terms("Jordan 标准形"), vec!["Jordan", "标准", "准形"]);
+    }
+
+    #[test]
+    fn filters_chunks_that_share_only_one_query_bigram() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::SessionStore::open(dir.path().join("t.db")).unwrap();
+        let chunks = chunk_segments(
+            "p01",
+            &[
+                (0.0, 30.0, "上课首先要介绍一下我们这门课程".to_string()),
+                (30.0, 60.0, "工程应用场景举例：信号处理与数值分析".to_string()),
+            ],
+        );
+        replace_index(store.conn(), &chunks).unwrap();
+        // "工程应用有什么场景" carries noise bigrams; only the real passage may survive.
+        let hits = search(store.conn(), "工程应用有什么场景", 5).unwrap();
+        assert!(!hits.is_empty());
+        assert!(
+            hits.iter().all(|h| h.chunk.text.contains("工程应用")),
+            "junk passages leaked: {hits:?}"
+        );
+    }
+
+    #[test]
+    fn a_short_query_still_matches_one_term() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::SessionStore::open(dir.path().join("t.db")).unwrap();
+        replace_index(
+            store.conn(),
+            &chunk_segments("p13", &[(0.0, 30.0, "矩阵范数的相容性".to_string())]),
+        )
+        .unwrap();
+        assert_eq!(search(store.conn(), "范数", 5).unwrap().len(), 1);
     }
 
     #[test]
