@@ -393,22 +393,12 @@
         {
           "section": "1.3",
           "videoStart": 2279.0,
-          "videoEnd": 5746.0,
+          "videoEnd": 9107.7,
           "bookPage": 30,
           "pdfPage": 38,
           "summary": "子空间的和与交：交与和的定义",
           "confidence": "medium",
           "evidence": "交与和的定义"
-        },
-        {
-          "section": "1.6",
-          "videoStart": 5746.0,
-          "videoEnd": 9107.7,
-          "bookPage": 46,
-          "pdfPage": 54,
-          "summary": "线性映射的值域与核：求矩阵B的零空间及维数",
-          "confidence": "medium",
-          "evidence": "求矩阵B的零空间及维数"
         }
       ]
     },
@@ -694,14 +684,24 @@
       "durationSec": 9792.0,
       "segments": [
         {
-          "section": "3.2",
+          "section": "3.5",
           "videoStart": 0.0,
+          "videoEnd": 180.0,
+          "bookPage": 113,
+          "pdfPage": 121,
+          "summary": "特征值的分布",
+          "confidence": "medium",
+          "evidence": "画面主题标识"
+        },
+        {
+          "section": "3.2",
+          "videoStart": 180.0,
           "videoEnd": 3025.0,
           "bookPage": 85,
           "pdfPage": 93,
           "summary": "Schur引理、Hamilton-Cayley定理：标准形",
           "confidence": "medium",
-          "evidence": "画面主题未与具体节对应，沿用前一节"
+          "evidence": "标准形"
         },
         {
           "section": "3.4",
