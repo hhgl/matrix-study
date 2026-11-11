@@ -31,6 +31,10 @@ SMAP = ROOT / "work_dir/section_map"
 VTL = ROOT / "work_dir/vision_timelines"
 
 
+OVERRIDES_FILE = ROOT / "scripts/section_overrides.json"  # committed: hand fixes must survive re-runs
+OVERRIDES = json.loads(OVERRIDES_FILE.read_text()) if OVERRIDES_FILE.exists() else {}
+
+
 def load_toc(index: dict) -> dict:
     toc = {}
     for ch in index["chapters"]:
@@ -58,6 +62,40 @@ def prev_section(toc: dict, section: str) -> str:
     return keys[max(0, i - 1)]
 
 
+def prune_duplicates(index: dict, log: list[str]) -> list[str]:
+    """One section should be taught in one, at most two, lectures.
+
+    Auto-mapping produced sections with four entries: review sessions mapped to
+    "chapter N.1" plus short recap segments at the start of later lectures. This
+    keeps the longest span and (only if lecture-sized, >= 10 min) one more, so
+    a genuinely split section survives while recaps disappear.
+    """
+    by_section: dict[str, list[tuple[dict, dict]]] = {}
+    for ep in index["episodes"]:
+        for seg in ep["segments"]:
+            by_section.setdefault(seg["section"], []).append((ep, seg))
+    notes = []
+    for section, items in by_section.items():
+        if len(items) < 2:
+            continue
+        items.sort(key=lambda it: it[1]["videoEnd"] - it[1]["videoStart"], reverse=True)
+        keep = [items[0]]
+        second = items[1]
+        if second[1]["videoEnd"] - second[1]["videoStart"] >= 600:
+            keep.append(second)
+        keep_ids = {id(seg) for _ep, seg in keep}
+        dropped = 0
+        for ep, seg in items:
+            if id(seg) in keep_ids:
+                continue
+            ep["segments"].remove(seg)
+            dropped += 1
+        if dropped:
+            notes.append(f"§{section}: dropped {dropped} short/duplicate entr"
+                         + ("y" if dropped == 1 else "ies") + f", kept {len(keep)}")
+    return notes
+
+
 def build(apply: bool) -> int:
     index = json.loads(INDEX.read_text())
     toc = load_toc(index)
@@ -65,11 +103,19 @@ def build(apply: bool) -> int:
     for ep in index["episodes"]:
         ep_id = ep["id"]
         dur = float(ep.get("durationSec") or 0)
+        if re.search(r"习题课|复习课", ep.get("title", "")):
+            problems.append(f"{ep_id}: review session, removed from the section index")
+            ep["segments"] = []
+            continue
         sm = SMAP / f"{ep_id}.json"
         if not sm.exists():
             problems.append(f"{ep_id}: no section map, keeping old segments")
             continue
         segs = json.loads(sm.read_text())
+        # hand corrections survive re-classification (see _overrides.json)
+        drop = OVERRIDES.get(ep_id, {}).get("drop", [])
+        if drop:
+            segs = [sg for sg in segs if sg["section"] not in drop]
         if not segs:
             problems.append(f"{ep_id}: empty section map, keeping old segments")
             continue
@@ -140,6 +186,7 @@ def build(apply: bool) -> int:
         ep["segments"] = new
         changed.append(f"{ep_id}: {old_n} -> {len(new)} segments")
 
+    changed.extend(prune_duplicates(index, changed))
     print("\n".join(changed) or "(no episodes changed)")
     if problems:
         print("\nproblems:")

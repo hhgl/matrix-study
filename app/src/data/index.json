@@ -273,19 +273,9 @@
       "durationSec": 9224.5,
       "segments": [
         {
-          "section": "0.1",
-          "videoStart": 5.0,
-          "videoEnd": 130.0,
-          "bookPage": 1,
-          "pdfPage": 9,
-          "summary": "矩阵的分块：March 4, 2022",
-          "confidence": "medium",
-          "evidence": "March 4, 2022"
-        },
-        {
           "section": "0.2",
           "videoStart": 130.0,
-          "videoEnd": 3747.0,
+          "videoEnd": 2978.0,
           "bookPage": 5,
           "pdfPage": 13,
           "summary": "矩阵的秩、线性方程组及矩阵的满秩分解：极大无关组",
@@ -294,18 +284,18 @@
         },
         {
           "section": "0.3",
-          "videoStart": 3747.0,
+          "videoStart": 2978.0,
           "videoEnd": 4172.0,
           "bookPage": 9,
           "pdfPage": 17,
-          "summary": "应用举例：矩阵的满秩分解",
+          "summary": "应用举例：等价",
           "confidence": "medium",
-          "evidence": "矩阵的满秩分解"
+          "evidence": "等价"
         },
         {
           "section": "1.1",
           "videoStart": 4172.0,
-          "videoEnd": 6233.0,
+          "videoEnd": 7812.0,
           "bookPage": 19,
           "pdfPage": 27,
           "summary": "线性空间的基本概念：理论：线性空间和线性变换",
@@ -314,13 +304,13 @@
         },
         {
           "section": "1.2",
-          "videoStart": 6233.0,
+          "videoStart": 7812.0,
           "videoEnd": 9224.5,
           "bookPage": 23,
           "pdfPage": 31,
-          "summary": "基、维数与坐标变换：线性空间",
+          "summary": "基、维数与坐标变换：线性空间和线性变换",
           "confidence": "medium",
-          "evidence": "线性空间"
+          "evidence": "线性空间和线性变换"
         }
       ]
     },
@@ -370,26 +360,6 @@
       "transcriptFile": "transcripts/p04 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p04 第1章-线性空间和线性变换_result.json",
       "durationSec": 9107.7,
       "segments": [
-        {
-          "section": "1.1",
-          "videoStart": 60.0,
-          "videoEnd": 994.0,
-          "bookPage": 19,
-          "pdfPage": 27,
-          "summary": "线性空间的基本概念：通常记为-α",
-          "confidence": "medium",
-          "evidence": "通常记为-α"
-        },
-        {
-          "section": "1.2",
-          "videoStart": 994.0,
-          "videoEnd": 2279.0,
-          "bookPage": 23,
-          "pdfPage": 31,
-          "summary": "基、维数与坐标变换：将A，B扩充成R2×2的一组基",
-          "confidence": "medium",
-          "evidence": "将A，B扩充成R2×2的一组基"
-        },
         {
           "section": "1.3",
           "videoStart": 2279.0,
@@ -449,16 +419,6 @@
       "durationSec": 10054.6,
       "segments": [
         {
-          "section": "1.1",
-          "videoStart": 0.0,
-          "videoEnd": 335.0,
-          "bookPage": 19,
-          "pdfPage": 27,
-          "summary": "线性空间的基本概念：线性空间和线性变换",
-          "confidence": "medium",
-          "evidence": "画面主题未与具体节对应，沿用前一节"
-        },
-        {
           "section": "1.6",
           "videoStart": 335.0,
           "videoEnd": 2086.0,
@@ -491,22 +451,12 @@
         {
           "section": "2.2",
           "videoStart": 6631.0,
-          "videoEnd": 7098.0,
+          "videoEnd": 10054.6,
           "bookPage": 66,
           "pdfPage": 74,
           "summary": "正交补、向量到子空间的最短距离：距离",
           "confidence": "medium",
           "evidence": "距离"
-        },
-        {
-          "section": "2.3",
-          "videoStart": 7098.0,
-          "videoEnd": 10054.6,
-          "bookPage": 71,
-          "pdfPage": 79,
-          "summary": "等距变换：变换f与g满足f²=f,g²=g",
-          "confidence": "medium",
-          "evidence": "变换f与g满足f²=f,g²=g"
         }
       ]
     },
@@ -516,38 +466,7 @@
       "videoFile": "p07 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p07 习题课、第2章-内积空间与等距变换.mp4",
       "transcriptFile": "transcripts/p07 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p07 习题课、第2章-内积空间与等距变换_result.json",
       "durationSec": 9938.3,
-      "segments": [
-        {
-          "section": "0.1",
-          "videoStart": 0.0,
-          "videoEnd": 1136.0,
-          "bookPage": 1,
-          "pdfPage": 9,
-          "summary": "矩阵的分块：矩阵分解",
-          "confidence": "medium",
-          "evidence": "画面主题未与具体节对应，沿用前一节"
-        },
-        {
-          "section": "1.1",
-          "videoStart": 1136.0,
-          "videoEnd": 4886.0,
-          "bookPage": 19,
-          "pdfPage": 27,
-          "summary": "线性空间的基本概念：线性空间的性质",
-          "confidence": "medium",
-          "evidence": "线性空间的性质"
-        },
-        {
-          "section": "2.1",
-          "videoStart": 4886.0,
-          "videoEnd": 9938.3,
-          "bookPage": 59,
-          "pdfPage": 67,
-          "summary": "内积空间基本概念：内积空间和等距变换",
-          "confidence": "medium",
-          "evidence": "内积空间和等距变换"
-        }
-      ]
+      "segments": []
     },
     {
       "id": "p08",
@@ -606,19 +525,9 @@
           "evidence": "画面主题未与具体节对应，沿用前一节"
         },
         {
-          "section": "3.2",
-          "videoStart": 2085.0,
-          "videoEnd": 2602.0,
-          "bookPage": 85,
-          "pdfPage": 93,
-          "summary": "Schur引理、Hamilton-Cayley定理：则 |λI - A| = |λI - B|",
-          "confidence": "medium",
-          "evidence": "则 |λI - A| = |λI - B|"
-        },
-        {
           "section": "3.3",
           "videoStart": 2602.0,
-          "videoEnd": 4762.0,
+          "videoEnd": 6514.0,
           "bookPage": 91,
           "pdfPage": 99,
           "summary": "相似对角化的充要条件：矩阵的相似标准形",
@@ -626,14 +535,14 @@
           "evidence": "矩阵的相似标准形"
         },
         {
-          "section": "3.4",
-          "videoStart": 4762.0,
+          "section": "3.5",
+          "videoStart": 8147.0,
           "videoEnd": 9282.0,
-          "bookPage": 100,
-          "pdfPage": 108,
-          "summary": "Jordan标准形：子空间的判定定理",
+          "bookPage": 113,
+          "pdfPage": 121,
+          "summary": "特征值的分布：矩阵 A 的最小多项式和特征多项式",
           "confidence": "medium",
-          "evidence": "子空间的判定定理"
+          "evidence": "矩阵 A 的最小多项式和特征多项式"
         }
       ]
     },
@@ -644,16 +553,6 @@
       "transcriptFile": "transcripts/p10 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p10 第3章-相似标准型_result.json",
       "durationSec": 9363.9,
       "segments": [
-        {
-          "section": "3.2",
-          "videoStart": 25.0,
-          "videoEnd": 280.0,
-          "bookPage": 85,
-          "pdfPage": 93,
-          "summary": "Schur引理、Hamilton-Cayley定理：求 A 的最小多项式",
-          "confidence": "medium",
-          "evidence": "求 A 的最小多项式"
-        },
         {
           "section": "3.3",
           "videoStart": 280.0,
@@ -683,16 +582,6 @@
       "transcriptFile": "transcripts/p11 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p11 第3章-相似标准型、第4章-Hermite二次型_result.json",
       "durationSec": 9792.0,
       "segments": [
-        {
-          "section": "3.5",
-          "videoStart": 0.0,
-          "videoEnd": 180.0,
-          "bookPage": 113,
-          "pdfPage": 121,
-          "summary": "特征值的分布",
-          "confidence": "medium",
-          "evidence": "画面主题标识"
-        },
         {
           "section": "3.2",
           "videoStart": 180.0,
@@ -878,38 +767,7 @@
       "videoFile": "p15 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p15 习题课、复习课.mp4",
       "transcriptFile": "transcripts/p15 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p15 习题课、复习课_result.json",
       "durationSec": 8643.7,
-      "segments": [
-        {
-          "section": "0.1",
-          "videoStart": 0.0,
-          "videoEnd": 2275.0,
-          "bookPage": 1,
-          "pdfPage": 9,
-          "summary": "矩阵的分块：考试要求",
-          "confidence": "medium",
-          "evidence": "画面主题未与具体节对应，沿用前一节"
-        },
-        {
-          "section": "3.1",
-          "videoStart": 2275.0,
-          "videoEnd": 2505.0,
-          "bookPage": 79,
-          "pdfPage": 87,
-          "summary": "特征值、特征向量：称A为对合阵",
-          "confidence": "medium",
-          "evidence": "称A为对合阵"
-        },
-        {
-          "section": "5.1",
-          "videoStart": 2505.0,
-          "videoEnd": 8643.7,
-          "bookPage": 146,
-          "pdfPage": 154,
-          "summary": "范数的基本概念：相容矩阵范数",
-          "confidence": "medium",
-          "evidence": "相容矩阵范数"
-        }
-      ]
+      "segments": []
     },
     {
       "id": "p16",
@@ -917,38 +775,7 @@
       "videoFile": "p16 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p16 习题课、复习课.mp4",
       "transcriptFile": "transcripts/p16 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p16 习题课、复习课_result.json",
       "durationSec": 8714.0,
-      "segments": [
-        {
-          "section": "4.1",
-          "videoStart": 30.0,
-          "videoEnd": 2267.0,
-          "bookPage": 126,
-          "pdfPage": 134,
-          "summary": "Hermite阵、正规阵：11, 12, 14, 22, 24",
-          "confidence": "medium",
-          "evidence": "11, 12, 14, 22, 24"
-        },
-        {
-          "section": "5.1",
-          "videoStart": 2267.0,
-          "videoEnd": 3224.0,
-          "bookPage": 146,
-          "pdfPage": 154,
-          "summary": "范数的基本概念：证明范数",
-          "confidence": "medium",
-          "evidence": "证明范数"
-        },
-        {
-          "section": "6.1",
-          "videoStart": 3224.0,
-          "videoEnd": 8714.0,
-          "bookPage": 187,
-          "pdfPage": 195,
-          "summary": "广义逆及其性质：Penrose第一个方程",
-          "confidence": "medium",
-          "evidence": "Penrose第一个方程"
-        }
-      ]
+      "segments": []
     }
   ]
 }

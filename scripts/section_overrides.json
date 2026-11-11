@@ -1,0 +1,6 @@
+{
+  "p04": {
+    "drop": ["1.6"],
+    "why": "96-152 min is 子空间的直和 (§1.3); classifier keeps re-adding 1.6 from the courseware tab bar"
+  }
+}
