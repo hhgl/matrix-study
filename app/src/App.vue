@@ -15,6 +15,7 @@ import Divider from "./components/Divider.vue";
 import EpisodePicker from "./components/EpisodePicker.vue";
 import type { Citation } from "./api";
 import ModelPicker from "./components/ModelPicker.vue";
+import SettingsPanel from "./components/SettingsPanel.vue";
 import type { SectionLocation } from "./lib/segmentQuery";
 import { nearestVideoLocation } from "./lib/segmentQuery";
 import { resolveAsset } from "./api";
@@ -46,6 +47,7 @@ chat.setPlayback(() => ({
 const pdfSrc = ref("");
 const videoSrc = ref("");
 const videoElKey = ref(0); // forces the <video> element to reload on episode change
+const settingsOpen = ref(false);
 const loadError = ref("");
 const startupError = ref("");
 
@@ -306,6 +308,12 @@ async function reloadLlm() {
       <span v-if="linkage.followMode" class="badge follow-on">跟随模式</span>
       <span v-else class="badge follow-off">已暂停跟随</span>
       <ModelPicker />
+      <button
+        class="settings-btn"
+        title="模型设置（手动覆盖 / 连通性测试）"
+        data-action="open-settings"
+        @click="settingsOpen = true"
+      >⚙</button>
       <span
         v-if="llm.config.value"
         class="llm-reload"
@@ -313,6 +321,11 @@ async function reloadLlm() {
         data-action="reload-llm"
         @click="reloadLlm"
       >↻</span>
+      <SettingsPanel
+        :visible="settingsOpen"
+        :current="llm.config.value"
+        @close="settingsOpen = false"
+      />
       <span
         class="layout-readout"
         title="点击把布局状态写入日志"

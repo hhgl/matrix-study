@@ -478,7 +478,36 @@ impl AppState {
     }
 
     /// Persists a manual override and returns the resulting public config.
+    /// Resolves the endpoint the "test connection" button should probe: the
+    /// supplied override when valid, otherwise the normally-resolved provider.
+    /// Never falls back silently — an invalid override is an error the user sees.
+    pub fn connection_target(
+        &self,
+        ov: Option<ManualOverride>,
+    ) -> Result<ActiveProvider, String> {
+        match ov {
+            Some(ov) => {
+                ov.validate_for_save()?;
+                if !ov.enabled {
+                    return self.effective_provider();
+                }
+                Ok(ActiveProvider {
+                    provider_name: if ov.provider_name.trim().is_empty() {
+                        "手动配置".to_string()
+                    } else {
+                        ov.provider_name
+                    },
+                    base_url: ov.base_url,
+                    model: ov.model,
+                    auth_token: ov.token,
+                })
+            }
+            None => self.effective_provider(),
+        }
+    }
+
     pub fn save_manual_override(&self, ov: &ManualOverride) -> Result<LlmConfig, String> {
+        ov.validate_for_save()?;
         ov.save(&self.override_path())?;
         self.llm_config()
     }
@@ -562,7 +591,7 @@ impl AppState {
             out.push(ActiveProvider {
                 provider_name: p.name,
                 base_url: p.base_url,
-                model: p.model,
+                model: crate::config::normalize_model(&p.model),
                 auth_token: p.auth_token,
             });
         }
@@ -708,6 +737,57 @@ mod tests {
 
         let state = AppState::new(media, data, appdata, home);
         Fixture { tmp, state }
+    }
+
+    #[test]
+    fn saving_an_enabled_override_without_a_token_is_rejected() {
+        let f = setup();
+        let ov = ManualOverride {
+            enabled: true,
+            base_url: "https://ark/api".into(),
+            model: "ark-code-latest".into(),
+            token: String::new(),
+            vision: true,
+            provider_name: "p".into(),
+            failover: None,
+        };
+        assert!(f.state.save_manual_override(&ov).is_err());
+        assert!(
+            !f.tmp.path().join("appdata").join("settings.json").exists(),
+            "an invalid override must not be written"
+        );
+    }
+
+    #[test]
+    fn connection_target_validates_the_override() {
+        let f = setup();
+        let bad = ManualOverride {
+            enabled: true,
+            base_url: "https://ark/api".into(),
+            model: "ark-code-latest".into(),
+            token: String::new(),
+            vision: true,
+            provider_name: "p".into(),
+            failover: None,
+        };
+        assert!(f.state.connection_target(Some(bad)).is_err());
+
+        let good = ManualOverride {
+            enabled: true,
+            base_url: "https://ark/api".into(),
+            model: "ark-code-latest".into(),
+            token: "t".into(),
+            vision: true,
+            provider_name: "p".into(),
+            failover: None,
+        };
+        let target = f.state.connection_target(Some(good)).unwrap();
+        assert_eq!(target.base_url, "https://ark/api");
+        assert_eq!(target.auth_token, "t");
+
+        // No override supplied: probe whatever the app would use.
+        let target = f.state.connection_target(None).unwrap();
+        assert_eq!(target.model, "ark-code-latest");
     }
 
     #[test]

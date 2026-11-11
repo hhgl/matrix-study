@@ -136,6 +136,13 @@ export function reloadLlmConfig(): Promise<LlmConfig> {
   return invoke<LlmConfig>("reload_llm_config");
 }
 
+/** Probes an override (or the active provider when null) with a tiny request. */
+export function testLlmConnection(
+  overrideCfg: ManualOverride | null,
+): Promise<string> {
+  return invoke<string>("test_llm_connection", { overrideCfg });
+}
+
 export function saveManualOverride(
   overrideCfg: ManualOverride,
 ): Promise<LlmConfig> {

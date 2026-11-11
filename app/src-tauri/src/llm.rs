@@ -247,6 +247,42 @@ pub struct ChatEndpoint {
     pub vision: bool,
 }
 
+/// Minimal, non-streaming request for the settings "test connection" button.
+/// Returns a short human-readable success line; the error carries the server's
+/// own message (that is how the 401 "API key format is incorrect" surfaced).
+pub async fn ping(ep: &ChatEndpoint) -> Result<String, String> {
+    let url = format!("{}/v1/messages", ep.base_url.trim_end_matches('/'));
+    let body = json!({
+        "model": ep.model,
+        "max_tokens": 8,
+        "system": "连通性测试，忽略内容。",
+        "messages": [ { "role": "user", "content": "ping" } ],
+    });
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("client: {e}"))?;
+    let resp = client
+        .post(&url)
+        .header("content-type", "application/json")
+        .header("x-api-key", &ep.auth_token)
+        .header("authorization", format!("Bearer {}", ep.auth_token))
+        .header("anthropic-version", "2023-06-01")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("请求失败: {e}"))?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        let text = resp.text().await.unwrap_or_default();
+        return Err(format!("HTTP {}: {}", status.as_u16(), text.trim()));
+    }
+    let value: Value = resp.json().await.map_err(|e| format!("响应解析失败: {e}"))?;
+    let tokens = value["usage"]["input_tokens"].as_u64().unwrap_or(0);
+    Ok(format!("{} 可用（输入 {} tokens）", ep.model, tokens))
+}
+
 /// POSTs to `{base_url}/v1/messages` and returns a stream of parsed SSE events.
 /// Network/HTTP errors are surfaced as `Err` items; a server `error` event is
 /// also surfaced as `Err` so the caller can stop.

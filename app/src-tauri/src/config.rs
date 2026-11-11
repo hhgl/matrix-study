@@ -60,7 +60,7 @@ pub fn load_active_provider(home: &Path) -> Result<ActiveProvider, String> {
     Ok(ActiveProvider {
         provider_name: name,
         base_url: env.base_url,
-        model: env.model,
+        model: normalize_model(&env.model),
         auth_token: env.auth_token,
     })
 }
@@ -97,9 +97,21 @@ pub fn resolve_provider(ccswitch: ActiveProvider, ov: Option<ManualOverride>) ->
             ov.provider_name
         },
         base_url: ov.base_url,
-        model: ov.model,
+        model: normalize_model(&ov.model),
         auth_token,
     }
+}
+
+/// Claude Code writes a context hint into the model id (`MiniMax-M3.1-Flash[1M]`),
+/// but Anthropic-compatible endpoints reject the suffix (`unknown model`). Strip
+/// it wherever a model id enters the app.
+pub fn normalize_model(model: &str) -> String {
+    let trimmed = model.trim();
+    let base = match trimmed.rfind('[') {
+        Some(i) if trimmed.ends_with(']') => &trimmed[..i],
+        _ => trimmed,
+    };
+    base.trim().to_string()
 }
 
 /// Best-effort guess at whether a model id supports image input. Conservative:
@@ -240,6 +252,13 @@ mod tests {
         assert_eq!(p.base_url, "https://example.test/api");
         assert_eq!(p.model, "ark-code-latest");
         assert_eq!(p.auth_token, "tok-xyz");
+    }
+
+    #[test]
+    fn active_provider_model_strips_the_context_hint_suffix() {
+        let tmp = setup_home("abc", "MiniMax", "MiniMax-M3.1-Flash[1M]");
+        let p = load_active_provider(tmp.path()).unwrap();
+        assert_eq!(p.model, "MiniMax-M3.1-Flash", "endpoints reject the [1M] suffix");
     }
 
     #[test]

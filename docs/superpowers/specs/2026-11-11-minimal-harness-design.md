@@ -415,3 +415,14 @@ enum ChatEvent {
 - `catalog`：无 token 的手动条目不再出现在模型选择器里（选了必 401）
 - 失败信息改为列出**实际尝试过的 provider 与模型**：`回答失败（已尝试 2 个 provider：…）：<原始错误>`
 - 清理用户配置：备份 `settings.json.bad-override.bak` 后把 `enabled` 置 false，回落 ccSwitch 当前 MiniMax
+
+### 设置界面与模型名归一化（2026-11-11）
+
+- 新增 `SettingsPanel.vue`：标题栏 ⚙ 打开；可填 baseUrl / model / token / vision / provider 名；
+  **保存前校验**（启用覆盖时 url、model、token 缺一不可，空 token 会被直接拦下）、**测试连接**（发一次
+  `max_tokens=8` 的请求，把服务端原始错误显示出来）
+- `test_llm_connection` 命令：走 `connection_target()`（覆盖配置或当前解析结果），20s 超时
+- **模型名归一化**：ccSwitch 写入的 `MiniMax-M3.1-Flash[1M]` 带 Claude Code 的上下文提示后缀，端点直接
+  返回 `unknown model`。归一化现在放在 `config::normalize_model`，激活 provider / 手动覆盖 / failover
+  三条路径全部经过它（之前只有模型目录剥了后缀，聊天仍会 400）
+- 测试：Rust 172 项（+7：校验 4 / 连接目标 2 / 归一化 1）、前端 200 项（+5 设置面板）

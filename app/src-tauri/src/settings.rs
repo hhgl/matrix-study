@@ -61,6 +61,29 @@ impl ModelSelection {
 }
 
 impl ManualOverride {
+    /// Rejects a configuration that cannot possibly authenticate. The empty-token
+    /// override that caused a production 401 must never be savable.
+    pub fn validate_for_save(&self) -> Result<(), String> {
+        if !self.enabled {
+            return Ok(());
+        }
+        if self.base_url.trim().is_empty() {
+            return Err("启用覆盖时必须填写 baseUrl".to_string());
+        }
+        if !(self.base_url.trim().starts_with("http://")
+            || self.base_url.trim().starts_with("https://"))
+        {
+            return Err("baseUrl 必须以 http:// 或 https:// 开头".to_string());
+        }
+        if self.model.trim().is_empty() {
+            return Err("启用覆盖时必须填写 model".to_string());
+        }
+        if self.token.trim().is_empty() {
+            return Err("启用覆盖时必须填写 token（空 token 会直接返回 401）".to_string());
+        }
+        Ok(())
+    }
+
     /// Reads the override file. Returns Ok(None) if the file does not exist;
     /// errors if it exists but is malformed.
     pub fn load(path: &Path) -> Result<Option<Self>, String> {
@@ -223,5 +246,47 @@ mod tests {
         assert!(reloaded.failover.is_none());
         // Confirm the file still parses cleanly even when FailoverConfig::default() is used
         let _ = FailoverConfig::default();
+    }
+
+    fn base_ov() -> ManualOverride {
+        ManualOverride {
+            enabled: true,
+            base_url: "https://ark/api".into(),
+            model: "ark-code-latest".into(),
+            token: "tok".into(),
+            vision: true,
+            provider_name: "p".into(),
+            failover: None,
+        }
+    }
+
+    #[test]
+    fn validation_accepts_a_complete_enabled_override() {
+        assert!(base_ov().validate_for_save().is_ok());
+    }
+
+    #[test]
+    fn validation_rejects_an_enabled_override_without_token() {
+        let ov = ManualOverride { token: String::new(), ..base_ov() };
+        let err = ov.validate_for_save().unwrap_err();
+        assert!(err.contains("token"), "got: {err}");
+    }
+
+    #[test]
+    fn validation_rejects_a_non_http_base_url() {
+        let ov = ManualOverride { base_url: "ark/api".into(), ..base_ov() };
+        assert!(ov.validate_for_save().unwrap_err().contains("http"));
+    }
+
+    #[test]
+    fn validation_allows_a_disabled_incomplete_override() {
+        let ov = ManualOverride {
+            enabled: false,
+            base_url: String::new(),
+            model: String::new(),
+            token: String::new(),
+            ..base_ov()
+        };
+        assert!(ov.validate_for_save().is_ok());
     }
 }

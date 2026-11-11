@@ -7,7 +7,7 @@
 //! active endpoint per turn, so switching mid-conversation keeps the history).
 
 use crate::ccs;
-use crate::config::guess_vision;
+use crate::config::{guess_vision, normalize_model};
 use crate::settings::ManualOverride;
 use std::path::Path;
 
@@ -35,18 +35,6 @@ pub struct CatalogEntry {
     pub option: ModelOption,
     pub base_url: String,
     pub auth_token: String,
-}
-
-/// ccSwitch stores Claude Code's context-hint suffix (`MiniMax-M3.1-Flash[1M]`)
-/// in the model id, but the Anthropic-compatible endpoints reject it
-/// (`unknown model '...'`). Normalize the suffix away; keep everything else.
-fn normalize_model(model: &str) -> String {
-    let trimmed = model.trim();
-    let base = match trimmed.rfind('[') {
-        Some(i) if trimmed.ends_with(']') => &trimmed[..i],
-        _ => trimmed,
-    };
-    base.trim().to_string()
 }
 
 fn make_entry(

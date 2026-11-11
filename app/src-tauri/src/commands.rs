@@ -76,6 +76,26 @@ pub fn save_manual_override(
     state.save_manual_override(&override_cfg)
 }
 
+/// Probes the given override (or the currently-resolved provider) with a tiny
+/// request, so a bad key/URL is caught in settings instead of during a chat.
+#[tauri::command]
+pub async fn test_llm_connection(
+    state: State<'_, AppState>,
+    override_cfg: Option<crate::settings::ManualOverride>,
+) -> Result<String, String> {
+    let target = state.connection_target(override_cfg)?;
+    let ep = ChatEndpoint {
+        base_url: target.base_url,
+        auth_token: target.auth_token,
+        model: target.model,
+        system: crate::service::SYSTEM_PROMPT.to_string(),
+        vision: false,
+    };
+    let started = std::time::Instant::now();
+    let info = llm::ping(&ep).await?;
+    Ok(format!("{info} · {} ms", started.elapsed().as_millis()))
+}
+
 /// Frontend payload for a chat turn. Mirrors the public (camelCase) shape.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
