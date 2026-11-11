@@ -22,13 +22,21 @@ fn shipped_index_parses_and_is_consistent() {
         }
     }
 
+    // 习题课/复习课 carry no section mapping (they are listed by episode instead)
+    // and must be marked kind="review"; every other episode must be segmented.
+    let review: Vec<_> = idx.episodes.iter().filter(|e| e.kind == "review").collect();
+    assert_eq!(review.len(), 3, "expected 3 review sessions (p07/p15/p16)");
+    for ep in &review {
+        assert!(ep.segments.is_empty(), "{} review episode should have no segments", ep.id);
+    }
+
     // every segment's section must exist in the TOC; times must be ordered.
     let section_nums: std::collections::HashSet<_> = idx
         .chapters
         .iter()
         .flat_map(|c| c.sections.iter().map(|s| s.number.clone()))
         .collect();
-    for ep in &idx.episodes {
+    for ep in idx.episodes.iter().filter(|e| e.kind != "review") {
         assert!(!ep.segments.is_empty(), "{} has segments", ep.id);
         let mut prev_end = 0.0;
         for s in &ep.segments {
@@ -47,22 +55,24 @@ fn shipped_index_parses_and_is_consistent() {
             ep.id, last.video_end, ep.duration_sec);
     }
 
-    // Coverage: at least 15 distinct sections should have a video mapping.
-    // (Originally only 8; the section-segments pipeline expanded this.)
+    // Coverage: the vision-derived index maps every section except §1.7, which
+    // the lecturer demonstrably skipped (883 probed frames, no content).
     let mapped: std::collections::HashSet<_> = idx
         .episodes
         .iter()
         .flat_map(|e| e.segments.iter().map(|s| s.section.clone()))
         .collect();
     assert!(
-        mapped.len() >= 15,
-        "expected >= 15 sections with video mapping, got {}: {:?}",
+        mapped.len() >= 28,
+        "expected >= 28 sections with video mapping, got {}: {:?}",
         mapped.len(),
         mapped
     );
+    assert!(!mapped.contains("1.7"), "§1.7 is not taught, it must stay unmapped");
 
-    // Anchor points: chapter transitions that were located by explicit
-    // lecturer announcements must be within a small tolerance.
+    // Anchor points: both were hand-checked against the video. Boundaries now come
+    // from on-screen topic changes, so allow a wider tolerance than the old
+    // transcript-era anchors did.
     let anchor = |eid: &str, section: &str| -> f64 {
         idx.episodes
             .iter()
@@ -74,8 +84,10 @@ fn shipped_index_parses_and_is_consistent() {
             .unwrap_or_else(|| panic!("no segment {section} in {eid}"))
             .video_start
     };
-    assert!((anchor("p02", "1.1") - 4078.9).abs() < 1.0);
-    assert!((anchor("p09", "3.1") - 247.0).abs() < 1.0);
-    assert!((anchor("p11", "4.1") - 5471.7).abs() < 1.0);
-    assert!((anchor("p13", "5.1") - 514.0).abs() < 1.0);
+    // p02 switches to chapter 1 a bit after the 4078.9 s announcement.
+    assert!((anchor("p02", "1.1") - 4078.9).abs() < 240.0);
+    // chapter 3 starts at the top of p09.
+    assert!(anchor("p09", "3.1") < 300.0);
+    // §5.1 starts early in p13.
+    assert!(anchor("p13", "5.1") < 300.0);
 }

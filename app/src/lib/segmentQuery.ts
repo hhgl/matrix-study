@@ -21,6 +21,8 @@ export interface Episode {
   transcriptFile: string;
   durationSec: number;
   segments: Segment[];
+  /** "review" for 习题课/复习课 episodes; absent for normal lectures. */
+  kind?: string;
 }
 
 export interface Section {

@@ -24,7 +24,34 @@ const SAMPLE: Index = {
       ],
     },
   ],
-  episodes: [],
+  episodes: [
+    {
+      id: "p15",
+      title: "p15 习题课、复习课",
+      videoFile: "p15.mp4",
+      transcriptFile: "p15.json",
+      durationSec: 9000,
+      segments: [],
+      kind: "review",
+    },
+    {
+      id: "p16",
+      title: "p16 习题课、复习课",
+      videoFile: "p16.mp4",
+      transcriptFile: "p16.json",
+      durationSec: 9000,
+      segments: [],
+      kind: "review",
+    },
+    {
+      id: "p01",
+      title: "p01 第0章-复习与引申",
+      videoFile: "p01.mp4",
+      transcriptFile: "p01.json",
+      durationSec: 9000,
+      segments: [],
+    },
+  ],
 };
 
 function mountTree(activeSection = "") {
@@ -69,5 +96,25 @@ describe("IndexTree", () => {
     setActivePinia(createPinia());
     const wrapper = mount(IndexTree);
     expect(wrapper.text().trim()).toBe("");
+  });
+});
+
+describe("IndexTree review sessions", () => {
+  it("lists review sessions separately and emits their episode id", async () => {
+    const { wrapper } = mountTree();
+    const items = wrapper.findAll("[data-review-episode]");
+    expect(items.length).toBe(2);
+    expect(items[0].text()).toContain("p15");
+    await items[0].trigger("click");
+    expect(wrapper.emitted("select-episode")![0]).toEqual(["p15"]);
+  });
+
+  it("hides the review group when there is nothing to list", () => {
+    setActivePinia(createPinia());
+    const store = useIndexStore();
+    store.index = { ...SAMPLE, episodes: [] };
+    store.loaded = true;
+    const wrapper = mount(IndexTree, { props: { activeSection: "" } });
+    expect(wrapper.find("[data-review-group]").exists()).toBe(false);
   });
 });

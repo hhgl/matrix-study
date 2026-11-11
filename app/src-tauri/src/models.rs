@@ -49,6 +49,10 @@ pub struct Episode {
     pub transcript_file: String,
     pub duration_sec: f64,
     pub segments: Vec<Segment>,
+    /// "review" for 习题课/复习课; empty for normal lectures. Optional in JSON so
+    /// existing index files keep parsing.
+    #[serde(default)]
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -90,6 +94,24 @@ mod tests {
         assert_eq!(idx.textbook.page_offset, 10);
         assert_eq!(idx.chapters[0].sections[0].number, "0.1");
         assert_eq!(idx.episodes[0].segments[0].video_end, 50.0);
+    }
+
+    #[test]
+    fn episode_kind_defaults_to_empty_for_lectures() {
+        // Most episodes carry no `kind`; only 习题课/复习课 are marked "review".
+        let idx = Index::from_json(SAMPLE).unwrap();
+        assert_eq!(idx.episodes[0].kind, "");
+    }
+
+    #[test]
+    fn parses_review_episode_kind() {
+        let json = r#"{
+            "textbook":{"title":"T","author":"A","pdfFile":"b.pdf","pageOffset":10},
+            "chapters":[],
+            "episodes":[{"id":"p15","title":"p15 习题课、复习课","videoFile":"v.mp4",
+                "transcriptFile":"t.json","durationSec":10.0,"segments":[],"kind":"review"}]}"#;
+        let idx = Index::from_json(json).unwrap();
+        assert_eq!(idx.episodes[0].kind, "review");
     }
 
     #[test]

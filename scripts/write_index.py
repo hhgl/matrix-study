@@ -104,9 +104,11 @@ def build(apply: bool) -> int:
         ep_id = ep["id"]
         dur = float(ep.get("durationSec") or 0)
         if re.search(r"习题课|复习课", ep.get("title", "")):
-            problems.append(f"{ep_id}: review session, removed from the section index")
+            problems.append(f"{ep_id}: review session, listed by episode (kind=review)")
             ep["segments"] = []
+            ep["kind"] = "review"
             continue
+        ep.pop("kind", None)
         sm = SMAP / f"{ep_id}.json"
         if not sm.exists():
             problems.append(f"{ep_id}: no section map, keeping old segments")

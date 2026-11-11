@@ -226,6 +226,14 @@ async function onSelectSection(sectionNumber: string) {
   await jumpToLocation(locs[0]);
 }
 
+/** 习题课/复习课: no section mapping, so jump to the episode start and keep the PDF. */
+async function onSelectReviewEpisode(episodeId: string) {
+  const ep = indexStore.episode(episodeId);
+  if (!ep) return;
+  trace(`-> review episode ${episodeId} @ 0s`);
+  await jumpToLocation({ episodeId, videoStart: 0, pdfPage: linkage.pdfPage });
+}
+
 async function jumpToLocation(loc: SectionLocation) {
   pendingPicker.value = null;
   trace(
@@ -321,6 +329,7 @@ async function reloadLlm() {
           <IndexTree
             :active-section="linkage.activeSection"
             @select="onSelectSection"
+            @select-episode="onSelectReviewEpisode"
           />
         </aside>
         <Divider

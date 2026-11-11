@@ -466,7 +466,8 @@
       "videoFile": "p07 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p07 习题课、第2章-内积空间与等距变换.mp4",
       "transcriptFile": "transcripts/p07 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p07 习题课、第2章-内积空间与等距变换_result.json",
       "durationSec": 9938.3,
-      "segments": []
+      "segments": [],
+      "kind": "review"
     },
     {
       "id": "p08",
@@ -767,7 +768,8 @@
       "videoFile": "p15 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p15 习题课、复习课.mp4",
       "transcriptFile": "transcripts/p15 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p15 习题课、复习课_result.json",
       "durationSec": 8643.7,
-      "segments": []
+      "segments": [],
+      "kind": "review"
     },
     {
       "id": "p16",
@@ -775,7 +777,8 @@
       "videoFile": "p16 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p16 习题课、复习课.mp4",
       "transcriptFile": "transcripts/p16 - 【工程矩阵理论 ⧸ 矩阵论】  22年 春季班 研究生课程（东南大学周建华教授主讲） p16 习题课、复习课_result.json",
       "durationSec": 8714.0,
-      "segments": []
+      "segments": [],
+      "kind": "review"
     }
   ]
 }

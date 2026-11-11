@@ -1,12 +1,26 @@
 <script setup lang="ts">
 // Left pane: chapter/section tree. Clicking a section emits its number; the
 // parent resolves episode/time via indexStore.sectionLocations().
+import { computed } from "vue";
 import { useIndexStore } from "../stores/index";
+import type { Episode } from "../lib/segmentQuery";
 
 defineProps<{ activeSection?: string }>();
-defineEmits<{ (e: "select", sectionNumber: string): void }>();
+defineEmits<{
+  (e: "select", sectionNumber: string): void;
+  // 习题课/复习课 have no section mapping; they are listed by episode instead.
+  (e: "select-episode", episodeId: string): void;
+}>();
 
 const indexStore = useIndexStore();
+const reviewEpisodes = computed(() =>
+  indexStore.episodes.filter((ep) => ep.kind === "review"),
+);
+
+function reviewLabel(ep: Episode): string {
+  const tail = ep.title.split(/p\d{2}\s+/).pop() ?? ep.title;
+  return `${ep.id} · ${tail.replace(/\.mp4$/, "").trim()}`;
+}
 </script>
 
 <template>
@@ -29,6 +43,23 @@ const indexStore = useIndexStore();
           <span class="section-number">{{ s.number }}</span>
           <span class="section-title">{{ s.title }}</span>
           <span class="section-page">p.{{ s.bookPage }}</span>
+        </li>
+      </ul>
+    </section>
+
+    <section v-if="reviewEpisodes.length" class="chapter" data-review-group>
+      <h2 class="chapter-title">
+        <span class="chapter-name">习题课 / 复习课</span>
+      </h2>
+      <ul class="section-list">
+        <li
+          v-for="ep in reviewEpisodes"
+          :key="ep.id"
+          class="section-item"
+          :data-review-episode="ep.id"
+          @click="$emit('select-episode', ep.id)"
+        >
+          <span class="section-title">{{ reviewLabel(ep) }}</span>
         </li>
       </ul>
     </section>
