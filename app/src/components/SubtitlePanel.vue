@@ -73,17 +73,14 @@ function formatClock(seconds: number): string {
 
 <style scoped>
 .subtitle-panel {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  max-height: 46%;
+  flex: 0 0 auto;
+  max-height: 42%;
+  min-height: 0;
   display: flex;
-  justify-content: flex-end;
-  pointer-events: none;
+  border-top: 1px solid rgba(148, 163, 184, 0.22);
+  background: #0b0e14;
 }
 .lines {
-  pointer-events: auto;
   width: 100%;
   max-height: 100%;
   overflow-y: auto;

@@ -477,14 +477,16 @@ async function reloadLlm() {
             </button>
           </div>
           <div v-if="videoSrc" class="video-stage">
-            <VideoPlayer
-              ref="videoPlayerRef"
-              :key="videoElKey"
-              :src="videoSrc"
-              :current-time="linkage.currentTime"
-              :playing="false"
-              @timeupdate="onTimeUpdate"
-            />
+            <div class="video-frame">
+              <VideoPlayer
+                ref="videoPlayerRef"
+                :key="videoElKey"
+                :src="videoSrc"
+                :current-time="linkage.currentTime"
+                :playing="false"
+                @timeupdate="onTimeUpdate"
+              />
+            </div>
             <SubtitlePanel
               :lines="subtitleLines"
               :time="linkage.currentTime"
@@ -711,7 +713,15 @@ body,
   color: #ff8080;
 }
 .video-stage {
-  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: #000;
+}
+/* Video keeps the whole area it can get; the subtitle panel below is a sibling,
+   so it never covers the picture. */
+.video-frame {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
@@ -719,7 +729,7 @@ body,
   justify-content: center;
   background: #000;
 }
-.video-stage :deep(.video-player) {
+.video-frame :deep(.video-player) {
   flex: 1 1 auto;
   min-height: 0;
 }
