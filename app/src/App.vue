@@ -471,9 +471,8 @@ async function reloadLlm() {
               📷 截取当前帧
             </button>
           </div>
-          <div class="video-stage">
+          <div v-if="videoSrc" class="video-stage">
             <VideoPlayer
-              v-if="videoSrc"
               ref="videoPlayerRef"
               :key="videoElKey"
               :src="videoSrc"
@@ -482,7 +481,6 @@ async function reloadLlm() {
               @timeupdate="onTimeUpdate"
             />
             <SubtitleCaption
-              v-if="videoSrc"
               :lines="subtitleLines"
               :time="linkage.currentTime"
               :visible="subtitlesOn"
