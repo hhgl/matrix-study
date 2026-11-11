@@ -122,7 +122,13 @@ pub fn build(home: &Path, ov: Option<&ManualOverride>) -> Vec<CatalogEntry> {
     }
 
     if let Some(ov) = ov {
-        if ov.enabled && !ov.base_url.trim().is_empty() && !ov.model.trim().is_empty() {
+        // An override without a token cannot authenticate; listing it would offer
+        // a model that always 401s.
+        if ov.enabled
+            && !ov.base_url.trim().is_empty()
+            && !ov.model.trim().is_empty()
+            && !ov.token.trim().is_empty()
+        {
             push(make_entry(
                 "manual",
                 if ov.provider_name.trim().is_empty() {
@@ -285,6 +291,25 @@ mod tests {
         assert_eq!(manual.option.model, "glm-4v");
         assert!(manual.option.vision);
         assert_eq!(manual.auth_token, "t");
+    }
+
+    #[test]
+    fn skips_a_manual_override_without_a_token() {
+        let (_d, home) = temp_home();
+        let ov = ManualOverride {
+            enabled: true,
+            base_url: "https://manual/api".into(),
+            model: "m".into(),
+            token: String::new(),
+            vision: false,
+            provider_name: "手动".into(),
+            failover: None,
+        };
+        let cat = build(&home, Some(&ov));
+        assert!(
+            cat.iter().all(|e| e.option.source != SOURCE_MANUAL),
+            "a tokenless entry would 401 when picked: {cat:?}"
+        );
     }
 
     #[test]

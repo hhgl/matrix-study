@@ -341,6 +341,7 @@ pub async fn chat(
     tokio::spawn(async move {
         let mut last_err: Option<String> = None;
         let mut any_succeeded = false;
+        let mut attempted: Vec<String> = Vec::new();
 
         'outer_attempt: for attempt in 0..max_attempts {
             let endpoint = {
@@ -353,6 +354,8 @@ pub async fn chat(
                     }
                 }
             };
+
+            attempted.push(format!("{}({})", endpoint.provider_name, endpoint.model));
 
             // If this isn't the first attempt, announce the switch to the UI.
             if attempt > 0 {
@@ -460,7 +463,11 @@ pub async fn chat(
             let _ = app.emit(
                 "chat://event",
                 ChatEvent::Error {
-                    message: format!("两个 provider 都不可用: {msg}"),
+                    message: format!(
+                        "回答失败（已尝试 {} 个 provider：{}）：{msg}",
+                        attempted.len(),
+                        attempted.join("、")
+                    ),
                 },
             );
         }

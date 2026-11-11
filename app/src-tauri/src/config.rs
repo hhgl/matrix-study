@@ -70,22 +70,35 @@ pub fn load_active_provider(home: &Path) -> Result<ActiveProvider, String> {
 /// token falls back to the ccSwitch token (so users can point at a different
 /// endpoint without re-entering a key).
 pub fn resolve_provider(ccswitch: ActiveProvider, ov: Option<ManualOverride>) -> ActiveProvider {
-    match ov {
-        Some(ov) if ov.enabled => ActiveProvider {
-            provider_name: if ov.provider_name.trim().is_empty() {
-                ccswitch.provider_name
-            } else {
-                ov.provider_name
-            },
-            base_url: ov.base_url,
-            model: ov.model,
-            auth_token: if ov.token.trim().is_empty() {
-                ccswitch.auth_token
-            } else {
-                ov.token
-            },
+    let Some(ov) = ov else {
+        return ccswitch;
+    };
+    if !ov.enabled || ov.base_url.trim().is_empty() || ov.model.trim().is_empty() {
+        return ccswitch;
+    }
+    let same_endpoint = ov.base_url.trim().trim_end_matches('/')
+        == ccswitch.base_url.trim().trim_end_matches('/');
+
+    // A token belongs to the endpoint that issued it. Borrowing ccSwitch's token
+    // for a *different* endpoint sends someone else's key to the wrong server and
+    // comes back as a 401 "API key format is incorrect" — the bug this guards.
+    let auth_token = if !ov.token.trim().is_empty() {
+        ov.token.clone()
+    } else if same_endpoint && !ccswitch.auth_token.trim().is_empty() {
+        ccswitch.auth_token.clone()
+    } else {
+        return ccswitch;
+    };
+
+    ActiveProvider {
+        provider_name: if ov.provider_name.trim().is_empty() {
+            ccswitch.provider_name
+        } else {
+            ov.provider_name
         },
-        _ => ccswitch,
+        base_url: ov.base_url,
+        model: ov.model,
+        auth_token,
     }
 }
 
@@ -156,6 +169,67 @@ mod tests {
         .unwrap();
         drop(conn);
         tmp
+    }
+
+    // --- resolve_provider: never mix a token from a different endpoint ---
+
+    fn ccswitch() -> ActiveProvider {
+        ActiveProvider {
+            provider_name: "MiniMax".into(),
+            base_url: "https://api.minimaxi.com/anthropic".into(),
+            model: "MiniMax-M3.1-Flash".into(),
+            auth_token: "minimax-token".into(),
+        }
+    }
+
+    fn ov(base_url: &str, model: &str, token: &str) -> ManualOverride {
+        ManualOverride {
+            enabled: true,
+            base_url: base_url.into(),
+            model: model.into(),
+            token: token.into(),
+            vision: true,
+            provider_name: "手动".into(),
+            failover: None,
+        }
+    }
+
+    #[test]
+    fn override_with_the_same_endpoint_reuses_the_ccswitch_token() {
+        let p = resolve_provider(
+            ccswitch(),
+            Some(ov("https://api.minimaxi.com/anthropic", "MiniMax-M2.7", "")),
+        );
+        assert_eq!(p.model, "MiniMax-M2.7");
+        assert_eq!(p.auth_token, "minimax-token", "same endpoint, token is valid");
+    }
+
+    #[test]
+    fn override_with_a_different_endpoint_and_no_token_is_ignored() {
+        // Sending the MiniMax token to ark is exactly the 401 seen in production.
+        let p = resolve_provider(
+            ccswitch(),
+            Some(ov(
+                "https://ark.cn-beijing.volces.com/api/coding",
+                "doubao-seed-2.0-lite",
+                "",
+            )),
+        );
+        assert_eq!(p, ccswitch(), "tokenless override for another endpoint must be ignored");
+    }
+
+    #[test]
+    fn override_with_a_token_is_used_verbatim() {
+        let p = resolve_provider(
+            ccswitch(),
+            Some(ov(
+                "https://ark.cn-beijing.volces.com/api/coding",
+                "ark-code-latest",
+                "ark-token",
+            )),
+        );
+        assert_eq!(p.base_url, "https://ark.cn-beijing.volces.com/api/coding");
+        assert_eq!(p.auth_token, "ark-token");
     }
 
     #[test]
@@ -287,19 +361,32 @@ mod tests {
     }
 
     #[test]
-    fn enabled_override_with_empty_token_falls_back_to_ccswitch_token() {
-        // Allows a user to override base_url/model while keeping ccSwitch's key.
-        let ov = ManualOverride {
+    fn enabled_override_with_empty_token_keeps_the_ccswitch_key_only_on_the_same_endpoint() {
+        // Same endpoint: the ccSwitch key is valid there, so reuse it.
+        let same = ManualOverride {
             enabled: true,
-            base_url: "https://manual/api".into(),
+            base_url: "https://ccswitch/api".into(),
             model: "gpt-4o".into(),
             token: "".into(),
             vision: true,
             provider_name: "Key from ccSwitch".into(),
             failover: None,
         };
-        let p = resolve_provider(base_provider(), Some(ov));
+        let p = resolve_provider(base_provider(), Some(same));
         assert_eq!(p.auth_token, "ccswitch-token");
-        assert_eq!(p.base_url, "https://manual/api");
+        assert_eq!(p.model, "gpt-4o");
+
+        // Different endpoint: borrowing the key is what caused a production 401.
+        let other = ManualOverride {
+            enabled: true,
+            base_url: "https://manual/api".into(),
+            model: "gpt-4o".into(),
+            token: String::new(),
+            vision: true,
+            provider_name: "Key from ccSwitch".into(),
+            failover: None,
+        };
+        let p = resolve_provider(base_provider(), Some(other));
+        assert_eq!(p, base_provider(), "must fall back instead of sending the wrong key");
     }
 }

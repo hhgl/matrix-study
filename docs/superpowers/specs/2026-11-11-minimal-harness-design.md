@@ -397,3 +397,21 @@ enum ChatEvent {
 - 前端：chat store 把 citations 挂到最后一条 assistant 消息；ChatPanel 渲染 `[1] §1.2 · 12:34 · p.31` chip，点击由 App.vue 调 `jumpToLocation` 跳视频+PDF
 - 实测检索：`满秩分解` → §0.2 p.17；`若当标准形` → §3.4 p.108；`内积空间` → §2.1 p.67
 - 测试：Rust 161 项（新增 18：分块 9 / 索引检索 5 / 服务索引 4），前端 195 项（新增 4：引用事件 2 / chip 2）
+
+### 401 故障排查（2026-11-11）
+
+现象：问答返回 `两个 provider 都不可用: HTTP 401 ... The API key format is incorrect`（方舟 request id）。
+
+根因（三个叠加）：
+1. `settings.json` 的手动覆盖是**启用**状态，但 `token` 是空字符串
+2. `resolve_provider` 在 override 没 token 时会**借用 ccSwitch 的 token**——而那份 token 属于 MiniMax，
+   却被发到方舟端点，于是 401"API key 格式不正确"
+3. 即便填对方舟 coding 套餐的 key，`doubao-seed-2.0-lite` 也**不在该套餐内**（实测 404 UnsupportedModel），
+   同一 key 用 `ark-code-latest` 正常
+
+修复：
+- `resolve_provider`：token 只在与 override **同端点**时复用；不同端点且无 token → 整体忽略 override、回落 ccSwitch
+  （附回归测试，旧测试编码的正是 bug 行为，已改写）
+- `catalog`：无 token 的手动条目不再出现在模型选择器里（选了必 401）
+- 失败信息改为列出**实际尝试过的 provider 与模型**：`回答失败（已尝试 2 个 provider：…）：<原始错误>`
+- 清理用户配置：备份 `settings.json.bad-override.bak` 后把 `enabled` 置 false，回落 ccSwitch 当前 MiniMax
