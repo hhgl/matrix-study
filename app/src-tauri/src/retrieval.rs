@@ -444,6 +444,20 @@ mod tests {
     }
 
     #[test]
+    fn returns_nothing_when_every_hit_is_noise() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::SessionStore::open(dir.path().join("t.db")).unwrap();
+        // Only shares the generic "工程" bigram with the question; must not be quoted.
+        replace_index(
+            store.conn(),
+            &chunk_segments("p01", &[(0.0, 30.0, "工程矩阵理论的课程安排".to_string())]),
+        )
+        .unwrap();
+        let hits = search(store.conn(), "工程应用有什么场景", 5).unwrap();
+        assert!(hits.is_empty(), "noise must not be quoted: {hits:?}");
+    }
+
+    #[test]
     fn a_short_query_still_matches_one_term() {
         let dir = tempfile::tempdir().unwrap();
         let store = crate::store::SessionStore::open(dir.path().join("t.db")).unwrap();

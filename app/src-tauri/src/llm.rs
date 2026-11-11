@@ -365,6 +365,21 @@ mod tests {
     }
 
     #[test]
+    fn omits_the_quotation_block_when_nothing_was_retrieved() {
+        let b = body(
+            &ChatInput {
+                question: "工程应用有什么场景".into(),
+                retrieved: Vec::new(),
+                ..Default::default()
+            },
+            false,
+        );
+        let text = b["messages"][0]["content"][0]["text"].as_str().unwrap();
+        assert!(!text.contains("【课程资料片段】"), "{text}");
+        assert_eq!(text, "工程应用有什么场景");
+    }
+
+    #[test]
     fn quotes_retrieved_passages_with_numbered_markers() {
         let hit = crate::retrieval::SearchHit {
             chunk: crate::retrieval::Chunk {

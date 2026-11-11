@@ -426,3 +426,11 @@ enum ChatEvent {
   返回 `unknown model`。归一化现在放在 `config::normalize_model`，激活 provider / 手动覆盖 / failover
   三条路径全部经过它（之前只有模型目录剥了后缀，聊天仍会 400）
 - 测试：Rust 172 项（+7：校验 4 / 连接目标 2 / 归一化 1）、前端 200 项（+5 设置面板）
+
+### 检索空窗策略（2026-11-11 审定）
+
+按评审决定：**过滤后没有证据就不给模型片段**，不做"覆盖率不足也硬塞 N 条"的降级。
+两条约束已用测试锁住：
+- `retrieval::search` 在所有命中都被判为噪音时返回空（`returns_nothing_when_every_hit_is_noise`）
+- `llm::build_request_body` 在 `retrieved` 为空时不得输出 `【课程资料片段】` 块
+  （`omits_the_quotation_block_when_nothing_was_retrieved`）
