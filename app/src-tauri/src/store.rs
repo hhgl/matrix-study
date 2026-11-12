@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -96,11 +96,16 @@ impl SessionStore {
         if version == 0 {
             migrate(&conn)?;
             migrate_v3(&conn)?;
+            migrate_v4(&conn)?;
         } else if version == 1 {
             migrate_v2(&conn)?;
             migrate_v3(&conn)?;
+            migrate_v4(&conn)?;
         } else if version == 2 {
             migrate_v3(&conn)?;
+            migrate_v4(&conn)?;
+        } else if version == 3 {
+            migrate_v4(&conn)?;
         } else if version != SCHEMA_VERSION {
             return Err(format!(
                 "unsupported schema version {version} (expected {SCHEMA_VERSION})"
@@ -142,14 +147,14 @@ impl SessionStore {
             .map_err(e)
     }
 
-    pub fn create_session(&mut self, title: &str) -> Result<String, String> {
+    pub fn create_session(&mut self, course_id: &str, title: &str) -> Result<String, String> {
         let id = new_id("s");
         let ts = next_stamp(&self.conn)?;
         self.conn
             .execute(
-                "INSERT INTO sessions (id, title, episode_id, created_at, updated_at)
-                 VALUES (?1, ?2, NULL, ?3, ?3)",
-                params![id, title, ts],
+                "INSERT INTO sessions (id, title, episode_id, course_id, created_at, updated_at)
+                 VALUES (?1, ?2, NULL, ?3, ?4, ?4)",
+                params![id, title, course_id, ts],
             )
             .map_err(e)?;
         Ok(id)
@@ -223,12 +228,13 @@ impl SessionStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(e)
     }
 
-    pub fn latest_session(&self) -> Result<Option<Session>, String> {
+    pub fn latest_session(&self, course_id: &str) -> Result<Option<Session>, String> {
         self.conn
             .query_row(
                 "SELECT id, title, episode_id, created_at, updated_at
-                   FROM sessions ORDER BY updated_at DESC, created_at DESC LIMIT 1",
-                [],
+                   FROM sessions WHERE course_id = ?1
+                  ORDER BY updated_at DESC, created_at DESC LIMIT 1",
+                params![course_id],
                 |row| {
                     Ok(Session {
                         id: row.get(0)?,
@@ -438,6 +444,22 @@ fn next_stamp(conn: &Connection) -> Result<i64, String> {
 
 /// v2: course-material search index (chunks + FTS5 over bigrams) and a tiny
 /// key/value table for the index source signature.
+/// v4: conversations belong to a course package, so switching courses does not
+/// resurface the previous course's Q&A. Pre-existing sessions are attributed to
+/// the migrated default course (their content is exactly that course's).
+fn migrate_v4(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        r#"
+        BEGIN;
+        ALTER TABLE sessions ADD COLUMN course_id TEXT NOT NULL DEFAULT 'matrix-theory';
+        CREATE INDEX IF NOT EXISTS idx_sessions_course ON sessions(course_id, updated_at);
+        PRAGMA user_version = 4;
+        COMMIT;
+        "#,
+    )
+    .map_err(e)
+}
+
 /// v3: chunks belong to a course package, so switching courses can still
 /// search the right material.
 fn migrate_v3(conn: &Connection) -> Result<(), String> {
@@ -546,9 +568,9 @@ mod tests {
     #[test]
     fn create_session_returns_id_and_is_retrievable() {
         let (_d, mut s) = store();
-        let id = s.create_session("讲讲若当标准形").unwrap();
+        let id = s.create_session("matrix-theory", "讲讲若当标准形").unwrap();
         assert!(!id.is_empty());
-        let latest = s.latest_session().unwrap().expect("latest session");
+        let latest = s.latest_session("matrix-theory").unwrap().expect("latest session");
         assert_eq!(latest.id, id);
         assert_eq!(latest.title, "讲讲若当标准形");
     }
@@ -556,7 +578,7 @@ mod tests {
     #[test]
     fn appends_messages_in_order_and_reads_back() {
         let (_d, mut s) = store();
-        let id = s.create_session("s").unwrap();
+        let id = s.create_session("matrix-theory", "s").unwrap();
         s.append_message(&id, "user", "什么是分块矩阵？", None, None).unwrap();
         s.append_message(&id, "assistant", "把矩阵分成若干小块。", None, None).unwrap();
         s.append_message(&id, "user", "再举个例子。", None, None).unwrap();
@@ -572,18 +594,18 @@ mod tests {
     #[test]
     fn latest_session_prefers_most_recently_touched() {
         let (_d, mut s) = store();
-        let first = s.create_session("first").unwrap();
-        let second = s.create_session("second").unwrap();
-        assert_eq!(s.latest_session().unwrap().unwrap().id, second);
+        let first = s.create_session("matrix-theory", "first").unwrap();
+        let second = s.create_session("matrix-theory", "second").unwrap();
+        assert_eq!(s.latest_session("matrix-theory").unwrap().unwrap().id, second);
         // touching the older session makes it the latest again
         s.append_message(&first, "user", "hi", None, None).unwrap();
-        assert_eq!(s.latest_session().unwrap().unwrap().id, first);
+        assert_eq!(s.latest_session("matrix-theory").unwrap().unwrap().id, first);
     }
 
     #[test]
     fn images_and_citations_roundtrip_as_json() {
         let (_d, mut s) = store();
-        let id = s.create_session("s").unwrap();
+        let id = s.create_session("matrix-theory", "s").unwrap();
         s.append_message(&id, "user", "看图", Some(r#"["img/a.png"]"#), None).unwrap();
         s.append_message(&id, "assistant", "好", None, Some(r#"[{"episodeId":"p03","videoStart":20}]"#)).unwrap();
         let msgs = s.load_messages(&id).unwrap();
@@ -600,7 +622,7 @@ mod tests {
     #[test]
     fn message_count_reports_what_was_written() {
         let (_d, mut s) = store();
-        let id = s.create_session("s").unwrap();
+        let id = s.create_session("matrix-theory", "s").unwrap();
         s.append_message(&id, "user", "a", None, None).unwrap();
         s.append_message(&id, "user", "b", None, None).unwrap();
         assert_eq!(s.message_count(&id).unwrap(), 2);
@@ -609,10 +631,10 @@ mod tests {
     #[test]
     fn recalls_past_messages_across_sessions() {
         let (_d, mut s) = store();
-        let old = s.create_session("若当标准形").unwrap();
+        let old = s.create_session("matrix-theory", "若当标准形").unwrap();
         s.append_message(&old, "user", "若当标准形怎么求？", None, None).unwrap();
         s.append_message(&old, "assistant", "先求特征值再看特征向量个数", None, None).unwrap();
-        let other = s.create_session("范数").unwrap();
+        let other = s.create_session("matrix-theory", "范数").unwrap();
         s.append_message(&other, "user", "矩阵范数怎么算", None, None).unwrap();
 
         let hits = s
@@ -633,7 +655,7 @@ mod tests {
     #[test]
     fn recall_of_unrelated_terms_returns_nothing() {
         let (_d, mut s) = store();
-        let id = s.create_session("s").unwrap();
+        let id = s.create_session("matrix-theory", "s").unwrap();
         s.append_message(&id, "user", "矩阵的分块", None, None).unwrap();
         assert!(s.search_message_history(&["范数".into(), "相容".into()], None, 5).unwrap().is_empty());
     }
@@ -641,7 +663,7 @@ mod tests {
     #[test]
     fn stores_and_reads_back_compactions() {
         let (_d, mut s) = store();
-        let id = s.create_session("s").unwrap();
+        let id = s.create_session("matrix-theory", "s").unwrap();
         s.append_message(&id, "user", "q1", None, None).unwrap();
         s.append_message(&id, "assistant", "a1", None, None).unwrap();
         assert!(s.latest_compaction(&id).unwrap().is_none());
@@ -659,7 +681,7 @@ mod tests {
     #[test]
     fn messages_after_returns_only_the_tail() {
         let (_d, mut s) = store();
-        let id = s.create_session("s").unwrap();
+        let id = s.create_session("matrix-theory", "s").unwrap();
         for i in 0..4 {
             s.append_message(&id, "user", &format!("m{i}"), None, None).unwrap();
         }

@@ -6,6 +6,7 @@ import { ref, computed, watch, onMounted, onBeforeUnmount } from "vue";
 import { useIndexStore } from "./stores/index";
 import { useLinkageStore } from "./stores/linkage";
 import { useChatStore } from "./stores/chat";
+import { useCoursesStore } from "./stores/courses";
 import { useSplitLayout } from "./composables/useSplitLayout";
 import IndexTree from "./components/IndexTree.vue";
 import PdfViewer from "./components/PdfViewer.vue";
@@ -15,6 +16,8 @@ import Divider from "./components/Divider.vue";
 import EpisodePicker from "./components/EpisodePicker.vue";
 import type { Citation } from "./api";
 import ModelPicker from "./components/ModelPicker.vue";
+import CourseSwitcher from "./components/CourseSwitcher.vue";
+import AddCourseDialog from "./components/AddCourseDialog.vue";
 import SettingsPanel from "./components/SettingsPanel.vue";
 import SubtitlePanel from "./components/SubtitlePanel.vue";
 import { loadTranscriptLines, type SubtitleLine } from "./api";
@@ -30,6 +33,7 @@ import { cropCanvasToPng, blobToBase64 } from "./lib/cropCanvas";
 const indexStore = useIndexStore();
 const linkage = useLinkageStore();
 const chat = useChatStore();
+const courses = useCoursesStore();
 const layout = useSplitLayout();
 
 // The workspace wraps (top row + bottom divider + chat pane). Its height is
@@ -51,6 +55,7 @@ const pdfSrc = ref("");
 const videoSrc = ref("");
 const videoElKey = ref(0); // forces the <video> element to reload on episode change
 const settingsOpen = ref(false);
+const courseDialogOpen = ref(false);
 
 // ---- subtitles ----------------------------------------------------------
 // The teacher's accent is hard to follow, so the transcript can be shown over
@@ -234,22 +239,53 @@ onMounted(async () => {
   if (workspaceRef.value) resizeObserver.observe(workspaceRef.value);
   if (panesRef.value) resizeObserver.observe(panesRef.value);
 
+  await courses.load().catch((e) => {
+    loadError.value = e instanceof Error ? e.message : String(e);
+    reportError("app", `course library failed: ${loadError.value}`);
+  });
+  await loadCourseContent();
+});
+
+/** Loads everything that belongs to the active course package. */
+async function loadCourseContent() {
+  loadError.value = "";
+  videoSrc.value = "";
+  pdfSrc.value = "";
   try {
-    trace("App mounted, loading index...");
+    trace("loading course content...");
     await indexStore.load();
     if (indexStore.index) {
       trace(`index loaded: ${indexStore.index.episodes.length} episodes`);
       linkage.bindIndex(indexStore.index);
+      const pdfFile = indexStore.index.textbook.pdfFile;
+      if (pdfFile) {
+        trace(`resolving PDF asset: ${pdfFile}`);
+        pdfSrc.value = await resolveAsset("pdf", pdfFile);
+        trace(`PDF asset URL: ${pdfSrc.value}`);
+      }
     }
-    const pdfFile = indexStore.index!.textbook.pdfFile;
-    trace(`resolving PDF asset: ${pdfFile}`);
-    pdfSrc.value = await resolveAsset("pdf", pdfFile);
-    trace(`PDF asset URL: ${pdfSrc.value}`);
   } catch (e) {
     loadError.value = e instanceof Error ? e.message : String(e);
     reportError("app", `startup failed: ${loadError.value}`);
   }
-});
+}
+
+/** Switching course: forget the previous course's conversation and content. */
+async function onCourseSwitched() {
+  chat.clear();
+  subtitleLines.value = [];
+  await loadCourseContent();
+}
+
+async function onCourseAdded(course: { id: string }) {
+  courseDialogOpen.value = false;
+  try {
+    await courses.switchTo(course.id);
+  } catch {
+    // The store records the error; content reload will still show the current course.
+  }
+  await onCourseSwitched();
+}
 
 // Keep the subtitle row sized to the actual video area (window resize, pane
 // drags, subtitle toggle, episode change with a different aspect ratio).
@@ -395,9 +431,10 @@ async function reloadLlm() {
 <template>
   <div class="app">
     <header class="titlebar">
-      <span class="app-title">工程矩阵理论 · 学习</span>
+      <span class="app-title">{{ courses.active?.title ?? "课程" }}</span>
       <span v-if="linkage.followMode" class="badge follow-on">跟随模式</span>
       <span v-else class="badge follow-off">已暂停跟随</span>
+      <CourseSwitcher @switched="onCourseSwitched" @add="courseDialogOpen = true" />
       <ModelPicker />
       <button
         class="settings-btn"
@@ -416,6 +453,11 @@ async function reloadLlm() {
         :visible="settingsOpen"
         :current="llm.config.value"
         @close="settingsOpen = false"
+      />
+      <AddCourseDialog
+        :visible="courseDialogOpen"
+        @close="courseDialogOpen = false"
+        @added="onCourseAdded"
       />
       <span
         class="layout-readout"

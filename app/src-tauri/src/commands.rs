@@ -162,7 +162,7 @@ fn load_session_view(state: &AppState, session_id: Option<&str>) -> Result<Sessi
     let store = state.open_store()?;
     let session = match session_id {
         Some(id) => store.session(id)?,
-        None => store.latest_session()?,
+        None => store.latest_session(&state.course().id)?,
     };
     let Some(session) = session else {
         return Ok(SessionView {
@@ -309,7 +309,7 @@ fn prepare_turn(state: &AppState, request: ChatRequest) -> Result<(String, ChatI
     let mut store = state.open_store()?;
     let session_id = match request.session_id.as_deref() {
         Some(id) if store.session(id)?.is_some() => id.to_string(),
-        _ => store.create_session(&session_title(&request.question))?,
+        _ => store.create_session(&state.course().id, &session_title(&request.question))?,
     };
     // Only the post-compaction tail is replayed verbatim; older turns live on as
     // a summary (their originals stay in the DB and remain searchable).
@@ -568,7 +568,7 @@ mod tests {
     fn session_view_restores_the_latest_conversation() {
         let (_dir, state) = state_with_temp_store();
         let mut store = state.open_store().unwrap();
-        let id = store.create_session("讲讲若当标准形").unwrap();
+        let id = store.create_session("matrix-theory", "讲讲若当标准形").unwrap();
         store.append_message(&id, "user", "什么是若当标准形？", None, None).unwrap();
         store.append_message(&id, "assistant", "一种相似标准形。", None, None).unwrap();
 
@@ -667,7 +667,7 @@ mod tests {
         // An older conversation about 若当标准形
         let old = {
             let mut store = state.open_store().unwrap();
-            let id = store.create_session("若当标准形").unwrap();
+            let id = store.create_session("matrix-theory", "若当标准形").unwrap();
             store.append_message(&id, "user", "若当标准形怎么求？", None, None).unwrap();
             store
                 .append_message(&id, "assistant", "先求特征值再看特征向量个数", None, None)

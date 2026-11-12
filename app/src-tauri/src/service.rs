@@ -1131,7 +1131,7 @@ mod tests {
 
     fn seed_long_session(f: &Fixture, turns: usize, chars: usize) -> String {
         let mut store = f.state.open_store().unwrap();
-        let id = store.create_session("长会话").unwrap();
+        let id = store.create_session("matrix-theory", "长会话").unwrap();
         for i in 0..turns {
             let role = if i % 2 == 0 { "user" } else { "assistant" };
             store
@@ -1144,7 +1144,7 @@ mod tests {
     #[test]
     fn compaction_candidate_appears_only_when_history_exceeds_the_budget() {
         let f = setup();
-        let small = f.state.open_store().unwrap().create_session("短").unwrap();
+        let small = f.state.open_store().unwrap().create_session("matrix-theory", "短").unwrap();
         {
             let mut store = f.state.open_store().unwrap();
             store.append_message(&small, "user", "你好", None, None).unwrap();

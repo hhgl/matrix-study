@@ -1,0 +1,125 @@
+// Course packages store. The backend library is the source of truth; this
+// store keeps the list/active course for the UI and performs the switch. The
+// backend adapter is injected so the store is unit-testable without Tauri.
+
+import { defineStore } from "pinia";
+import {
+  listCourses as apiListCourses,
+  scanCourse as apiScanCourse,
+  addCourse as apiAddCourse,
+  switchCourse as apiSwitchCourse,
+  removeCourse as apiRemoveCourse,
+  type Course,
+  type CourseLibrary,
+  type CourseScan,
+} from "../api";
+
+export interface CoursesBackend {
+  listCourses: () => Promise<CourseLibrary>;
+  scanCourse: (path: string) => Promise<CourseScan>;
+  addCourse: (
+    path: string,
+    title?: string | null,
+    instructor?: string | null,
+  ) => Promise<Course>;
+  switchCourse: (id: string) => Promise<Course>;
+  removeCourse: (id: string) => Promise<void>;
+}
+
+function defaultBackend(): CoursesBackend {
+  return {
+    listCourses: apiListCourses,
+    scanCourse: apiScanCourse,
+    addCourse: apiAddCourse,
+    switchCourse: apiSwitchCourse,
+    removeCourse: apiRemoveCourse,
+  };
+}
+
+interface CoursesState {
+  backend: CoursesBackend;
+  activeCourseId: string;
+  courses: Course[];
+  loading: boolean;
+  error: string;
+}
+
+export const useCoursesStore = defineStore("courses", {
+  state: (): CoursesState => ({
+    backend: defaultBackend(),
+    activeCourseId: "",
+    courses: [],
+    loading: false,
+    error: "",
+  }),
+
+  getters: {
+    active(state): Course | undefined {
+      return (
+        state.courses.find((c) => c.id === state.activeCourseId) ??
+        state.courses[0]
+      );
+    },
+  },
+
+  actions: {
+    /** Replaces the backend adapter (tests call this; production leaves it). */
+    bindBackend(backend: CoursesBackend) {
+      this.backend = backend;
+    },
+
+    async load() {
+      this.loading = true;
+      try {
+        const lib = await this.backend.listCourses();
+        this.courses = lib.courses;
+        this.activeCourseId = lib.activeCourseId;
+        this.error = "";
+      } catch (e) {
+        this.error = e instanceof Error ? e.message : String(e);
+        throw e;
+      } finally {
+        this.loading = false;
+      }
+    },
+
+    /** Switches the active course; the caller reloads course content. */
+    async switchTo(id: string): Promise<Course> {
+      if (id === this.activeCourseId) {
+        const current = this.active;
+        if (current) return current;
+      }
+      this.loading = true;
+      try {
+        const course = await this.backend.switchCourse(id);
+        this.activeCourseId = course.id;
+        this.error = "";
+        return course;
+      } catch (e) {
+        this.error = e instanceof Error ? e.message : String(e);
+        throw e;
+      } finally {
+        this.loading = false;
+      }
+    },
+
+    async add(
+      path: string,
+      title?: string | null,
+      instructor?: string | null,
+    ): Promise<Course> {
+      const course = await this.backend.addCourse(path, title, instructor);
+      await this.load();
+      return course;
+    },
+
+    async remove(id: string) {
+      await this.backend.removeCourse(id);
+      await this.load();
+    },
+
+    async scan(path: string): Promise<CourseScan> {
+      return this.backend.scanCourse(path);
+    },
+  },
+});

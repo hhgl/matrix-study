@@ -42,6 +42,62 @@ export interface ChatRequest {
   images?: ChatImage[];
 }
 
+/** One course package: its own videos, PDF, transcripts and index. */
+export interface Course {
+  id: string;
+  title: string;
+  instructor: string;
+  path: string;
+  dataDir?: string | null;
+  transcriptDir?: string | null;
+  pageOffset: number;
+}
+
+/** The persisted list of course packages plus the active one. */
+export interface CourseLibrary {
+  activeCourseId: string;
+  courses: Course[];
+}
+
+/** What a directory offers, shown before adding it as a course. */
+export interface CourseScan {
+  path: string;
+  title: string;
+  videos: string[];
+  pdf: string | null;
+  transcriptFiles: number;
+  hasIndex: boolean;
+  hasCourseware: boolean;
+}
+
+export function listCourses(): Promise<CourseLibrary> {
+  return invoke<CourseLibrary>("list_courses");
+}
+
+export function scanCourse(path: string): Promise<CourseScan> {
+  return invoke<CourseScan>("scan_course", { path });
+}
+
+export function addCourse(
+  path: string,
+  title?: string | null,
+  instructor?: string | null,
+): Promise<Course> {
+  return invoke<Course>("add_course", {
+    path,
+    title: title ?? null,
+    instructor: instructor ?? null,
+  });
+}
+
+export function switchCourse(id: string): Promise<Course> {
+  return invoke<Course>("switch_course", { id });
+}
+
+export function removeCourse(id: string): Promise<void> {
+  return invoke<void>("remove_course", { id });
+}
+
 /** One switchable model, from the backend catalog (ccSwitch + manual + failover). */
 export interface ModelOption {
   id: string;
