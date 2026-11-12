@@ -536,6 +536,45 @@ pub async fn chat(
 
 #[cfg(test)]
 mod tests {
+
+    /// Guards a mistake we made twice: adding a `#[tauri::command]` but
+    /// forgetting to put it in `invoke_handler!`, which the frontend only
+    /// notices at runtime as "command not found".
+    #[test]
+    fn every_tauri_command_is_registered() {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let commands = std::fs::read_to_string(manifest.join("src/commands.rs")).unwrap();
+        let lib = std::fs::read_to_string(manifest.join("src/lib.rs")).unwrap();
+
+        let mut missing = Vec::new();
+        let mut lines = commands.lines().peekable();
+        while let Some(line) = lines.next() {
+            if !line.trim_start().starts_with("#[tauri::command]") {
+                continue;
+            }
+            // Skip attributes between `#[tauri::command]` and the signature.
+            while let Some(next) = lines.next() {
+                let next = next.trim_start();
+                if next.starts_with('#') || next.is_empty() {
+                    continue;
+                }
+                if let Some(name) = next
+                    .strip_prefix("pub async fn ")
+                    .or_else(|| next.strip_prefix("pub fn "))
+                    .and_then(|rest| rest.split(['(', '<']).next())
+                    .map(str::trim)
+                {
+                    if !lib.contains(&format!("commands::{name}")) {
+                        missing.push(name.to_string());
+                    }
+                }
+                break;
+            }
+        }
+        missing.sort();
+        assert_eq!(missing, Vec::<String>::new());
+    }
+
     use super::*;
 
     #[test]
