@@ -29,6 +29,10 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: (...a: unknown[]) => openFolder(...a),
 }));
 
+vi.mock("@tauri-apps/plugin-opener", () => ({
+  openUrl: (...a: unknown[]) => openUrl(...a),
+}));
+
 const listCourses = vi.fn();
 
 const PREVIEW = {
@@ -37,9 +41,14 @@ const PREVIEW = {
     { index: 1, title: "第1讲", durationSec: 3600 },
     { index: 2, title: "第2讲", durationSec: 3000 },
   ],
+  description: "教材：《工程矩阵理论》第二版",
+  textbookHints: ["教材：《工程矩阵理论》第二版"],
+  links: ["https://pan.example.com/s/abc"],
 };
 const probeBilibili = vi.fn();
 const importBilibili = vi.fn();
+const attachTextbook = vi.fn();
+const openUrl = vi.fn();
 const onBilibiliProgress = vi.fn();
 const scanCourse = vi.fn();
 const addCourse = vi.fn();
@@ -53,6 +62,7 @@ vi.mock("../api", async (importOriginal) => {
     addCourse: (...a: unknown[]) => addCourse(...a),
     probeBilibili: (...a: unknown[]) => probeBilibili(...a),
     importBilibili: (...a: unknown[]) => importBilibili(...a),
+    attachTextbook: (...a: unknown[]) => attachTextbook(...a),
     onBilibiliProgress: (...a: unknown[]) => onBilibiliProgress(...a),
   };
 });
@@ -68,6 +78,8 @@ beforeEach(() => {
   addCourse.mockReset().mockResolvedValue(COURSE);
   probeBilibili.mockReset().mockResolvedValue(PREVIEW);
   importBilibili.mockReset().mockResolvedValue(COURSE);
+  attachTextbook.mockReset().mockResolvedValue(COURSE);
+  openUrl.mockReset().mockResolvedValue(undefined);
   onBilibiliProgress.mockReset().mockResolvedValue(() => {});
 });
 
@@ -189,6 +201,38 @@ describe("AddCourseDialog", () => {
     const w = mountDialog();
     const button = w.find("[data-action='import-bilibili']");
     expect(button.attributes("disabled")).toBeDefined();
+  });
+
+  it("shows the textbook the description mentions and searches for it", async () => {
+    const w = mountDialog();
+    await w.find("[data-role='bilibili-url']").setValue("https://www.bilibili.com/video/BV1xx");
+    await w.find("[data-action='probe-bilibili']").trigger("click");
+    await flushPromises();
+
+    const hints = w.find("[data-role='bilibili-hints']").text();
+    expect(hints).toContain("工程矩阵理论");
+
+    await w.find("[data-action='search-textbook']").trigger("click");
+    expect(openUrl).toHaveBeenCalledWith(
+      expect.stringContaining("bing.com/search"),
+    );
+  });
+
+  it("attaches a chosen textbook PDF after downloading", async () => {
+    const w = mountDialog();
+    await w.find("[data-role='bilibili-url']").setValue("https://www.bilibili.com/video/BV1xx");
+    await w.find("[data-action='probe-bilibili']").trigger("click");
+    await flushPromises();
+
+    openFolder.mockResolvedValue("/media/book.pdf");
+    await w.find("[data-action='pick-bilibili-pdf']").trigger("click");
+    await flushPromises();
+    const pdf = w.find("[data-role='bilibili-pdf']").element as HTMLInputElement;
+    expect(pdf.value).toBe("/media/book.pdf");
+
+    await w.find("[data-action='import-bilibili']").trigger("click");
+    await flushPromises();
+    expect(attachTextbook).toHaveBeenCalledWith("new-course", "/media/book.pdf");
   });
 
   it("emits close from the cancel button", async () => {

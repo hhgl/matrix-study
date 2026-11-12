@@ -76,7 +76,8 @@ pub fn run() {
             commands::remove_course,
             commands::auto_chapters,
             commands::probe_bilibili,
-            commands::import_bilibili
+            commands::import_bilibili,
+            commands::attach_textbook
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -3,10 +3,12 @@
 // transcripts / index), then register it as a course package.
 import { computed, ref, watch } from "vue";
 import { open } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { useCoursesStore } from "../stores/courses";
 import {
   probeBilibili,
   importBilibili,
+  attachTextbook,
   onBilibiliProgress,
   type BilibiliPreview,
   type Course,
@@ -30,6 +32,7 @@ const probing = ref(false);
 const importing = ref(false);
 const biliPercent = ref(0);
 const biliStage = ref("");
+const biliPdf = ref("");
 const adding = ref(false);
 const error = ref("");
 
@@ -52,6 +55,7 @@ watch(
     importing.value = false;
     biliPercent.value = 0;
     biliStage.value = "";
+    biliPdf.value = "";
   },
 );
 
@@ -137,6 +141,27 @@ async function pickBiliBase() {
   if (target) biliBase.value = target;
 }
 
+async function pickPdf() {
+  const picked = await open({
+    multiple: false,
+    title: "选择教材 PDF",
+    filters: [{ name: "PDF", extensions: ["pdf"] }],
+  });
+  const target = Array.isArray(picked) ? picked[0] : picked;
+  if (target) biliPdf.value = target;
+}
+
+function searchForTextbook() {
+  const hint = biliPreview.value?.textbookHints[0] ?? biliPreview.value?.title ?? "";
+  if (!hint) return;
+  void openUrl(`https://www.bing.com/search?q=${encodeURIComponent(`${hint} pdf`)}`);
+}
+
+function openFirstLink() {
+  const link = biliPreview.value?.links[0];
+  if (link) void openUrl(link);
+}
+
 async function doImport() {
   if (!biliPreview.value || importing.value) return;
   importing.value = true;
@@ -159,7 +184,13 @@ async function doImport() {
       biliBase.value.trim() || null,
       biliTitle.value.trim() || null,
     );
-    emit("added", course);
+    if (biliPdf.value.trim()) {
+      biliStage.value = "复制教材";
+      const updated = await attachTextbook(course.id, biliPdf.value.trim());
+      emit("added", updated);
+    } else {
+      emit("added", course);
+    }
   } catch (e) {
     error.value = message(e);
   } finally {
@@ -255,6 +286,44 @@ async function submit() {
             data-role="bilibili-title"
             :disabled="importing"
           />
+        </div>
+        <div v-if="biliPreview?.textbookHints.length" class="bili-hints" data-role="bilibili-hints">
+          <p class="label">简介里提到的教材</p>
+          <ul class="hint-list">
+            <li v-for="hint in biliPreview.textbookHints" :key="hint">{{ hint }}</li>
+          </ul>
+          <div class="row">
+            <button type="button" class="ghost" data-action="search-textbook" @click="searchForTextbook">
+              搜索这本书的 PDF
+            </button>
+            <button
+              v-if="biliPreview.links.length"
+              type="button"
+              class="ghost"
+              data-action="open-bilibili-link"
+              @click="openFirstLink"
+            >
+              打开简介里的链接
+            </button>
+          </div>
+        </div>
+        <div class="row">
+          <input
+            :value="biliPdf"
+            type="text"
+            readonly
+            placeholder="教材 PDF（可选，选好后下载完成时自动挂上）"
+            data-role="bilibili-pdf"
+          />
+          <button
+            type="button"
+            class="secondary"
+            :disabled="importing"
+            data-action="pick-bilibili-pdf"
+            @click="pickPdf"
+          >
+            选择 PDF…
+          </button>
         </div>
         <p v-if="importing" class="bili-progress" data-role="bilibili-progress">
           <span>{{ biliStage }}</span>
@@ -407,6 +476,24 @@ async function submit() {
 .bili-preview strong {
   color: var(--fg);
   font-weight: 500;
+}
+.bili-hints {
+  margin: 0 0 10px;
+}
+.bili-hints .label {
+  margin: 0 0 4px;
+  color: var(--fg-dim);
+  font-size: 11px;
+}
+.hint-list {
+  margin: 0 0 8px;
+  padding-left: 16px;
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.hint-list li {
+  word-break: break-all;
 }
 .bili-progress {
   display: flex;

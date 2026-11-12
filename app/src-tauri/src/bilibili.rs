@@ -28,6 +28,12 @@ pub struct PreviewEpisode {
 pub struct Preview {
     pub title: String,
     pub episodes: Vec<PreviewEpisode>,
+    /// The video/collection description — authors usually name the textbook here.
+    pub description: String,
+    /// Lines of the description that look like textbook references.
+    pub textbook_hints: Vec<String>,
+    /// Links found in the description (cloud drives, publisher pages, …).
+    pub links: Vec<String>,
 }
 
 /// Parses `yt-dlp -J` output. A single video has no `entries`; a multi-part
@@ -64,6 +70,14 @@ pub fn parse_preview(json: &str) -> Result<Preview, String> {
             duration_sec: entry.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0),
         });
     }
+    // `description` may be missing on flat-playlist entries; fall back to the
+    // single-video description.
+    let description = value
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     if episodes.is_empty() {
         episodes.push(PreviewEpisode {
             index: 1,
@@ -71,7 +85,57 @@ pub fn parse_preview(json: &str) -> Result<Preview, String> {
             duration_sec: value.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0),
         });
     }
-    Ok(Preview { title, episodes })
+    Ok(Preview {
+        title,
+        episodes,
+        textbook_hints: textbook_hints(&description),
+        links: links(&description),
+        description,
+    })
+}
+
+/// Picks the description lines that name a textbook / lecture notes.
+pub fn textbook_hints(description: &str) -> Vec<String> {
+    const KEYWORDS: [&str; 8] = [
+        "教材", "课本", "参考书", "讲义", "用书", "书：", "书名", "《",
+    ];
+    let mut hints: Vec<String> = Vec::new();
+    for line in description.lines() {
+        let line = line.trim();
+        if line.is_empty() || !KEYWORDS.iter().any(|k| line.contains(k)) {
+            continue;
+        }
+        let clipped: String = line.chars().take(120).collect();
+        if !hints.iter().any(|existing| existing == &clipped) {
+            hints.push(clipped);
+        }
+        if hints.len() == 5 {
+            break;
+        }
+    }
+    hints
+}
+
+/// Extracts bare http(s) links from the description.
+pub fn links(description: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for token in description.split_whitespace() {
+        let Some(start) = token.find("http") else {
+            continue;
+        };
+        let raw = &token[start..];
+        let link: String = raw
+            .chars()
+            .take_while(|c| !matches!(c, '）' | ')' | '，' | ',' | '。' | '；' | ';' | '"' | '\'' | '<' | '>'))
+            .collect();
+        if link.len() > 8 && !found.iter().any(|existing| existing == &link) {
+            found.push(link);
+            if found.len() == 5 {
+                break;
+            }
+        }
+    }
+    found
 }
 
 /// `[download]  42.3% of  123.45MiB at 2.35MiB/s ETA 00:42` → `Some(42.3)`
@@ -320,6 +384,30 @@ pub fn target_dir(base: Option<&Path>, title: &str) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_textbook_hints_and_links_in_a_description() {
+        let description = "本课程配套教材：《工程矩阵理论》第二版，周建华等编\n\
+            参考书：矩阵论（程云鹏）\n\
+            讲义下载：https://pan.example.com/s/abc123 ，提取码 1234\n\
+            欢迎三连";
+        let hints = textbook_hints(description);
+        // The "讲义下载" line counts too: it names lecture notes.
+        assert_eq!(hints.len(), 3);
+        assert!(hints[0].contains("工程矩阵理论"));
+        let links = links(description);
+        assert_eq!(links, vec!["https://pan.example.com/s/abc123".to_string()]);
+    }
+
+    #[test]
+    fn preview_carries_the_description_analysis() {
+        let json = r#"{"_type":"video","title":"矩阵论","duration":100,
+            "description":"教材：《矩阵论》\n资料：https://example.com/a.pdf"}"#;
+        let preview = parse_preview(json).unwrap();
+        assert!(preview.description.contains("矩阵论"));
+        assert_eq!(preview.textbook_hints.len(), 1);
+        assert_eq!(preview.links.len(), 1);
+    }
 
     #[test]
     fn parses_a_single_video_preview() {

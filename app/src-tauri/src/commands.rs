@@ -852,6 +852,55 @@ pub struct BilibiliProgress {
     pub detail: String,
 }
 
+/// Copies a textbook PDF into the course folder and points its `index.json` at
+/// it. Used when the video description references a book the user downloaded.
+#[tauri::command]
+pub fn attach_textbook(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    course_id: String,
+    pdf_path: String,
+) -> Result<crate::courses::Course, String> {
+    let library = state.library()?;
+    let course = library
+        .courses
+        .iter()
+        .find(|course| course.id == course_id)
+        .cloned()
+        .ok_or_else(|| "找不到该课程".to_string())?;
+
+    let source = std::path::PathBuf::from(pdf_path.trim());
+    if !source.is_file() {
+        return Err("选择的 PDF 不存在".to_string());
+    }
+    let is_pdf = source
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.eq_ignore_ascii_case("pdf"))
+        .unwrap_or(false);
+    if !is_pdf {
+        return Err("请选择 PDF 文件".to_string());
+    }
+    let file_name = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "文件名无效".to_string())?
+        .to_string();
+    let target = course.path.join(&file_name);
+    if target != source {
+        std::fs::copy(&source, &target).map_err(|e| format!("无法复制教材：{e}"))?;
+    }
+
+    let index_path = course.data_dir().join("index.json");
+    let raw = std::fs::read_to_string(&index_path).map_err(|e| format!("读取索引失败：{e}"))?;
+    let mut index = crate::models::Index::from_json(&raw)?;
+    index.textbook.pdf_file = file_name;
+    let pretty = serde_json::to_vec_pretty(&index).map_err(|e| e.to_string())?;
+    std::fs::write(&index_path, pretty).map_err(|e| format!("写入索引失败：{e}"))?;
+    allow_course_assets(&app, &course.path);
+    Ok(course)
+}
+
 #[tauri::command]
 pub fn probe_bilibili(url: String) -> Result<crate::bilibili::Preview, String> {
     crate::bilibili::probe(&url)

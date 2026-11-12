@@ -108,6 +108,12 @@ export interface BilibiliEpisode {
 export interface BilibiliPreview {
   title: string;
   episodes: BilibiliEpisode[];
+  /** Video description; authors usually name the textbook here. */
+  description: string;
+  /** Description lines that look like textbook references. */
+  textbookHints: string[];
+  /** Links found in the description. */
+  links: string[];
 }
 
 export interface BilibiliProgress {
@@ -131,6 +137,11 @@ export function importBilibili(
     baseDir: baseDir ?? null,
     title: title ?? null,
   });
+}
+
+/** Copies a user-picked PDF into the course and makes it the textbook. */
+export function attachTextbook(courseId: string, pdfPath: string): Promise<Course> {
+  return invoke<Course>("attach_textbook", { courseId, pdfPath });
 }
 
 export async function onBilibiliProgress(
