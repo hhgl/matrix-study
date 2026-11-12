@@ -149,8 +149,19 @@ pub fn parse_course(html: &str, page_url: &str) -> Result<OcwCourse, String> {
     let instructor = text_after_label(html, "授課教師");
 
     let mut handouts: Vec<Handout> = Vec::new();
-    for piece in html.split("href=\"").skip(1) {
-        let href = piece.split('"').next().unwrap_or("");
+    // Each handout sits in a table row whose first cell names the section it
+    // covers, e.g. "Section 6 The Law of Large Numbers"; the PDF name alone is
+    // meaningless ("2.pdf"), so prefer the row's text.
+    for row in html.split("<tr").skip(1) {
+        let row_html = row.split("</tr>").next().unwrap_or("");
+        let row_html = row_html.split_once('>').map(|(_, rest)| rest).unwrap_or(row_html);
+        let Some(href) = row_html
+            .split("href=\"")
+            .nth(1)
+            .map(|rest| rest.split('"').next().unwrap_or(""))
+        else {
+            continue;
+        };
         if !href.to_ascii_lowercase().ends_with(".pdf") {
             continue;
         }
@@ -158,7 +169,36 @@ pub fn parse_course(html: &str, page_url: &str) -> Result<OcwCourse, String> {
         if handouts.iter().any(|existing| existing.url == url) {
             continue;
         }
-        handouts.push(Handout { label: handout_label(&url), url });
+        let label = row_html
+            .split("<td")
+            .nth(1)
+            // `rest` starts right after `<td`, so the first `>` ends the cell's
+            // own attributes (`<td style="…">`).
+            .map(|rest| {
+                let cell = rest.split("</td>").next().unwrap_or("");
+                match cell.find('>') {
+                    Some(end) => &cell[end + 1..],
+                    None => cell,
+                }
+            })
+            .map(visible_text)
+            .unwrap_or_default();
+        let label = if label.is_empty() { handout_label(&url) } else { label };
+        handouts.push(Handout { label, url });
+    }
+    if handouts.is_empty() {
+        // Pages that only expose a flat list of PDF links (no section table).
+        for piece in html.split("href=\"").skip(1) {
+            let href = piece.split('"').next().unwrap_or("");
+            if !href.to_ascii_lowercase().ends_with(".pdf") {
+                continue;
+            }
+            let url = absolute_url(page_url, &href.replace("&amp;", "&"));
+            if handouts.iter().any(|existing| existing.url == url) {
+                continue;
+            }
+            handouts.push(Handout { label: handout_label(&url), url });
+        }
     }
 
     let mut lectures: Vec<Lecture> = Vec::new();
@@ -309,7 +349,7 @@ pub fn build_index(course: &OcwCourse, spans: &[usize]) -> Index {
     let mut page = 1i64;
     for (index, handout) in course.handouts.iter().enumerate() {
         sections.push(Section {
-            number: format!("{}", index + 1),
+            number: format!("0.{}", index + 1),
             title: handout.label.clone(),
             book_page: page,
             pdf_page: page,
@@ -326,7 +366,7 @@ pub fn build_index(course: &OcwCourse, spans: &[usize]) -> Index {
             page_offset: 0,
         },
         chapters: vec![Chapter {
-            number: "0".to_string(),
+            number: String::new(),
             title: "課程講義".to_string(),
             sections,
         }],
@@ -519,7 +559,9 @@ pub fn build_index_with_episodes(
         page += *count as i64;
     }
 
-    let mut sections = Vec::new();
+    // Lectures are not a second tree of their own: each lecture belongs to the
+    // handout it covers, so the tree stays a pure handout outline and clicking
+    // a handout plays the matching lecture.
     let mut episodes = Vec::new();
     for (position, lecture) in lectures.iter().enumerate() {
         let title = &lecture.title;
@@ -527,13 +569,7 @@ pub fn build_index_with_episodes(
         let duration = &lecture.duration_sec;
         let handout = (position + 1).min(starts.len().saturating_sub(1));
         let pdf_page = starts.get(handout).copied().unwrap_or(1);
-        let number = format!("1.{}", position + 1);
-        sections.push(Section {
-            number: number.clone(),
-            title: title.clone(),
-            book_page: pdf_page,
-            pdf_page,
-        });
+        let number = format!("0.{}", handout + 1);
         episodes.push(Episode {
             id: format!("p{:02}", position + 1),
             title: title.clone(),
@@ -553,11 +589,6 @@ pub fn build_index_with_episodes(
             kind: String::new(),
         });
     }
-    index.chapters.push(Chapter {
-        number: "1".to_string(),
-        title: "課程影音".to_string(),
-        sections,
-    });
     index.episodes = episodes;
     index
 }
@@ -701,7 +732,11 @@ mod tests {
             },
         ];
         let index = build_index_with_episodes(&hands, &spans, &lectures);
-        assert_eq!(index.chapters.len(), 2, "handout chapter + lecture chapter");
+        assert_eq!(index.chapters.len(), 1, "the tree is handout-only");
+        assert_eq!(
+            index.episodes[0].segments[0].section, "0.2",
+            "the first lecture covers the first handout"
+        );
         assert_eq!(index.episodes.len(), 2);
         assert_eq!(index.episodes[0].video_file, "p01 - Lec01.mp4");
         assert_eq!(index.episodes[1].duration_sec, 7000.0);
@@ -711,12 +746,30 @@ mod tests {
             .chapters
             .iter()
             .flat_map(|chapter| chapter.sections.iter())
-            .find(|section| section.number == "1.2")
+            .find(|section| section.number == "0.3")
             .expect("lecture section");
-        assert_eq!(section.pdf_page, 42, "second lecture starts at the 3rd handout (after syllabus + handout 1)");
+        assert_eq!(section.pdf_page, 42, "the 3rd handout starts after syllabus + handout 1");
         let segment = &index.episodes[1].segments[0];
         assert_eq!(segment.video_end, 7000.0);
         assert_eq!(segment.pdf_page, 42);
+    }
+
+    #[test]
+    fn prefers_the_section_name_from_the_handout_table() {
+        let html = r#"<html><title>Course</title><body>
+            <table><tbody>
+            <tr><td><span class="text">Syllabus</span></td>
+                <td><a href="https://video.ocw.nycu.edu.tw/pub/x/1-syllabus20.pdf">PDF</a></td></tr>
+            <tr><td><span class="text">Section 6 The Law of Large Numbers</span></td>
+                <td><a href="https://video.ocw.nycu.edu.tw/pub/x/2.pdf">PDF</a></td></tr>
+            </tbody></table></body></html>"#;
+        let course = parse_course(html, PAGE).unwrap();
+        assert_eq!(course.handouts.len(), 2);
+        assert_eq!(course.handouts[0].label, "Syllabus");
+        assert_eq!(
+            course.handouts[1].label,
+            "Section 6 The Law of Large Numbers"
+        );
     }
 
     #[test]

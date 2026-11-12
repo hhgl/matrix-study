@@ -16,7 +16,7 @@ mod meter;
 /// Public so the integration test in `tests/` can validate the shipped
 /// index.json against the real serde model.
 pub mod models;
-mod ocw;
+pub mod ocw;
 mod paths;
 mod retrieval;
 mod service;

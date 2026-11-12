@@ -27,7 +27,7 @@ function reviewLabel(ep: Episode): string {
   <nav v-if="indexStore.loaded" class="index-tree">
     <section v-for="ch in indexStore.chapters" :key="ch.number" class="chapter">
       <h2 class="chapter-title">
-        <span class="chapter-number">第{{ ch.number }}章</span>
+        <span v-if="ch.number" class="chapter-number">第{{ ch.number }}章</span>
         <span class="chapter-name">{{ ch.title }}</span>
       </h2>
       <ul class="section-list">
