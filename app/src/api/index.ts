@@ -241,3 +241,25 @@ export async function onChatEvent(
 ): Promise<UnlistenFn> {
   return listen<ChatEvent>("chat://event", (e) => handler(e.payload));
 }
+
+/** Progress of the background chapter generator for one course. */
+export interface AutoChaptersEvent {
+  courseId: string;
+  state: "running" | "done" | "failed";
+  done?: number;
+  total?: number;
+  chapters?: number;
+  detail?: string;
+}
+
+/** Regenerates chapters for a course from its transcripts (manual re-run). */
+export function autoChapters(courseId: string): Promise<number> {
+  return invoke<number>("auto_chapters", { courseId });
+}
+
+/** Subscribes to `auto-chapters` progress events. */
+export async function onAutoChapters(
+  handler: (event: AutoChaptersEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<AutoChaptersEvent>("auto-chapters", (e) => handler(e.payload));
+}

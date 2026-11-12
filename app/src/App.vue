@@ -24,7 +24,7 @@ import { loadTranscriptLines, type SubtitleLine } from "./api";
 import { subtitleRowHeight } from "./lib/subtitles";
 import type { SectionLocation } from "./lib/segmentQuery";
 import { nearestVideoLocation } from "./lib/segmentQuery";
-import { resolveAsset } from "./api";
+import { resolveAsset, onAutoChapters, autoChapters, type AutoChaptersEvent } from "./api";
 import { useLlmConfig } from "./composables/useLlmConfig";
 import { trace, reportError } from "./lib/frontendLog";
 import { cssSelectionToCropRect, type Rect } from "./lib/pdfCoords";
@@ -35,6 +35,59 @@ const linkage = useLinkageStore();
 const chat = useChatStore();
 const courses = useCoursesStore();
 const layout = useSplitLayout();
+
+// Background chapter generation for courses added without chapter data; the
+// backend pushes progress through the `auto-chapters` event.
+const chapterJob = ref<AutoChaptersEvent | null>(null);
+let stopChapterJob: (() => void) | undefined;
+const chapterJobLabel = computed(() => {
+  const job = chapterJob.value;
+  if (!job) return "";
+  if (job.state === "running") {
+    return job.total ? `自动分章 ${job.done ?? 0}/${job.total}` : "自动分章…";
+  }
+  if (job.state === "done") return `自动分章完成（${job.chapters ?? 0} 章）`;
+  return "自动分章失败";
+});
+
+// A placeholder index means the course was added without chapter data; the
+// user can regenerate chapters by hand if the automatic run failed.
+const canAutoChapters = computed(() => {
+  const index = indexStore.index;
+  return (
+    !!index &&
+    index.chapters.length === 1 &&
+    index.chapters[0].title === "全部视频"
+  );
+});
+
+async function runAutoChapters() {
+  const id = courses.active?.id;
+  if (!id) return;
+  try {
+    await autoChapters(id);
+  } catch (e) {
+    reportError("app", `auto chapters: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+async function handleAutoChapters(event: AutoChaptersEvent) {
+  chapterJob.value = event;
+  if (event.state === "failed") {
+    reportError("app", `auto chapters failed: ${event.detail ?? ""}`);
+  }
+  if (event.state === "done") {
+    trace(`auto chapters done: ${event.chapters ?? 0} chapters`);
+    if (event.courseId === courses.active?.id) {
+      await loadCourseContent();
+    }
+  }
+  if (event.state !== "running") {
+    window.setTimeout(() => {
+      if (chapterJob.value === event) chapterJob.value = null;
+    }, 6000);
+  }
+}
 
 // The workspace wraps (top row + bottom divider + chat pane). Its height is
 // fixed during a chat-pane drag, so the chat pane can grow up to nearly the
@@ -240,6 +293,7 @@ onMounted(async () => {
   if (workspaceRef.value) resizeObserver.observe(workspaceRef.value);
   if (panesRef.value) resizeObserver.observe(panesRef.value);
 
+  stopChapterJob = await onAutoChapters(handleAutoChapters).catch(() => undefined);
   await courses.load().catch((e) => {
     loadError.value = e instanceof Error ? e.message : String(e);
     reportError("app", `course library failed: ${loadError.value}`);
@@ -308,6 +362,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  stopChapterJob?.();
   resizeObserver?.disconnect();
   stageObserver?.disconnect();
   window.removeEventListener("resize", refreshSubtitleRow);
@@ -438,6 +493,16 @@ async function reloadLlm() {
       <span v-if="linkage.followMode" class="badge follow-on">跟随模式</span>
       <span v-else class="badge follow-off">已暂停跟随</span>
       <CourseSwitcher @switched="onCourseSwitched" @add="courseDialogOpen = true" />
+      <button
+        v-if="canAutoChapters && !chapterJob"
+        class="chapter-auto-btn"
+        title="按转写稿（或画面）自动生成章节目录"
+        data-action="auto-chapters"
+        @click="runAutoChapters"
+      >自动分章</button>
+      <span v-if="chapterJob" class="badge chapter-job" data-role="chapter-job">
+        {{ chapterJobLabel }}
+      </span>
       <ModelPicker />
       <button
         class="settings-btn"
@@ -675,6 +740,29 @@ body,
   font-weight: 600;
   font-size: 14px;
 }
+.chapter-auto-btn {
+  background: transparent;
+  color: var(--fg-dim);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 10px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.chapter-auto-btn:hover {
+  color: var(--fg);
+  border-color: var(--accent);
+}
+
+.chapter-job {
+  color: var(--fg-dim);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 11px;
+}
+
 .badge {
   font-size: 11px;
   padding: 2px 8px;

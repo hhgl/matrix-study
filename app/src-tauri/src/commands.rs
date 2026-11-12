@@ -787,9 +787,85 @@ pub async fn add_course(
     }
     let mut course = crate::courses::Course::new(id, display_title, path.clone());
     course.instructor = instructor;
+    let generated = !scan.has_index;
     let saved = state.add_course(course)?;
     rebuild_index_in_background(&app);
+    if generated {
+        auto_chapters_in_background(&app, saved.id.clone());
+    }
     Ok(saved)
+}
+
+/// Emits `auto-chapters` progress events while chapters are generated for one
+/// course. Errors are reported through the event instead of the command result:
+/// the course is perfectly usable with its placeholder index.
+fn auto_chapters_in_background(app: &AppHandle, course_id: String) {
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = handle.state::<AppState>();
+        let emit = |done: usize, total: usize| {
+            let _ = handle.emit(
+                "auto-chapters",
+                serde_json::json!({
+                    "courseId": course_id,
+                    "state": "running",
+                    "done": done,
+                    "total": total,
+                }),
+            );
+        };
+        match state.auto_chapters(&course_id, emit).await {
+            Ok(chapters) => {
+                let _ = handle.emit(
+                    "auto-chapters",
+                    serde_json::json!({
+                        "courseId": course_id,
+                        "state": "done",
+                        "chapters": chapters,
+                    }),
+                );
+            }
+            Err(error) => {
+                eprintln!("[autochapters] {course_id}: {error}");
+                let _ = handle.emit(
+                    "auto-chapters",
+                    serde_json::json!({
+                        "courseId": course_id,
+                        "state": "failed",
+                        "detail": error,
+                    }),
+                );
+            }
+        }
+    });
+}
+
+#[tauri::command]
+pub async fn auto_chapters(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    course_id: String,
+) -> Result<usize, String> {
+    let handle = app.clone();
+    let id = course_id.clone();
+    let chapters = state
+        .auto_chapters(&course_id, move |done, total| {
+            let _ = handle.emit(
+                "auto-chapters",
+                serde_json::json!({
+                    "courseId": id,
+                    "state": "running",
+                    "done": done,
+                    "total": total,
+                }),
+            );
+        })
+        .await?;
+    let _ = app.emit(
+        "auto-chapters",
+        serde_json::json!({"courseId": course_id, "state": "done", "chapters": chapters}),
+    );
+    Ok(chapters)
 }
 
 #[tauri::command]

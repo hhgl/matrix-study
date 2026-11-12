@@ -342,12 +342,49 @@ pub async fn complete(
     prompt: &str,
     max_tokens: u32,
 ) -> Result<String, String> {
+    post_messages(ep, system, json!(prompt), max_tokens).await
+}
+
+/// Same as [`complete`] but attaches images to the user turn (vision model
+/// required). Used by the automatic chapter generator, which reads frames.
+pub async fn complete_with_images(
+    ep: &ChatEndpoint,
+    system: &str,
+    prompt: &str,
+    images: &[Image],
+    max_tokens: u32,
+) -> Result<String, String> {
+    let mut content: Vec<Value> = images
+        .iter()
+        .map(|image| {
+            json!({
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": image.media_type,
+                    "data": image.data_base64,
+                },
+            })
+        })
+        .collect();
+    content.push(json!({"type": "text", "text": prompt}));
+    post_messages(ep, system, Value::Array(content), max_tokens).await
+}
+
+/// Shared non-streaming POST: `content` is either a plain string or a list of
+/// content blocks.
+async fn post_messages(
+    ep: &ChatEndpoint,
+    system: &str,
+    content: Value,
+    max_tokens: u32,
+) -> Result<String, String> {
     let url = format!("{}/v1/messages", ep.base_url.trim_end_matches('/'));
     let body = json!({
         "model": ep.model,
         "max_tokens": max_tokens,
         "system": system,
-        "messages": [ { "role": "user", "content": prompt } ],
+        "messages": [ { "role": "user", "content": content } ],
     });
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(90))

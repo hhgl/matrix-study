@@ -482,6 +482,240 @@ impl AppState {
         }
     }
 
+    /// True when the index is the one-chapter placeholder written for courses
+    /// that ship without chapter data.
+    pub fn is_placeholder_index(index: &Index) -> bool {
+        index.chapters.len() == 1 && index.chapters[0].title == "全部视频"
+    }
+
+    /// Generates chapters for one course from its Whisper transcripts and writes
+    /// them into `data/index.json`. Only a placeholder index is ever rewritten:
+    /// a hand-authored one is left alone.
+    ///
+    /// `progress(done, total)` is called once per episode so the UI can show a
+    /// counter without polling.
+    pub async fn auto_chapters<P>(&self, course_id: &str, progress: P) -> Result<usize, String>
+    where
+        P: Fn(usize, usize),
+    {
+        let endpoint = self.chat_endpoint()?;
+        self.auto_chapters_with(&endpoint, course_id, progress).await
+    }
+
+    /// Same as [`AppState::auto_chapters`] but with an explicit endpoint, so tests
+    /// can point it at a mock server.
+    ///
+    /// Transcripts are the cheap path; when none of the episodes has one the
+    /// pipeline falls back to sampled frames plus a vision model.
+    pub async fn auto_chapters_with<P>(
+        &self,
+        endpoint: &ChatEndpoint,
+        course_id: &str,
+        progress: P,
+    ) -> Result<usize, String>
+    where
+        P: Fn(usize, usize),
+    {
+        let course = self
+            .library()?
+            .courses
+            .into_iter()
+            .find(|c| c.id == course_id)
+            .ok_or_else(|| format!("找不到课程：{course_id}"))?;
+        if !course.data_dir().join("index.json").is_file() {
+            self.ensure_placeholder_index(&course);
+        }
+        let existing = self.load_index_at(&course.data_dir())?;
+        if !Self::is_placeholder_index(&existing) {
+            return Err("这门课程已经有章节目录，跳过自动分章".to_string());
+        }
+
+        let total = existing.episodes.len();
+        let mut drafts: Vec<crate::autochapters::EpisodeDraft> = Vec::new();
+
+        for (done, episode) in existing.episodes.iter().enumerate() {
+            progress(done, total);
+            let Some(path) = crate::transcript::find_file(&course.transcript_dir(), &episode.id)
+            else {
+                continue;
+            };
+            let json = std::fs::read_to_string(&path)
+                .map_err(|e| format!("读取转写稿失败 {}: {e}", path.display()))?;
+            let transcript = Transcript::from_json(&json)
+                .map_err(|e| format!("无法解析转写稿 {}: {e}", path.display()))?;
+            let duration = transcript.segments.last().map(|s| s.end).unwrap_or(0.0);
+            let mut sections = Vec::new();
+            for window in crate::autochapters::windows(&transcript) {
+                let prompt = crate::autochapters::prompt_for(&window);
+                let answer = match crate::llm::complete(
+                    endpoint,
+                    crate::autochapters::SYSTEM_PROMPT,
+                    &prompt,
+                    crate::autochapters::MAX_TOKENS,
+                )
+                .await
+                {
+                    Ok(answer) => answer,
+                    Err(e) => {
+                        eprintln!(
+                            "[autochapters] {} window {:.0}: {e}",
+                            episode.id, window.start
+                        );
+                        continue;
+                    }
+                };
+                match crate::autochapters::parse_drafts(&answer) {
+                    Ok(items) => {
+                        for mut item in items {
+                            item.start_sec += window.start;
+                            sections.push(item);
+                        }
+                    }
+                    Err(e) => eprintln!(
+                        "[autochapters] {} window {:.0}: {e}",
+                        episode.id, window.start
+                    ),
+                }
+            }
+            if !sections.is_empty() {
+                drafts.push(crate::autochapters::EpisodeDraft {
+                    episode_id: episode.id.clone(),
+                    duration_sec: duration,
+                    sections,
+                });
+            }
+        }
+
+        if drafts.is_empty() {
+            return self
+                .chapters_from_frames(endpoint, &course, &existing, progress)
+                .await;
+        }
+        progress(total, total);
+        self.write_generated_index(&course, &existing, &drafts)
+    }
+
+    /// Vision fallback: samples frames per episode and asks the model which
+    /// frames start a new topic. Used only when no transcript was found.
+    async fn chapters_from_frames<P>(
+        &self,
+        endpoint: &ChatEndpoint,
+        course: &Course,
+        existing: &Index,
+        progress: P,
+    ) -> Result<usize, String>
+    where
+        P: Fn(usize, usize),
+    {
+        if !endpoint.vision {
+            return Err(
+                "没有找到转写稿，且当前模型不支持图片：请换一个支持视觉的模型，或先做语音转写"
+                    .to_string(),
+            );
+        }
+        let total = existing.episodes.len();
+        let work_root =
+            std::env::temp_dir().join(format!("matrixstudy-frames-{}", std::process::id()));
+        let mut drafts: Vec<crate::autochapters::EpisodeDraft> = Vec::new();
+
+        for (done, episode) in existing.episodes.iter().enumerate() {
+            progress(done, total);
+            let video = match self
+                .roots()
+                .resolve(&episode.video_file, AssetKind::Video)
+            {
+                Ok(path) => path,
+                Err(e) => {
+                    eprintln!("[autochapters] {} video: {e}", episode.id);
+                    continue;
+                }
+            };
+            let duration = crate::autochapters::probe_duration(&video)?;
+            let times = crate::autochapters::sample_times(duration);
+            let out_dir = work_root.join(&episode.id);
+            let frames = crate::autochapters::extract_frames(&video, &times, &out_dir)?;
+            let mut sections = Vec::new();
+            for chunk in frames.chunks(crate::autochapters::FRAMES_PER_REQUEST) {
+                let chunk_times: Vec<f64> = chunk.iter().map(|(at, _)| *at).collect();
+                let images: Vec<crate::llm::Image> = chunk
+                    .iter()
+                    .filter_map(|(_, path)| {
+                        let bytes = std::fs::read(path).ok()?;
+                        Some(crate::llm::Image {
+                            media_type: "image/jpeg".to_string(),
+                            data_base64: crate::autochapters::base64_encode(&bytes),
+                        })
+                    })
+                    .collect();
+                if images.is_empty() {
+                    continue;
+                }
+                let prompt = crate::autochapters::vision_prompt(&chunk_times);
+                match crate::llm::complete_with_images(
+                    endpoint,
+                    crate::autochapters::SYSTEM_PROMPT,
+                    &prompt,
+                    &images,
+                    crate::autochapters::MAX_TOKENS,
+                )
+                .await
+                {
+                    Ok(answer) => match crate::autochapters::parse_vision_drafts(
+                        &answer,
+                        &chunk_times,
+                    ) {
+                        Ok(items) => sections.extend(items),
+                        Err(e) => eprintln!("[autochapters] {} frames: {e}", episode.id),
+                    },
+                    Err(e) => eprintln!("[autochapters] {} frames: {e}", episode.id),
+                }
+            }
+            let _ = std::fs::remove_dir_all(&out_dir);
+            if sections.is_empty() {
+                continue;
+            }
+            // Make sure the first section covers the start of the video.
+            if let Some(first) = sections.first().cloned() {
+                if first.start_sec > crate::autochapters::MIN_SECTION_SECS {
+                    sections.insert(
+                        0,
+                        crate::autochapters::SectionDraft {
+                            chapter: first.chapter,
+                            title: first.title,
+                            start_sec: 0.0,
+                        },
+                    );
+                }
+            }
+            drafts.push(crate::autochapters::EpisodeDraft {
+                episode_id: episode.id.clone(),
+                duration_sec: duration,
+                sections,
+            });
+        }
+        let _ = std::fs::remove_dir_all(&work_root);
+        progress(total, total);
+        if drafts.is_empty() {
+            return Err("画面识别没有产生可用的章节".to_string());
+        }
+        self.write_generated_index(course, existing, &drafts)
+    }
+
+    /// Builds the index from drafts and writes it next to the course.
+    fn write_generated_index(
+        &self,
+        course: &Course,
+        existing: &Index,
+        drafts: &[crate::autochapters::EpisodeDraft],
+    ) -> Result<usize, String> {
+        let index =
+            crate::autochapters::build_index(existing.textbook.clone(), drafts, &existing.episodes);
+        let json = serde_json::to_string_pretty(&index).map_err(|e| e.to_string())?;
+        std::fs::write(course.data_dir().join("index.json"), json)
+            .map_err(|e| format!("写入 index.json 失败: {e}"))?;
+        Ok(index.chapters.len())
+    }
+
     /// All retrievable passages of one course package (transcripts + courseware).
     fn course_chunks(&self, course: &Course) -> Result<Vec<crate::retrieval::Chunk>, String> {
         let dir = course.transcript_dir();
@@ -1800,5 +2034,216 @@ mod tests {
         // The serialized JSON must NOT include the token.
         let json = serde_json::to_string(&cfg1).unwrap();
         assert!(!json.contains("tok-d"));
+    }
+
+    /// Spawns a minimal HTTP server that answers one request with a canned JSON
+    /// body (non-streaming `complete` response shape).
+    async fn spawn_mock_json_server(body: String) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            use tokio::io::AsyncBufReadExt;
+            let reader = tokio::io::BufReader::new(&mut socket);
+            let mut lines = reader.lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if line.is_empty() {
+                    break;
+                }
+            }
+            drop(lines);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            use tokio::io::AsyncWriteExt;
+            socket.write_all(response.as_bytes()).await.unwrap();
+            socket.flush().await.unwrap();
+            let _ = socket.shutdown().await;
+        });
+        format!("http://{addr}")
+    }
+
+    fn chapter_state() -> (tempfile::TempDir, AppState, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let course_dir = dir.path().join("course");
+        fs::create_dir_all(course_dir.join("transcripts")).unwrap();
+        fs::write(course_dir.join("p01 线性空间.mp4"), b"video").unwrap();
+        fs::write(
+            course_dir.join("transcripts").join("p01_result.json"),
+            r#"{"segments":[
+                {"start":0.0,"end":60.0,"text":"今天讲线性空间的定义"},
+                {"start":60.0,"end":120.0,"text":"再看几个例子"}
+            ]}"#,
+        )
+        .unwrap();
+        crate::courses::write_placeholder_index(&course_dir, "演示课程", "").unwrap();
+
+        let lib_path = dir.path().join(crate::courses::LIBRARY_FILE);
+        let library = Library::with_default_course(
+            "demo",
+            "演示课程",
+            course_dir.clone(),
+            course_dir.join("data"),
+        );
+        library.save(&lib_path).unwrap();
+        let course = library.active().cloned().unwrap();
+        let state = AppState::with_course(
+            course,
+            lib_path,
+            dir.path().join("app-data"),
+            dir.path().join("home"),
+        )
+        .unwrap();
+        (dir, state, course_dir.join("data"))
+    }
+
+    #[tokio::test]
+    async fn auto_chapters_rewrites_a_placeholder_index_from_transcripts() {
+        let (_dir, state, data_dir) = chapter_state();
+        let body = serde_json::json!({
+            "content": [{
+                "type": "text",
+                "text": "[{\"start\":0,\"chapter\":\"第1章 线性空间\",\"title\":\"线性空间的定义\"}]"
+            }]
+        })
+        .to_string();
+        let base_url = spawn_mock_json_server(body).await;
+        let endpoint = ChatEndpoint {
+            base_url,
+            auth_token: "token".into(),
+            model: "model".into(),
+            system: "system".into(),
+            vision: false,
+        };
+
+        let chapters = state
+            .auto_chapters_with(&endpoint, "demo", |_, _| {})
+            .await
+            .unwrap();
+        assert_eq!(chapters, 1);
+
+        let saved = state.load_index_at(&data_dir).unwrap();
+        assert_eq!(saved.chapters[0].number, "1");
+        assert_eq!(saved.chapters[0].title, "线性空间");
+        assert_eq!(saved.chapters[0].sections[0].number, "1.1");
+        assert_eq!(saved.episodes[0].segments[0].video_start, 0.0);
+        assert_eq!(saved.episodes[0].segments[0].video_end, 120.0);
+    }
+
+    #[tokio::test]
+    async fn auto_chapters_keeps_a_hand_written_index() {
+        let (_dir, state, data_dir) = chapter_state();
+        let index = serde_json::json!({
+            "textbook": {"title":"演示","author":"","pdfFile":"","pageOffset":0},
+            "chapters": [
+                {"number":"1","title":"线性空间","sections":[{"number":"1.1","title":"定义","bookPage":1,"pdfPage":1}]},
+                {"number":"2","title":"线性映射","sections":[]}
+            ],
+            "episodes": [{"id":"p01","title":"第1集","videoFile":"p01 线性空间.mp4","transcriptFile":"","durationSec":120.0,"segments":[]}]
+        });
+        fs::write(data_dir.join("index.json"), index.to_string()).unwrap();
+        let endpoint = ChatEndpoint {
+            base_url: "http://127.0.0.1:1".into(),
+            auth_token: "token".into(),
+            model: "model".into(),
+            system: "system".into(),
+            vision: false,
+        };
+        let error = state
+            .auto_chapters_with(&endpoint, "demo", |_, _| {})
+            .await
+            .unwrap_err();
+        assert!(error.contains("已经有章节目录"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn auto_chapters_without_transcripts_needs_a_vision_model() {
+        let (_dir, state, data_dir) = chapter_state();
+        // Drop the transcript so only the frame path is left.
+        let transcript = data_dir
+            .parent()
+            .unwrap()
+            .join("transcripts")
+            .join("p01_result.json");
+        fs::remove_file(transcript).unwrap();
+        let endpoint = ChatEndpoint {
+            base_url: "http://127.0.0.1:1".into(),
+            auth_token: "token".into(),
+            model: "text-only".into(),
+            system: "system".into(),
+            vision: false,
+        };
+        let error = state
+            .auto_chapters_with(&endpoint, "demo", |_, _| {})
+            .await
+            .unwrap_err();
+        assert!(error.contains("不支持图片"), "{error}");
+    }
+
+    /// End-to-end frame path: real ffmpeg frame extraction + mock vision answer.
+    /// Skipped when ffmpeg is not installed on the machine running the tests.
+    #[tokio::test]
+    async fn auto_chapters_falls_back_to_frames_when_ffmpeg_is_available() {
+        let available = std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .map(|out| out.status.success())
+            .unwrap_or(false);
+        if !available {
+            eprintln!("skip: ffmpeg not installed");
+            return;
+        }
+        let (_dir, state, data_dir) = chapter_state();
+        let course_dir = data_dir.parent().unwrap().to_path_buf();
+        let video = course_dir.join("p01 线性空间.mp4");
+        let mut encoded = std::process::Command::new("ffmpeg")
+            .args([
+                "-v", "error", "-y", "-f", "lavfi", "-i",
+                "color=c=gray:s=320x240:d=2", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            ])
+            .arg(&video)
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+        if !encoded {
+            encoded = std::process::Command::new("ffmpeg")
+                .args([
+                    "-v", "error", "-y", "-f", "lavfi", "-i",
+                    "color=c=gray:s=320x240:d=2", "-c:v", "mpeg4",
+                ])
+                .arg(&video)
+                .status()
+                .map(|status| status.success())
+                .unwrap_or(false);
+        }
+        assert!(encoded, "could not encode a test video");
+        fs::remove_file(course_dir.join("transcripts").join("p01_result.json")).unwrap();
+
+        let body = serde_json::json!({
+            "content": [{
+                "type": "text",
+                "text": "[{\"index\":0,\"chapter\":\"第1章 线性空间\",\"title\":\"线性空间的定义\"}]"
+            }]
+        })
+        .to_string();
+        let base_url = spawn_mock_json_server(body).await;
+        let endpoint = ChatEndpoint {
+            base_url,
+            auth_token: "token".into(),
+            model: "vision-model".into(),
+            system: "system".into(),
+            vision: true,
+        };
+        let chapters = state
+            .auto_chapters_with(&endpoint, "demo", |_, _| {})
+            .await
+            .unwrap();
+        assert_eq!(chapters, 1);
+        let saved = state.load_index_at(&data_dir).unwrap();
+        assert_eq!(saved.chapters[0].number, "1");
+        assert_eq!(saved.chapters[0].title, "线性空间");
+        assert_eq!(saved.episodes[0].segments[0].video_start, 0.0);
     }
 }

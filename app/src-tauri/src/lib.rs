@@ -1,3 +1,4 @@
+mod autochapters;
 mod catalog;
 mod ccs;
 mod corrections;
@@ -65,7 +66,8 @@ pub fn run() {
             commands::scan_course,
             commands::add_course,
             commands::switch_course,
-            commands::remove_course
+            commands::remove_course,
+            commands::auto_chapters
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
