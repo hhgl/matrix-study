@@ -703,11 +703,20 @@ async function reloadLlm() {
 <style>
 :root {
   --bg: #1e1e22;
+  --bg-elev: #26262c;
+  --bg-hover: #33333a;
+  --bg-active: #3b3b44;
   --panel: #2a2a30;
   --border: #3a3a42;
+  --line: #3a3a42;
+  --hover: #33333a;
   --text: #e6e6e6;
+  --fg: #e6e6e6;
+  --fg-dim: #9a9aa4;
   --muted: #9a9aa4;
   --accent: #6aa6ff;
+  --accent-soft: rgba(106, 166, 255, 0.16);
+  --danger: #e06c75;
 }
 * {
   box-sizing: border-box;
