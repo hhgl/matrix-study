@@ -11,7 +11,11 @@ import {
   attachTextbook,
   downloadTextbook,
   onBilibiliProgress,
+  probeOcw,
+  importOcw,
+  onOcwProgress,
   type BilibiliPreview,
+  type OcwCourse,
   type Course,
   type CourseScan,
 } from "../api";
@@ -34,6 +38,16 @@ const importing = ref(false);
 const biliPercent = ref(0);
 const biliStage = ref("");
 const biliPdf = ref("");
+const ocwUrl = ref("");
+const ocwProxy = ref(localStorage.getItem("ocw.proxy") ?? "");
+const ocwBase = ref("");
+const ocwTitle = ref("");
+const ocwPreview = ref<OcwCourse | null>(null);
+const ocwProbing = ref(false);
+const ocwImporting = ref(false);
+const ocwStage = ref("");
+const ocwDone = ref(0);
+const ocwTotal = ref(0);
 const adding = ref(false);
 const error = ref("");
 
@@ -57,6 +71,15 @@ watch(
     biliPercent.value = 0;
     biliStage.value = "";
     biliPdf.value = "";
+    ocwUrl.value = "";
+    ocwBase.value = "";
+    ocwTitle.value = "";
+    ocwPreview.value = null;
+    ocwProbing.value = false;
+    ocwImporting.value = false;
+    ocwStage.value = "";
+    ocwDone.value = 0;
+    ocwTotal.value = 0;
   },
 );
 
@@ -206,6 +229,65 @@ async function doImport() {
   }
 }
 
+async function probeOcwCourse() {
+  const url = ocwUrl.value.trim();
+  if (!url) {
+    error.value = "请填写开放课程页面地址";
+    return;
+  }
+  error.value = "";
+  ocwPreview.value = null;
+  ocwProbing.value = true;
+  try {
+    const preview = await probeOcw(url, ocwProxy.value);
+    ocwPreview.value = preview;
+    if (!ocwTitle.value.trim()) ocwTitle.value = preview.title;
+  } catch (e) {
+    error.value = message(e);
+  } finally {
+    ocwProbing.value = false;
+  }
+}
+
+async function pickOcwBase() {
+  const target = await open({ directory: true, multiple: false, title: "选择保存位置" });
+  if (typeof target === "string") ocwBase.value = target;
+}
+
+async function importOcwCourse() {
+  if (!ocwPreview.value || ocwImporting.value) return;
+  ocwImporting.value = true;
+  error.value = "";
+  ocwStage.value = "下载讲义";
+  ocwDone.value = 0;
+  ocwTotal.value = ocwPreview.value.handouts.length;
+  localStorage.setItem("ocw.proxy", ocwProxy.value.trim());
+  let stop: (() => void) | undefined;
+  try {
+    stop = await onOcwProgress((event) => {
+      ocwStage.value = event.stage === "handout" ? "下载讲义" : "整理课程";
+      if (typeof event.done === "number") ocwDone.value = event.done;
+      if (typeof event.total === "number") ocwTotal.value = event.total;
+    });
+  } catch {
+    stop = undefined;
+  }
+  try {
+    const course = await importOcw(
+      ocwUrl.value.trim(),
+      ocwBase.value.trim() || null,
+      ocwProxy.value,
+      ocwTitle.value.trim() || null,
+    );
+    emit("added", course);
+  } catch (e) {
+    error.value = message(e);
+  } finally {
+    ocwImporting.value = false;
+    stop?.();
+  }
+}
+
 async function submit() {
   if (!canAdd.value) return;
   adding.value = true;
@@ -351,6 +433,90 @@ async function submit() {
         <p class="hint">
           下载完成后自动识别章节。需要本机已安装 <code>yt-dlp</code>（含字幕时优先用字幕分章）。
           仅用于个人学习，请勿传播下载内容。
+        </p>
+      </section>
+
+      <section class="block">
+        <h3>从开放课程网站导入（OCW）</h3>
+        <div class="row">
+          <input
+            v-model="ocwUrl"
+            type="text"
+            spellcheck="false"
+            placeholder="https://ocw.nycu.edu.tw/?post_type=course_page&p=…"
+            data-role="ocw-url"
+            :disabled="ocwImporting"
+            @keydown.enter="probeOcwCourse"
+          />
+          <button
+            type="button"
+            class="secondary"
+            :disabled="ocwProbing || ocwImporting"
+            data-action="probe-ocw"
+            @click="probeOcwCourse"
+          >
+            {{ ocwProbing ? "解析中…" : "解析" }}
+          </button>
+        </div>
+        <div class="row">
+          <input
+            v-model="ocwProxy"
+            type="text"
+            spellcheck="false"
+            placeholder="代理（可选，如 http://127.0.0.1:7890；境外课程站常需要）"
+            data-role="ocw-proxy"
+            :disabled="ocwImporting"
+          />
+        </div>
+        <div v-if="ocwPreview" class="bili-preview" data-role="ocw-preview">
+          <strong>{{ ocwPreview.title }}</strong>
+          <span v-if="ocwPreview.instructor">· {{ ocwPreview.instructor }}</span>
+          <span>· {{ ocwPreview.handouts.length }} 份讲义 · {{ ocwPreview.lectures.length }} 讲</span>
+        </div>
+        <div class="row">
+          <input
+            v-model="ocwBase"
+            type="text"
+            spellcheck="false"
+            placeholder="保存位置（默认 ~/Videos）"
+            data-role="ocw-base"
+            :disabled="ocwImporting"
+          />
+          <button
+            type="button"
+            class="secondary"
+            :disabled="ocwImporting"
+            data-action="pick-ocw-dir"
+            @click="pickOcwBase"
+          >
+            选择目录…
+          </button>
+        </div>
+        <div class="row">
+          <input
+            v-model="ocwTitle"
+            type="text"
+            placeholder="课程名（默认用页面标题）"
+            data-role="ocw-title"
+            :disabled="ocwImporting"
+          />
+        </div>
+        <p v-if="ocwImporting" class="bili-progress" data-role="ocw-progress">
+          <span>{{ ocwStage }}</span>
+          <span>{{ ocwDone }}/{{ ocwTotal }}</span>
+        </p>
+        <button
+          type="button"
+          class="primary"
+          :disabled="!ocwPreview || ocwImporting"
+          data-action="import-ocw"
+          @click="importOcwCourse"
+        >
+          {{ ocwImporting ? "导入中…" : "下载讲义并添加" }}
+        </button>
+        <p class="hint">
+          下载页面上的全部讲义 PDF，按顺序合并成一本 <code>textbook.pdf</code>，并按讲义生成章节（点章节直接跳到对应页）。
+          境外站点通常需要代理。
         </p>
       </section>
 

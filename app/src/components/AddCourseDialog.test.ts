@@ -23,6 +23,17 @@ const SCAN: CourseScan = {
   hasCourseware: false,
 };
 
+const OCW = {
+  title: "通訊高等機率",
+  instructor: "陳伯寧",
+  handouts: [
+    { label: "Syllabus", url: "https://v.example/1.pdf" },
+    { label: "Handout 1", url: "https://v.example/2.pdf" },
+  ],
+  lectures: [{ title: "Lec01", pageUrl: "https://ocw.example/?p=1" }],
+  sourceUrl: "https://ocw.example/?p=9",
+};
+
 const openFolder = vi.fn();
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
@@ -52,6 +63,9 @@ const attachTextbook = vi.fn();
 const downloadTextbook = vi.fn();
 const openUrl = vi.fn();
 const onBilibiliProgress = vi.fn();
+const probeOcw = vi.fn();
+const importOcw = vi.fn();
+const onOcwProgress = vi.fn();
 const scanCourse = vi.fn();
 const addCourse = vi.fn();
 
@@ -67,6 +81,9 @@ vi.mock("../api", async (importOriginal) => {
     attachTextbook: (...a: unknown[]) => attachTextbook(...a),
     downloadTextbook: (...a: unknown[]) => downloadTextbook(...a),
     onBilibiliProgress: (...a: unknown[]) => onBilibiliProgress(...a),
+    probeOcw: (...a: unknown[]) => probeOcw(...a),
+    importOcw: (...a: unknown[]) => importOcw(...a),
+    onOcwProgress: (...a: unknown[]) => onOcwProgress(...a),
   };
 });
 
@@ -83,6 +100,8 @@ beforeEach(() => {
   importBilibili.mockReset().mockResolvedValue(COURSE);
   attachTextbook.mockReset().mockResolvedValue(COURSE);
   downloadTextbook.mockReset().mockResolvedValue(null);
+  onOcwProgress.mockReset().mockResolvedValue(() => {});
+  probeOcw.mockReset().mockResolvedValue(OCW);
   openUrl.mockReset().mockResolvedValue(undefined);
   onBilibiliProgress.mockReset().mockResolvedValue(() => {});
 });
@@ -259,6 +278,35 @@ describe("AddCourseDialog", () => {
 
     expect(downloadTextbook).toHaveBeenCalledWith("new-course", PREVIEW.links);
     expect(w.emitted("added")?.[0]).toEqual([{ ...COURSE, title: "带教材" }]);
+  });
+
+  it("probes an OCW page and previews its handouts", async () => {
+    const w = mountDialog();
+    await w.find("[data-role='ocw-url']").setValue("https://ocw.example/?p=9");
+    await w.find("[data-action='probe-ocw']").trigger("click");
+    await flushPromises();
+    expect(probeOcw).toHaveBeenCalledWith("https://ocw.example/?p=9", "");
+    const preview = w.find("[data-role='ocw-preview']");
+    expect(preview.text()).toContain("通訊高等機率");
+    expect(preview.text()).toContain("2 份讲义");
+  });
+
+  it("imports an OCW course with the proxy and title", async () => {
+    const w = mountDialog();
+    await w.find("[data-role='ocw-url']").setValue("https://ocw.example/?p=9");
+    await w.find("[data-action='probe-ocw']").trigger("click");
+    await flushPromises();
+    importOcw.mockResolvedValue({ ...COURSE, title: "OCW 课程" });
+    await w.find("[data-role='ocw-proxy']").setValue("http://127.0.0.1:7890");
+    await w.find("[data-action='import-ocw']").trigger("click");
+    await flushPromises();
+    expect(importOcw).toHaveBeenCalledWith(
+      "https://ocw.example/?p=9",
+      null,
+      "http://127.0.0.1:7890",
+      "通訊高等機率",
+    );
+    expect(w.emitted("added")?.[0]).toEqual([{ ...COURSE, title: "OCW 课程" }]);
   });
 
   it("emits close from the cancel button", async () => {

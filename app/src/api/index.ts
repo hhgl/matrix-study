@@ -153,6 +153,58 @@ export async function downloadTextbook(
   return course ?? null;
 }
 
+export interface OcwHandout {
+  label: string;
+  url: string;
+}
+
+export interface OcwLecture {
+  title: string;
+  pageUrl: string;
+}
+
+export interface OcwCourse {
+  title: string;
+  instructor: string;
+  handouts: OcwHandout[];
+  lectures: OcwLecture[];
+  sourceUrl: string;
+}
+
+export interface OcwProgress {
+  stage: string;
+  done?: number;
+  total?: number;
+  detail?: string;
+}
+
+/** Reads an OCW course page through an optional proxy. */
+export async function probeOcw(url: string, proxy?: string): Promise<OcwCourse> {
+  return invoke<OcwCourse>("probe_ocw", { url, proxy: proxy?.trim() || null });
+}
+
+/** Downloads every handout, merges them into one textbook and adds the course. */
+export async function importOcw(
+  url: string,
+  baseDir?: string | null,
+  proxy?: string,
+  title?: string | null,
+): Promise<Course> {
+  return invoke<Course>("import_ocw", {
+    url,
+    baseDir: baseDir ?? null,
+    proxy: proxy?.trim() || null,
+    title: title ?? null,
+  });
+}
+
+/** Listens for `ocw-progress` events during an import. */
+export async function onOcwProgress(
+  handler: (event: OcwProgress) => void,
+): Promise<UnlistenFn> {
+  return listen<OcwProgress>("ocw-progress", (event) => handler(event.payload));
+}
+
 /** Copies a user-picked PDF into the course and makes it the textbook. */
 export function attachTextbook(courseId: string, pdfPath: string): Promise<Course> {
   return invoke<Course>("attach_textbook", { courseId, pdfPath });

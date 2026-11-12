@@ -16,6 +16,7 @@ mod meter;
 /// Public so the integration test in `tests/` can validate the shipped
 /// index.json against the real serde model.
 pub mod models;
+mod ocw;
 mod paths;
 mod retrieval;
 mod service;
@@ -77,6 +78,8 @@ pub fn run() {
             commands::remove_course,
             commands::auto_chapters,
             commands::probe_bilibili,
+            commands::probe_ocw,
+            commands::import_ocw,
             commands::import_bilibili,
             commands::attach_textbook,
             commands::download_textbook

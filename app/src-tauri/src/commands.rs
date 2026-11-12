@@ -1000,6 +1000,103 @@ pub async fn import_bilibili(
     register_course(&app, &state, &dir, Some(target_title), None)
 }
 
+#[tauri::command]
+pub async fn probe_ocw(url: String, proxy: Option<String>) -> Result<crate::ocw::OcwCourse, String> {
+    let html = crate::ocw::fetch_page(&url, proxy.as_deref()).await?;
+    crate::ocw::parse_course(&html, &url)
+}
+
+/// Downloads every handout of an OCW course page, merges them into one
+/// `textbook.pdf`, and registers the folder as a course.
+#[tauri::command]
+pub async fn import_ocw(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    url: String,
+    base_dir: Option<String>,
+    proxy: Option<String>,
+    title: Option<String>,
+) -> Result<crate::courses::Course, String> {
+    let html = crate::ocw::fetch_page(&url, proxy.as_deref()).await?;
+    let page = crate::ocw::parse_course(&html, &url)?;
+    let target_title = title
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| page.title.clone());
+    let base = base_dir
+        .filter(|d| !d.trim().is_empty())
+        .map(std::path::PathBuf::from);
+    let dir = crate::bilibili::target_dir(base.as_deref(), &target_title)?;
+    let handouts_dir = dir.join("handouts");
+
+    let total = page.handouts.len();
+    let mut downloaded: Vec<crate::ocw::Handout> = Vec::new();
+    let mut paths = Vec::new();
+    let mut labels = Vec::new();
+    for (index, handout) in page.handouts.iter().enumerate() {
+        let file = format!(
+            "{:02}-{}.pdf",
+            index + 1,
+            handout.label.replace(' ', "-").replace('/', "-")
+        );
+        let path = handouts_dir.join(file);
+        let saved = crate::ocw::download_pdf(&handout.url, &path, proxy.as_deref()).await?;
+        if saved {
+            downloaded.push(handout.clone());
+            paths.push(path);
+            labels.push(handout.label.clone());
+        }
+        let _ = app.emit(
+            "ocw-progress",
+            serde_json::json!({
+                "stage": "handout",
+                "done": index + 1,
+                "total": total,
+                "detail": handout.label,
+            }),
+        );
+    }
+    if paths.is_empty() {
+        return Err("一份讲义都没能下载下来，请检查代理或页面链接".to_string());
+    }
+
+    let textbook = dir.join("textbook.pdf");
+    let spans = crate::ocw::merge_pdfs(&paths, &labels, &textbook)?;
+    let kept = crate::ocw::OcwCourse {
+        handouts: downloaded,
+        ..page
+    };
+    let index = crate::ocw::build_index(&kept, &spans);
+    std::fs::create_dir_all(dir.join("data")).map_err(|e| format!("无法创建课程目录：{e}"))?;
+    std::fs::write(
+        dir.join("data").join("index.json"),
+        serde_json::to_string_pretty(&index).map_err(|e| format!("无法生成索引：{e}"))?,
+    )
+    .map_err(|e| format!("无法写入索引：{e}"))?;
+    std::fs::write(
+        dir.join(crate::courses::COURSE_FILE),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "title": kept.title,
+            "instructor": kept.instructor,
+            "source": kept.source_url,
+        }))
+        .map_err(|e| format!("无法生成课程信息：{e}"))?,
+    )
+    .map_err(|e| format!("无法写入课程信息：{e}"))?;
+
+    let _ = app.emit(
+        "ocw-progress",
+        serde_json::json!({
+            "stage": "register",
+            "done": total,
+            "total": total,
+            "detail": format!("合并 {} 份讲义，共 {} 页", spans.len(),
+                spans.iter().sum::<usize>()),
+        }),
+    );
+    let instructor = if kept.instructor.trim().is_empty() { None } else { Some(kept.instructor) };
+    register_course(&app, &state, &dir, Some(kept.title), instructor)
+}
+
 /// Emits `auto-chapters` progress events while chapters are generated for one
 /// course. Errors are reported through the event instead of the command result:
 /// the course is perfectly usable with its placeholder index.
