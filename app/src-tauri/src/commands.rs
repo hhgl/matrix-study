@@ -774,8 +774,19 @@ pub async fn add_course(
         return Err("该目录里没有视频或 PDF，无法作为课程".to_string());
     }
     let id = course_id_from(&scan.title, &path);
-    let mut course = crate::courses::Course::new(id, title.unwrap_or_else(|| scan.title.clone()), path.clone());
-    course.instructor = instructor.unwrap_or_default();
+    let display_title = title.unwrap_or_else(|| scan.title.clone());
+    let instructor = instructor.unwrap_or_default();
+    // A directory with videos but no chapter data still needs an index before
+    // the frontend can switch to it.
+    if !scan.has_index {
+        crate::courses::write_placeholder_index(
+            std::path::Path::new(&path),
+            &display_title,
+            &instructor,
+        )?;
+    }
+    let mut course = crate::courses::Course::new(id, display_title, path.clone());
+    course.instructor = instructor;
     let saved = state.add_course(course)?;
     rebuild_index_in_background(&app);
     Ok(saved)

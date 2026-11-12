@@ -2,6 +2,7 @@
 //! (videos, optional PDF, transcripts, index.json), plus the app-level
 //! `library.json` that lists them and remembers the active one.
 
+use crate::models::{Chapter, Episode, Index, Section, Segment, TextbookInfo};
 use crate::paths::MediaRoots;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -218,13 +219,9 @@ impl CourseScan {
     }
 }
 
-/// Scans a directory to see whether it can become a course package.
-pub fn scan(path: &Path) -> Result<CourseScan, String> {
-    if !path.is_dir() {
-        return Err(format!("目录不存在: {}", path.display()));
-    }
+/// Video file names in a course directory, sorted for a stable episode order.
+pub fn video_files(path: &Path) -> Result<Vec<String>, String> {
     let mut videos: Vec<String> = Vec::new();
-    let mut pdf: Option<String> = None;
     for entry in std::fs::read_dir(path).map_err(|e| format!("读取目录失败: {e}"))?.flatten() {
         let p = entry.path();
         if !p.is_file() {
@@ -238,11 +235,101 @@ pub fn scan(path: &Path) -> Result<CourseScan, String> {
             .to_lowercase();
         if VIDEO_EXTS.contains(&ext.as_str()) {
             videos.push(name);
-        } else if ext == "pdf" && pdf.is_none() {
-            pdf = Some(name);
         }
     }
     videos.sort();
+    Ok(videos)
+}
+
+/// First PDF in a course directory (the textbook, when there is one).
+pub fn pdf_file(path: &Path) -> Option<String> {
+    std::fs::read_dir(path)
+        .ok()?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .find(|name| name.to_lowercase().ends_with(".pdf"))
+}
+
+/// Writes a minimal `data/index.json` for a directory that has videos but no
+/// chapter data: one chapter "全部视频", one section per video file, each
+/// episode a single segment covering the whole file. Never overwrites an
+/// existing index — hand-authored chapter trees stay authoritative.
+pub fn write_placeholder_index(
+    path: &Path,
+    title: &str,
+    instructor: &str,
+) -> Result<bool, String> {
+    let data = path.join("data");
+    let target = data.join("index.json");
+    if target.is_file() {
+        return Ok(false);
+    }
+    let videos = video_files(path)?;
+    let pdf = pdf_file(path);
+    std::fs::create_dir_all(&data).map_err(|e| format!("创建数据目录失败: {e}"))?;
+
+    let mut sections = Vec::new();
+    let mut episodes = Vec::new();
+    for (i, name) in videos.iter().enumerate() {
+        let number = format!("v{:02}", i + 1);
+        let id = format!("p{:02}", i + 1);
+        let stem = Path::new(name)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| name.clone());
+        sections.push(Section {
+            number: number.clone(),
+            title: stem.clone(),
+            book_page: 0,
+            pdf_page: 0,
+        });
+        episodes.push(Episode {
+            id,
+            title: stem,
+            video_file: name.clone(),
+            transcript_file: String::new(),
+            duration_sec: 0.0,
+            kind: String::new(),
+            segments: vec![Segment {
+                section: number,
+                video_start: 0.0,
+                video_end: 86_400.0,
+                book_page: 0,
+                pdf_page: 0,
+                summary: String::new(),
+                confidence: String::new(),
+                evidence: String::new(),
+            }],
+        });
+    }
+
+    let index = Index {
+        textbook: TextbookInfo {
+            title: title.to_string(),
+            author: instructor.to_string(),
+            pdf_file: pdf.unwrap_or_default(),
+            page_offset: 0,
+        },
+        chapters: vec![Chapter {
+            number: "0".to_string(),
+            title: "全部视频".to_string(),
+            sections,
+        }],
+        episodes,
+    };
+    let json = serde_json::to_string_pretty(&index)
+        .map_err(|e| format!("索引序列化失败: {e}"))?;
+    std::fs::write(&target, json).map_err(|e| format!("写入索引失败: {e}"))?;
+    Ok(true)
+}
+
+/// Scans a directory to see whether it can become a course package.
+pub fn scan(path: &Path) -> Result<CourseScan, String> {
+    if !path.is_dir() {
+        return Err(format!("目录不存在: {}", path.display()));
+    }
+    let videos = video_files(path)?;
+    let pdf = pdf_file(path);
 
     let transcript_dir = path.join("transcripts");
     let transcript_files = std::fs::read_dir(&transcript_dir)
@@ -468,5 +555,56 @@ mod tests {
         assert!(!s.is_usable());
         assert!(s.videos.is_empty());
         assert!(s.pdf.is_none());
+    }
+
+    #[test]
+    fn placeholder_index_describes_every_video() {
+        let dir = tmp();
+        std::fs::write(dir.path().join("p01.mp4"), b"x").unwrap();
+        std::fs::write(dir.path().join("p02.mp4"), b"x").unwrap();
+        std::fs::write(dir.path().join("book.pdf"), b"x").unwrap();
+
+        let wrote = write_placeholder_index(dir.path(), "高等数学", "张三").unwrap();
+        assert!(wrote);
+
+        let raw = std::fs::read_to_string(dir.path().join("data/index.json")).unwrap();
+        let index = crate::models::Index::from_json(&raw).unwrap();
+        assert_eq!(index.textbook.title, "高等数学");
+        assert_eq!(index.textbook.pdf_file, "book.pdf");
+        assert_eq!(index.chapters.len(), 1);
+        assert_eq!(index.chapters[0].title, "全部视频");
+        let numbers: Vec<&str> = index.chapters[0]
+            .sections
+            .iter()
+            .map(|s| s.number.as_str())
+            .collect();
+        assert_eq!(numbers, vec!["v01", "v02"]);
+        assert_eq!(index.episodes.len(), 2);
+        assert_eq!(index.episodes[0].video_file, "p01.mp4");
+        assert_eq!(index.episodes[0].segments[0].section, "v01");
+        assert_eq!(index.episodes[1].segments[0].section, "v02");
+    }
+
+    #[test]
+    fn placeholder_index_never_overwrites_a_real_index() {
+        let dir = tmp();
+        std::fs::write(dir.path().join("p01.mp4"), b"x").unwrap();
+        std::fs::create_dir_all(dir.path().join("data")).unwrap();
+        std::fs::write(dir.path().join("data/index.json"), r#"{"chapters":[]}"#).unwrap();
+
+        let wrote = write_placeholder_index(dir.path(), "高等数学", "张三").unwrap();
+        assert!(!wrote);
+        let raw = std::fs::read_to_string(dir.path().join("data/index.json")).unwrap();
+        assert_eq!(raw, r#"{"chapters":[]}"#);
+    }
+
+    #[test]
+    fn placeholder_index_without_videos_is_still_written() {
+        let dir = tmp();
+        std::fs::write(dir.path().join("book.pdf"), b"x").unwrap();
+        assert!(write_placeholder_index(dir.path(), "只看书", "").unwrap());
+        let raw = std::fs::read_to_string(dir.path().join("data/index.json")).unwrap();
+        assert!(raw.contains("只看书"));
+        assert!(raw.contains("book.pdf"));
     }
 }

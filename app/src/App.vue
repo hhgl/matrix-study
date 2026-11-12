@@ -52,6 +52,7 @@ chat.setPlayback(() => ({
 }));
 
 const pdfSrc = ref("");
+const pdfMissing = ref(false);
 const videoSrc = ref("");
 const videoElKey = ref(0); // forces the <video> element to reload on episode change
 const settingsOpen = ref(false);
@@ -251,6 +252,7 @@ async function loadCourseContent() {
   loadError.value = "";
   videoSrc.value = "";
   pdfSrc.value = "";
+  pdfMissing.value = false;
   try {
     trace("loading course content...");
     await indexStore.load();
@@ -258,6 +260,7 @@ async function loadCourseContent() {
       trace(`index loaded: ${indexStore.index.episodes.length} episodes`);
       linkage.bindIndex(indexStore.index);
       const pdfFile = indexStore.index.textbook.pdfFile;
+      pdfMissing.value = !pdfFile;
       if (pdfFile) {
         trace(`resolving PDF asset: ${pdfFile}`);
         pdfSrc.value = await resolveAsset("pdf", pdfFile);
@@ -533,7 +536,9 @@ async function reloadLlm() {
             @select="onPdfSelect"
             @select-cancel="onPdfSelectCancel"
           />
-          <div v-else class="placeholder">PDF 加载中…</div>
+          <div v-else class="placeholder">
+            {{ pdfMissing ? "该课程没有 PDF 教材" : "PDF 加载中…" }}
+          </div>
         </main>
 
         <Divider

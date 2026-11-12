@@ -276,6 +276,10 @@ impl AppState {
             .episode(episode_id)
             .ok_or_else(|| format!("unknown episode: {episode_id}"))?;
         let path = self.resolve_transcript(episode)?;
+        // Courses without transcripts still work: the window is simply empty.
+        if !path.is_file() {
+            return Ok(String::new());
+        }
         let json = std::fs::read_to_string(&path)
             .map_err(|e| format!("cannot read transcript {}: {e}", path.display()))?;
         let transcript = Transcript::from_json(&json)
@@ -443,6 +447,22 @@ impl AppState {
         }
         let mut entries: Vec<(String, Vec<crate::retrieval::Chunk>)> = Vec::new();
         for course in &library.courses {
+            // Courses added without chapter data get a one-chapter placeholder
+            // index, so the tree and video list work out of the box.
+            if !course.data_dir().join("index.json").is_file() {
+                match crate::courses::write_placeholder_index(
+                    &course.path,
+                    &course.title,
+                    &course.instructor,
+                ) {
+                    Ok(true) => eprintln!(
+                        "[courses] wrote placeholder index for {}",
+                        course.path.display()
+                    ),
+                    Ok(false) => {}
+                    Err(e) => eprintln!("[courses] placeholder index failed: {e}"),
+                }
+            }
             let chunks = self.course_chunks(course)?;
             if !chunks.is_empty() {
                 entries.push((course.id.clone(), chunks));
@@ -1408,6 +1428,14 @@ mod tests {
             .transcript_window("p01", 15.0, 2.0, 2.0)
             .unwrap();
         assert_eq!(out, "beta ");
+    }
+
+    #[test]
+    fn transcript_window_is_empty_for_an_episode_without_a_transcript() {
+        let f = setup();
+        // setup()'s fixture episode points at a transcript file that does not exist.
+        let out = f.state.transcript_window("p01", 15.0, 2.0, 2.0).unwrap();
+        assert_eq!(out, "");
     }
 
     #[test]
