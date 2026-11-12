@@ -4,7 +4,14 @@
 import { computed, ref, watch } from "vue";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useCoursesStore } from "../stores/courses";
-import type { Course, CourseScan } from "../api";
+import {
+  probeBilibili,
+  importBilibili,
+  onBilibiliProgress,
+  type BilibiliPreview,
+  type Course,
+  type CourseScan,
+} from "../api";
 
 const props = defineProps<{ visible: boolean }>();
 const emit = defineEmits<{ close: []; added: [course: Course] }>();
@@ -15,6 +22,14 @@ const title = ref("");
 const instructor = ref("");
 const scan = ref<CourseScan | null>(null);
 const scanning = ref(false);
+const biliUrl = ref("");
+const biliTitle = ref("");
+const biliBase = ref("");
+const biliPreview = ref<BilibiliPreview | null>(null);
+const probing = ref(false);
+const importing = ref(false);
+const biliPercent = ref(0);
+const biliStage = ref("");
 const adding = ref(false);
 const error = ref("");
 
@@ -29,7 +44,19 @@ watch(
     error.value = "";
     scanning.value = false;
     adding.value = false;
+    biliUrl.value = "";
+    biliTitle.value = "";
+    biliBase.value = "";
+    biliPreview.value = null;
+    probing.value = false;
+    importing.value = false;
+    biliPercent.value = 0;
+    biliStage.value = "";
   },
+);
+
+const totalSeconds = computed(() =>
+  (biliPreview.value?.episodes ?? []).reduce((sum, ep) => sum + (ep.durationSec || 0), 0),
 );
 
 const canAdd = computed(
@@ -80,6 +107,67 @@ async function pickFolder() {
   }
 }
 
+async function probeBili() {
+  const url = biliUrl.value.trim();
+  if (!url) {
+    error.value = "请填写 B 站视频地址";
+    return;
+  }
+  probing.value = true;
+  error.value = "";
+  biliPreview.value = null;
+  try {
+    const preview = await probeBilibili(url);
+    biliPreview.value = preview;
+    biliTitle.value = preview.title;
+  } catch (e) {
+    error.value = message(e);
+  } finally {
+    probing.value = false;
+  }
+}
+
+async function pickBiliBase() {
+  const picked = await open({
+    directory: true,
+    multiple: false,
+    title: "选择保存位置",
+  });
+  const target = Array.isArray(picked) ? picked[0] : picked;
+  if (target) biliBase.value = target;
+}
+
+async function doImport() {
+  if (!biliPreview.value || importing.value) return;
+  importing.value = true;
+  error.value = "";
+  biliPercent.value = 0;
+  biliStage.value = "下载中";
+  let stop: (() => void) | undefined;
+  try {
+    stop = await onBilibiliProgress((event) => {
+      biliPercent.value = Math.round(event.percent);
+      if (event.stage === "register") biliStage.value = "整理课程";
+      if (event.detail) biliStage.value = event.detail;
+    });
+  } catch {
+    stop = undefined;
+  }
+  try {
+    const course = await importBilibili(
+      biliUrl.value.trim(),
+      biliBase.value.trim() || null,
+      biliTitle.value.trim() || null,
+    );
+    emit("added", course);
+  } catch (e) {
+    error.value = message(e);
+  } finally {
+    importing.value = false;
+    stop?.();
+  }
+}
+
 async function submit() {
   if (!canAdd.value) return;
   adding.value = true;
@@ -113,6 +201,79 @@ async function submit() {
         选择一个文件夹，里面放课程视频（可含一份 PDF 教材）；转写稿放在
         <code>transcripts/</code>，索引放在 <code>data/</code>。
       </p>
+
+      <section class="bili">
+        <h3>从 B 站导入</h3>
+        <div class="row">
+          <input
+            v-model="biliUrl"
+            type="text"
+            spellcheck="false"
+            placeholder="https://www.bilibili.com/video/BV…"
+            data-role="bilibili-url"
+            :disabled="importing"
+            @keydown.enter="probeBili"
+          />
+          <button
+            type="button"
+            class="secondary"
+            :disabled="probing || importing"
+            data-action="probe-bilibili"
+            @click="probeBili"
+          >
+            {{ probing ? "解析中…" : "解析" }}
+          </button>
+        </div>
+        <div v-if="biliPreview" class="bili-preview" data-role="bilibili-preview">
+          <strong>{{ biliPreview.title }}</strong>
+          <span>· {{ biliPreview.episodes.length }} 集 · {{ Math.round(totalSeconds / 60) }} 分钟</span>
+        </div>
+        <div class="row">
+          <input
+            v-model="biliBase"
+            type="text"
+            spellcheck="false"
+            placeholder="保存位置（默认 ~/Videos）"
+            data-role="bilibili-base"
+            :disabled="importing"
+          />
+          <button
+            type="button"
+            class="secondary"
+            :disabled="importing"
+            data-action="pick-bilibili-dir"
+            @click="pickBiliBase"
+          >
+            选择目录…
+          </button>
+        </div>
+        <div class="row">
+          <input
+            v-model="biliTitle"
+            type="text"
+            placeholder="课程名（默认用视频标题）"
+            data-role="bilibili-title"
+            :disabled="importing"
+          />
+        </div>
+        <p v-if="importing" class="bili-progress" data-role="bilibili-progress">
+          <span>{{ biliStage }}</span>
+          <span>{{ biliPercent }}%</span>
+        </p>
+        <button
+          type="button"
+          class="primary"
+          :disabled="!biliPreview || importing"
+          data-action="import-bilibili"
+          @click="doImport"
+        >
+          {{ importing ? `下载中 ${biliPercent}%` : "下载并添加" }}
+        </button>
+        <p class="hint">
+          下载完成后自动识别章节。需要本机已安装 <code>yt-dlp</code>（含字幕时优先用字幕分章）。
+          仅用于个人学习，请勿传播下载内容。
+        </p>
+      </section>
 
       <label class="field">
         <span>课程目录</span>
@@ -221,6 +382,38 @@ async function submit() {
   background: var(--bg-elev);
   color: var(--fg);
   box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45);
+}
+.bili {
+  margin-bottom: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.bili h3 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--fg-dim);
+  font-weight: 500;
+}
+.bili .row {
+  margin-bottom: 8px;
+}
+.bili-preview {
+  display: flex;
+  gap: 6px;
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+.bili-preview strong {
+  color: var(--fg);
+  font-weight: 500;
+}
+.bili-progress {
+  display: flex;
+  justify-content: space-between;
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--accent);
 }
 .head {
   display: flex;

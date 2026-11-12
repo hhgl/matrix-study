@@ -30,6 +30,17 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 }));
 
 const listCourses = vi.fn();
+
+const PREVIEW = {
+  title: "矩阵论 2022 春",
+  episodes: [
+    { index: 1, title: "第1讲", durationSec: 3600 },
+    { index: 2, title: "第2讲", durationSec: 3000 },
+  ],
+};
+const probeBilibili = vi.fn();
+const importBilibili = vi.fn();
+const onBilibiliProgress = vi.fn();
 const scanCourse = vi.fn();
 const addCourse = vi.fn();
 
@@ -40,6 +51,9 @@ vi.mock("../api", async (importOriginal) => {
     listCourses: (...a: unknown[]) => listCourses(...a),
     scanCourse: (...a: unknown[]) => scanCourse(...a),
     addCourse: (...a: unknown[]) => addCourse(...a),
+    probeBilibili: (...a: unknown[]) => probeBilibili(...a),
+    importBilibili: (...a: unknown[]) => importBilibili(...a),
+    onBilibiliProgress: (...a: unknown[]) => onBilibiliProgress(...a),
   };
 });
 
@@ -52,6 +66,9 @@ beforeEach(() => {
   listCourses.mockReset().mockResolvedValue({ activeCourseId: "", courses: [] });
   scanCourse.mockReset().mockResolvedValue(SCAN);
   addCourse.mockReset().mockResolvedValue(COURSE);
+  probeBilibili.mockReset().mockResolvedValue(PREVIEW);
+  importBilibili.mockReset().mockResolvedValue(COURSE);
+  onBilibiliProgress.mockReset().mockResolvedValue(() => {});
 });
 
 function mountDialog(visible = true) {
@@ -134,6 +151,44 @@ describe("AddCourseDialog", () => {
     const input = w.find("[data-role='course-path']").element as HTMLInputElement;
     expect(input.value).toBe("");
     expect(scanCourse).not.toHaveBeenCalled();
+  });
+
+  it("probes a Bilibili URL and shows the episode count", async () => {
+    const w = mountDialog();
+    await w.find("[data-role='bilibili-url']").setValue("https://www.bilibili.com/video/BV1xx");
+    await w.find("[data-action='probe-bilibili']").trigger("click");
+    await flushPromises();
+
+    expect(probeBilibili).toHaveBeenCalledWith("https://www.bilibili.com/video/BV1xx");
+    const preview = w.find("[data-role='bilibili-preview']").text();
+    expect(preview).toContain("矩阵论 2022 春");
+    expect(preview).toContain("2 集");
+    expect(preview).toContain("110 分钟");
+    const title = w.find("[data-role='bilibili-title']").element as HTMLInputElement;
+    expect(title.value).toBe("矩阵论 2022 春");
+  });
+
+  it("downloads a Bilibili course and emits it", async () => {
+    const w = mountDialog();
+    await w.find("[data-role='bilibili-url']").setValue("https://www.bilibili.com/video/BV1xx");
+    await w.find("[data-action='probe-bilibili']").trigger("click");
+    await flushPromises();
+    await w.find("[data-role='bilibili-base']").setValue("/media/courses");
+    await w.find("[data-action='import-bilibili']").trigger("click");
+    await flushPromises();
+
+    expect(importBilibili).toHaveBeenCalledWith(
+      "https://www.bilibili.com/video/BV1xx",
+      "/media/courses",
+      "矩阵论 2022 春",
+    );
+    expect(w.emitted("added")?.[0]).toEqual([COURSE]);
+  });
+
+  it("keeps the import button disabled until a URL is probed", async () => {
+    const w = mountDialog();
+    const button = w.find("[data-action='import-bilibili']");
+    expect(button.attributes("disabled")).toBeDefined();
   });
 
   it("emits close from the cancel button", async () => {

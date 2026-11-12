@@ -1,4 +1,5 @@
 mod autochapters;
+mod bilibili;
 mod catalog;
 mod ccs;
 mod corrections;

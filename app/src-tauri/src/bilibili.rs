@@ -1,0 +1,392 @@
+//! Import Bilibili courses: probe the page with `yt-dlp`, download the episodes,
+//! then convert the downloaded CC subtitles into the transcript format the rest
+//! of the app already understands (so retrieval/auto-chapters work on them).
+//!
+//! Downloading is delegated to the system `yt-dlp` binary: it handles DASH
+//! merging, multivideo playlists and subtitle tracks, and it honours an optional
+//! login cookie the user may have configured — we don't want to re-implement the
+//! wbi signing dance inside the app.
+
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use crate::transcript::Segment;
+
+pub const YTDLP: &str = "yt-dlp";
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewEpisode {
+    pub index: usize,
+    pub title: String,
+    pub duration_sec: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preview {
+    pub title: String,
+    pub episodes: Vec<PreviewEpisode>,
+}
+
+/// Parses `yt-dlp -J` output. A single video has no `entries`; a multi-part
+/// video or a collection is a playlist with one entry per part.
+pub fn parse_preview(json: &str) -> Result<Preview, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|e| format!("无法解析 yt-dlp 输出：{e}"))?;
+    let title = value
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("B 站课程")
+        .trim()
+        .to_string();
+    let entries: Vec<serde_json::Value> = value
+        .get("entries")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let mut episodes = Vec::new();
+    for (position, entry) in entries.iter().enumerate() {
+        episodes.push(PreviewEpisode {
+            index: entry
+                .get("playlist_index")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize)
+                .unwrap_or(position + 1),
+            title: entry
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+            duration_sec: entry.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0),
+        });
+    }
+    if episodes.is_empty() {
+        episodes.push(PreviewEpisode {
+            index: 1,
+            title: title.clone(),
+            duration_sec: value.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0),
+        });
+    }
+    Ok(Preview { title, episodes })
+}
+
+/// `[download]  42.3% of  123.45MiB at 2.35MiB/s ETA 00:42` → `Some(42.3)`
+pub fn parse_progress(line: &str) -> Option<f64> {
+    let rest = line.strip_prefix("[download]")?;
+    for token in rest.split_whitespace() {
+        if let Some(number) = token.strip_suffix('%') {
+            return number.trim().parse::<f64>().ok();
+        }
+    }
+    None
+}
+
+/// Folder name safe on every filesystem we care about (no separators, no
+/// Windows-reserved characters, no runaway length).
+pub fn sanitize_folder(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for ch in name.chars() {
+        let mapped = match ch {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => ' ',
+            c if c.is_control() => ' ',
+            c => c,
+        };
+        out.push(mapped);
+    }
+    let trimmed: String = out.trim().trim_start_matches('.').trim().to_string();
+    let mut clipped: String = trimmed.chars().take(60).collect();
+    while clipped.ends_with(' ') || clipped.ends_with('.') {
+        clipped.pop();
+    }
+    if clipped.is_empty() {
+        "bilibili-course".to_string()
+    } else {
+        clipped
+    }
+}
+
+fn srt_time(token: &str) -> Option<f64> {
+    // 00:01:02,500 or 00:01:02.500
+    let cleaned = token.trim().replace(',', ".");
+    let mut parts = cleaned.split(':');
+    let hours: f64 = parts.next()?.parse().ok()?;
+    let minutes: f64 = parts.next()?.parse().ok()?;
+    let seconds: f64 = parts.next()?.parse().ok()?;
+    Some(hours * 3600.0 + minutes * 60.0 + seconds)
+}
+
+fn strip_tags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_tag = false;
+    for ch in text.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Converts an SRT file into transcript segments. Bilibili auto-captions repeat
+/// the same line over several cues, so consecutive duplicates are folded away.
+pub fn srt_to_segments(srt: &str) -> Vec<Segment> {
+    let mut segments: Vec<Segment> = Vec::new();
+    let mut start: Option<f64> = None;
+    let mut end = 0.0;
+    let mut body: Vec<String> = Vec::new();
+
+    let flush = |start: Option<f64>, end: f64, body: &mut Vec<String>, out: &mut Vec<Segment>| {
+        let text = body
+            .iter()
+            .map(|line| strip_tags(line))
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        body.clear();
+        let Some(start) = start else { return };
+        if text.is_empty() {
+            return;
+        }
+        if let Some(last) = out.last_mut() {
+            if last.text == text {
+                last.end = end.max(last.end);
+                return;
+            }
+        }
+        out.push(Segment { start, end, text });
+    };
+
+    for line in srt.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            flush(start, end, &mut body, &mut segments);
+            start = None;
+            continue;
+        }
+        if let Some((left, right)) = trimmed.split_once("-->") {
+            flush(start, end, &mut body, &mut segments);
+            let from = srt_time(left).unwrap_or(0.0);
+            let to = right
+                .split_whitespace()
+                .next()
+                .and_then(srt_time)
+                .unwrap_or(from);
+            start = Some(from);
+            end = to;
+            continue;
+        }
+        if start.is_some() {
+            body.push(trimmed.to_string());
+        }
+    }
+    flush(start, end, &mut body, &mut segments);
+    segments
+}
+
+/// Writes `transcripts/pNN_result.json` for every `pNN - *.srt` next to the
+/// videos, which is what `transcript::find_file` looks for on episode `pNN`.
+pub fn convert_subtitles(dir: &Path) -> Result<usize, String> {
+    let transcripts = dir.join("transcripts");
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("无法读取下载目录：{e}"))?;
+    let mut written = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("srt") {
+            continue;
+        }
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_string();
+        // "p01 - 标题.zh-Hans" → "p01"
+        let Some(prefix) = stem.split(" - ").next().map(str::trim) else {
+            continue;
+        };
+        if !prefix.starts_with('p') || prefix.len() < 2 {
+            continue;
+        }
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(_) => continue,
+        };
+        let segments = srt_to_segments(&raw);
+        if segments.is_empty() {
+            continue;
+        }
+        std::fs::create_dir_all(&transcripts).map_err(|e| format!("无法创建 transcripts：{e}"))?;
+        let target = transcripts.join(format!("{prefix}_result.json"));
+        let body = serde_json::json!({ "segments": segments });
+        std::fs::write(&target, serde_json::to_vec_pretty(&body).unwrap_or_default())
+            .map_err(|e| format!("无法写入 {}：{e}", target.display()))?;
+        written += 1;
+    }
+    Ok(written)
+}
+
+fn run_probe(url: &str) -> Result<Preview, String> {
+    let output = Command::new(YTDLP)
+        .args(["-J", "--flat-playlist", "--no-warnings", url])
+        .output()
+        .map_err(|e| format!("需要先安装 yt-dlp（brew install yt-dlp）：{e}"))?;
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("解析失败：{}", err.trim().chars().take(300).collect::<String>()));
+    }
+    parse_preview(&String::from_utf8_lossy(&output.stdout))
+}
+
+pub fn probe(url: &str) -> Result<Preview, String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Err("请填写 B 站视频地址".to_string());
+    }
+    run_probe(url)
+}
+
+fn output_template(dir: &Path, playlist: bool) -> String {
+    if playlist {
+        format!("{}/p%(playlist_index)02d - %(title)s.%(ext)s", dir.display())
+    } else {
+        format!("{}/p01 - %(title)s.%(ext)s", dir.display())
+    }
+}
+
+/// Downloads every part of `url` into `dir`, reporting progress in percent.
+pub fn download(
+    url: &str,
+    dir: &Path,
+    playlist: bool,
+    mut on_progress: impl FnMut(f64),
+) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("无法创建目录 {}：{e}", dir.display()))?;
+    let mut child = Command::new(YTDLP)
+        .arg("-f")
+        .arg("bv*+ba/b")
+        .args(["--merge-output-format", "mp4"])
+        .args(["--write-subs", "--write-auto-subs"])
+        .args(["--sub-langs", "zh-Hans,zh-CN,zh,ai-zh"])
+        .args(["--convert-subs", "srt"])
+        .args(["--newline", "--no-warnings", "--no-playlist"])
+        // `--no-playlist` would drop the other parts of a multi-P video, so only
+        // pass it for single-video URLs.
+        .args(if playlist { Vec::new() } else { vec!["--no-playlist"] })
+        .arg("-o")
+        .arg(output_template(dir, playlist))
+        .arg(url)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("需要先安装 yt-dlp（brew install yt-dlp）：{e}"))?;
+
+    if let Some(stdout) = child.stdout.take() {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines().map_while(Result::ok) {
+            if let Some(percent) = parse_progress(&line) {
+                on_progress(percent);
+            }
+        }
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("等待 yt-dlp 失败：{e}"))?;
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "下载失败：{}",
+            err.trim().chars().take(400).collect::<String>()
+        ));
+    }
+    Ok(())
+}
+
+/// Chooses the download folder: `<base>/<sanitized title>`.
+pub fn target_dir(base: Option<&Path>, title: &str) -> Result<PathBuf, String> {
+    let base = match base {
+        Some(base) => base.to_path_buf(),
+        None => dirs::video_dir()
+            .or_else(dirs::home_dir)
+            .ok_or_else(|| "找不到可用的下载目录".to_string())?,
+    };
+    Ok(base.join(sanitize_folder(title)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_a_single_video_preview() {
+        let json = r#"{"_type":"video","title":"线性空间 第1讲","duration":3725.4}"#;
+        let preview = parse_preview(json).unwrap();
+        assert_eq!(preview.title, "线性空间 第1讲");
+        assert_eq!(preview.episodes.len(), 1);
+        assert_eq!(preview.episodes[0].index, 1);
+        assert!((preview.episodes[0].duration_sec - 3725.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn parses_a_playlist_preview() {
+        let json = r#"{"_type":"playlist","title":"矩阵论 2022","entries":[
+            {"playlist_index":1,"title":"第1讲","duration":3600},
+            {"playlist_index":2,"title":"第2讲","duration":3000}
+        ]}"#;
+        let preview = parse_preview(json).unwrap();
+        assert_eq!(preview.title, "矩阵论 2022");
+        assert_eq!(preview.episodes.len(), 2);
+        assert_eq!(preview.episodes[1].title, "第2讲");
+    }
+
+    #[test]
+    fn progress_lines_yield_percentages() {
+        assert_eq!(
+            parse_progress("[download]  42.3% of  123.45MiB at 2.35MiB/s ETA 00:42"),
+            Some(42.3)
+        );
+        assert_eq!(parse_progress("[download] 100% of 1.2GiB"), Some(100.0));
+        assert_eq!(parse_progress("[info] Downloading"), None);
+        assert_eq!(parse_progress("[download] Destination: /tmp/x.mp4"), None);
+    }
+
+    #[test]
+    fn sanitizes_folder_names() {
+        assert_eq!(sanitize_folder("矩阵论: 第1讲"), "矩阵论  第1讲");
+        assert_eq!(sanitize_folder("  ../etc/passwd  "), "etc passwd");
+        assert_eq!(sanitize_folder(""), "bilibili-course");
+        assert!(sanitize_folder(&"很".repeat(200)).chars().count() <= 60);
+    }
+
+    #[test]
+    fn converts_srt_cues_and_folds_repeats() {
+        let srt = "1\n00:00:01,000 --> 00:00:03,000\n<i>线性空间</i>\n\n\
+                   2\n00:00:03,000 --> 00:00:05,500\n线性空间\n\n\
+                   3\n00:00:05,500 --> 00:00:07,000\n的定义\n";
+        let segments = srt_to_segments(srt);
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments[0].start, 1.0);
+        assert_eq!(segments[0].end, 5.5);
+        assert_eq!(segments[0].text, "线性空间");
+        assert_eq!(segments[1].text, "的定义");
+        assert_eq!(segments[1].end, 7.0);
+    }
+
+    #[test]
+    fn writes_transcripts_for_each_episode() {
+        let dir = tempfile::tempdir().unwrap();
+        let srt = "1\n00:00:00,000 --> 00:00:02,000\n第一讲\n";
+        std::fs::write(dir.path().join("p01 - 第一讲.zh-Hans.srt"), srt).unwrap();
+        std::fs::write(dir.path().join("p02 - 第二讲.srt"), srt).unwrap();
+        assert_eq!(convert_subtitles(dir.path()).unwrap(), 2);
+        let first = dir.path().join("transcripts/p01_result.json");
+        let raw = std::fs::read_to_string(&first).unwrap();
+        let parsed: crate::transcript::Transcript = crate::transcript::Transcript::from_json(&raw).unwrap();
+        assert_eq!(parsed.segments.len(), 1);
+        assert_eq!(parsed.segments[0].text, "第一讲");
+    }
+}

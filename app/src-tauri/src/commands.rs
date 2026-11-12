@@ -761,6 +761,38 @@ pub fn scan_course(path: String) -> Result<crate::courses::CourseScan, String> {
     crate::courses::scan(std::path::Path::new(&path))
 }
 
+/// Registers an on-disk directory as a course: validates it, writes a
+/// placeholder index when there is no chapter data, then (re)builds the search
+/// index and kicks off auto-chaptering in the background.
+fn register_course(
+    app: &AppHandle,
+    state: &AppState,
+    path: &std::path::Path,
+    title: Option<String>,
+    instructor: Option<String>,
+) -> Result<crate::courses::Course, String> {
+    let scan = crate::courses::scan(path)?;
+    if !scan.is_usable() {
+        return Err("该目录里没有视频或 PDF，无法作为课程".to_string());
+    }
+    let id = course_id_from(&scan.title, &path.to_string_lossy());
+    let display_title = title.unwrap_or_else(|| scan.title.clone());
+    let instructor = instructor.unwrap_or_default();
+    if !scan.has_index {
+        crate::courses::write_placeholder_index(path, &display_title, &instructor)?;
+    }
+    let mut course = crate::courses::Course::new(id, display_title, path.to_string_lossy().to_string());
+    course.instructor = instructor;
+    let generated = !scan.has_index;
+    let saved = state.add_course(course)?;
+    allow_course_assets(app, &saved.path);
+    rebuild_index_in_background(app);
+    if generated {
+        auto_chapters_in_background(app, saved.id.clone());
+    }
+    Ok(saved)
+}
+
 #[tauri::command]
 pub async fn add_course(
     app: AppHandle,
@@ -769,32 +801,79 @@ pub async fn add_course(
     title: Option<String>,
     instructor: Option<String>,
 ) -> Result<crate::courses::Course, String> {
-    let scan = crate::courses::scan(std::path::Path::new(&path))?;
-    if !scan.is_usable() {
-        return Err("该目录里没有视频或 PDF，无法作为课程".to_string());
-    }
-    let id = course_id_from(&scan.title, &path);
-    let display_title = title.unwrap_or_else(|| scan.title.clone());
-    let instructor = instructor.unwrap_or_default();
-    // A directory with videos but no chapter data still needs an index before
-    // the frontend can switch to it.
-    if !scan.has_index {
-        crate::courses::write_placeholder_index(
-            std::path::Path::new(&path),
-            &display_title,
-            &instructor,
-        )?;
-    }
-    let mut course = crate::courses::Course::new(id, display_title, path.clone());
-    course.instructor = instructor;
-    let generated = !scan.has_index;
-    let saved = state.add_course(course)?;
-    allow_course_assets(&app, &saved.path);
-    rebuild_index_in_background(&app);
-    if generated {
-        auto_chapters_in_background(&app, saved.id.clone());
-    }
-    Ok(saved)
+    register_course(&app, &state, std::path::Path::new(&path), title, instructor)
+}
+
+/// Progress of a Bilibili import, mirrored to the frontend as `bilibili-progress`.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BilibiliProgress {
+    pub stage: String,
+    pub percent: f64,
+    pub detail: String,
+}
+
+#[tauri::command]
+pub fn probe_bilibili(url: String) -> Result<crate::bilibili::Preview, String> {
+    crate::bilibili::probe(&url)
+}
+
+/// Downloads a Bilibili video (or every part of a multi-P video) into a folder
+/// and registers it as a local course.
+#[tauri::command]
+pub async fn import_bilibili(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    url: String,
+    base_dir: Option<String>,
+    title: Option<String>,
+) -> Result<crate::courses::Course, String> {
+    let probe_url = url.clone();
+    let preview = tauri::async_runtime::spawn_blocking(move || crate::bilibili::probe(&probe_url))
+        .await
+        .map_err(|e| format!("解析任务失败：{e}"))??;
+
+    let target_title = title
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| preview.title.clone());
+    let base = base_dir
+        .filter(|d| !d.trim().is_empty())
+        .map(std::path::PathBuf::from);
+    let dir = crate::bilibili::target_dir(base.as_deref(), &target_title)?;
+    let playlist = preview.episodes.len() > 1;
+
+    let download_app = app.clone();
+    let download_url = url.clone();
+    let download_dir = dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::bilibili::download(&download_url, &download_dir, playlist, |percent| {
+            let _ = download_app.emit(
+                "bilibili-progress",
+                BilibiliProgress {
+                    stage: "download".to_string(),
+                    percent,
+                    detail: String::new(),
+                },
+            );
+        })
+    })
+    .await
+    .map_err(|e| format!("下载任务失败：{e}"))??;
+
+    let transcripts = crate::bilibili::convert_subtitles(&dir)?;
+    let _ = app.emit(
+        "bilibili-progress",
+        BilibiliProgress {
+            stage: "register".to_string(),
+            percent: 100.0,
+            detail: if transcripts > 0 {
+                format!("已转换 {transcripts} 份字幕")
+            } else {
+                "没有可用字幕，稍后会自动分章".to_string()
+            },
+        },
+    );
+    register_course(&app, &state, &dir, Some(target_title), None)
 }
 
 /// Emits `auto-chapters` progress events while chapters are generated for one

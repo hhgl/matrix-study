@@ -98,6 +98,47 @@ export function removeCourse(id: string): Promise<void> {
   return invoke<void>("remove_course", { id });
 }
 
+/** What a Bilibili URL offers, shown before downloading it. */
+export interface BilibiliEpisode {
+  index: number;
+  title: string;
+  durationSec: number;
+}
+
+export interface BilibiliPreview {
+  title: string;
+  episodes: BilibiliEpisode[];
+}
+
+export interface BilibiliProgress {
+  stage: "download" | "register";
+  percent: number;
+  detail: string;
+}
+
+export function probeBilibili(url: string): Promise<BilibiliPreview> {
+  return invoke<BilibiliPreview>("probe_bilibili", { url });
+}
+
+/** Downloads a Bilibili video/collection into `baseDir` and registers it. */
+export function importBilibili(
+  url: string,
+  baseDir?: string | null,
+  title?: string | null,
+): Promise<Course> {
+  return invoke<Course>("import_bilibili", {
+    url,
+    baseDir: baseDir ?? null,
+    title: title ?? null,
+  });
+}
+
+export async function onBilibiliProgress(
+  handler: (event: BilibiliProgress) => void,
+): Promise<UnlistenFn> {
+  return listen<BilibiliProgress>("bilibili-progress", (e) => handler(e.payload));
+}
+
 /** One switchable model, from the backend catalog (ccSwitch + manual + failover). */
 export interface ModelOption {
   id: string;
