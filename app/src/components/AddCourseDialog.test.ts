@@ -23,6 +23,12 @@ const SCAN: CourseScan = {
   hasCourseware: false,
 };
 
+const openFolder = vi.fn();
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  open: (...a: unknown[]) => openFolder(...a),
+}));
+
 const listCourses = vi.fn();
 const scanCourse = vi.fn();
 const addCourse = vi.fn();
@@ -42,6 +48,7 @@ let pinia: ReturnType<typeof createPinia>;
 beforeEach(() => {
   pinia = createPinia();
   setActivePinia(pinia);
+  openFolder.mockReset().mockResolvedValue("/media/physics");
   listCourses.mockReset().mockResolvedValue({ activeCourseId: "", courses: [] });
   scanCourse.mockReset().mockResolvedValue(SCAN);
   addCourse.mockReset().mockResolvedValue(COURSE);
@@ -101,6 +108,32 @@ describe("AddCourseDialog", () => {
     await flushPromises();
     expect(w.find('[data-role="course-error"]').text()).toContain("目录不存在");
     expect(w.find('[data-role="scan-summary"]').exists()).toBe(false);
+  });
+
+  it("lets the user pick a folder and scans it right away", async () => {
+    const w = mountDialog();
+    openFolder.mockResolvedValue("/media/physics");
+    await w.find("[data-action='pick-course-dir']").trigger("click");
+    await flushPromises();
+
+    expect(openFolder).toHaveBeenCalledWith(
+      expect.objectContaining({ directory: true, multiple: false }),
+    );
+    const input = w.find("[data-role='course-path']").element as HTMLInputElement;
+    expect(input.value).toBe("/media/physics");
+    expect(scanCourse).toHaveBeenCalledWith("/media/physics");
+    expect(w.find("[data-role='scan-videos']").text()).toBe("3 个");
+  });
+
+  it("does nothing when the folder picker is cancelled", async () => {
+    const w = mountDialog();
+    openFolder.mockResolvedValue(null);
+    await w.find("[data-action='pick-course-dir']").trigger("click");
+    await flushPromises();
+
+    const input = w.find("[data-role='course-path']").element as HTMLInputElement;
+    expect(input.value).toBe("");
+    expect(scanCourse).not.toHaveBeenCalled();
   });
 
   it("emits close from the cancel button", async () => {

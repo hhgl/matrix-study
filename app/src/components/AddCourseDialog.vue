@@ -2,6 +2,7 @@
 // "Add course" dialog: point at a directory, scan it (videos / PDF /
 // transcripts / index), then register it as a course package.
 import { computed, ref, watch } from "vue";
+import { open } from "@tauri-apps/plugin-dialog";
 import { useCoursesStore } from "../stores/courses";
 import type { Course, CourseScan } from "../api";
 
@@ -62,6 +63,23 @@ async function doScan() {
   }
 }
 
+async function pickFolder() {
+  error.value = "";
+  try {
+    const picked = await open({
+      directory: true,
+      multiple: false,
+      title: "选择课程目录",
+    });
+    const target = Array.isArray(picked) ? picked[0] : picked;
+    if (!target) return;
+    path.value = target;
+    await doScan();
+  } catch (e) {
+    error.value = message(e);
+  }
+}
+
 async function submit() {
   if (!canAdd.value) return;
   adding.value = true;
@@ -107,6 +125,15 @@ async function submit() {
             data-role="course-path"
             @keydown.enter="doScan"
           />
+          <button
+            type="button"
+            class="secondary"
+            :disabled="scanning"
+            data-action="pick-course-dir"
+            @click="pickFolder"
+          >
+            选择目录…
+          </button>
           <button
             type="button"
             class="secondary"
