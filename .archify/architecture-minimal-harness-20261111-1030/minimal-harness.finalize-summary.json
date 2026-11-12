@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "architecture",
+  "quality": "showcase",
+  "specification": {
+    "path": "/Users/hangl/Projects/006 MatrixStudy/.archify/architecture-minimal-harness-20261111-1030/candidate.json",
+    "sha256": "bf05d54078b36f9abe603239e7f689eb1636bb9b1e127b9595ac06b1e8c0e2c9",
+    "bytes": 3732
+  },
+  "artifact": {
+    "path": "/Users/hangl/Projects/006 MatrixStudy/.archify/architecture-minimal-harness-20261111-1030/minimal-harness.html",
+    "sha256": "2d95763485e863135261635a9b93429396ad96648bfbe4fecf8ae12e2d84d713",
+    "bytes": 845683
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/Users/hangl/Projects/006 MatrixStudy/.archify/architecture-minimal-harness-20261111-1030/minimal-harness.finalize.json",
+    "summaryReceipt": "/Users/hangl/Projects/006 MatrixStudy/.archify/architecture-minimal-harness-20261111-1030/minimal-harness.finalize-summary.json",
+    "browserCheckReceipt": "/Users/hangl/Projects/006 MatrixStudy/.archify/architecture-minimal-harness-20261111-1030/minimal-harness.browser-check.json"
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.2.0",
+    "availableVersion": "3.2.0",
+    "releaseNotes": null,
+    "checkedAt": "2026-11-11T02:28:41.065Z",
+    "source": "network",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 5172,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  }
+}

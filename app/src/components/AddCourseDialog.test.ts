@@ -66,6 +66,7 @@ const onBilibiliProgress = vi.fn();
 const probeOcw = vi.fn();
 const importOcw = vi.fn();
 const onOcwProgress = vi.fn();
+const cancelTask = vi.fn();
 const scanCourse = vi.fn();
 const addCourse = vi.fn();
 
@@ -84,6 +85,7 @@ vi.mock("../api", async (importOriginal) => {
     probeOcw: (...a: unknown[]) => probeOcw(...a),
     importOcw: (...a: unknown[]) => importOcw(...a),
     onOcwProgress: (...a: unknown[]) => onOcwProgress(...a),
+    cancelTask: (...a: unknown[]) => cancelTask(...a),
   };
 });
 
@@ -105,6 +107,7 @@ beforeEach(() => {
   probeOcw.mockReset().mockResolvedValue(OCW);
   openUrl.mockReset().mockResolvedValue(undefined);
   onBilibiliProgress.mockReset().mockResolvedValue(() => {});
+  cancelTask.mockReset().mockResolvedValue(undefined);
 });
 
 function mountDialog(visible = true) {
@@ -290,6 +293,32 @@ describe("AddCourseDialog", () => {
     const preview = w.find("[data-role='ocw-preview']");
     expect(preview.text()).toContain("通訊高等機率");
     expect(preview.text()).toContain("2 份讲义");
+  });
+
+
+  it("cancels a running OCW import", async () => {
+    let finish: (course: Course) => void = () => {};
+    importOcw.mockImplementation(
+      () => new Promise<Course>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const w = mountDialog();
+    await w.find("[data-role='ocw-url']").setValue("https://ocw.example/?p=9");
+    await w.find("[data-action='probe-ocw']").trigger("click");
+    await flushPromises();
+    await w.find("[data-action='import-ocw']").trigger("click");
+    await flushPromises();
+
+    const cancel = w.find("[data-action='cancel-import']");
+    expect(cancel.exists()).toBe(true);
+    await cancel.trigger("click");
+    await flushPromises();
+    expect(cancelTask).toHaveBeenCalledTimes(1);
+
+    finish(COURSE);
+    await flushPromises();
+    expect(w.emitted("added")?.[0]).toEqual([COURSE]);
   });
 
   it("imports an OCW course with the proxy and title", async () => {

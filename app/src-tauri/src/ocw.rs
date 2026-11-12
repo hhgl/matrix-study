@@ -429,8 +429,12 @@ pub fn transcribe_videos(
     only: &[String],
     language: &str,
     model: &str,
+    cancel: &std::sync::atomic::AtomicBool,
     mut on_event: impl FnMut(&str),
 ) -> Result<usize, String> {
+    if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err("已取消".to_string());
+    }
     let script = std::env::temp_dir().join("matrixstudy-transcribe.py");
     std::fs::write(&script, TRANSCRIBE_SCRIPT).map_err(|e| format!("无法写入转录脚本：{e}"))?;
     let mut command = std::process::Command::new(python);
@@ -459,6 +463,10 @@ pub fn transcribe_videos(
             done += 1;
         }
         on_event(&line);
+        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = child.kill();
+            return Err("已取消".to_string());
+        }
     }
     let status = child.wait().map_err(|e| format!("等待转录失败：{e}"))?;
     if !status.success() {
@@ -622,6 +630,67 @@ pub async fn fetch_page(url: &str, proxy: Option<&str>) -> Result<String, String
     response.text().await.map_err(|e| format!("无法读取课程页：{e}"))
 }
 
+/// Folder title for an import: the explicit request, else the page title.
+pub fn target_title(page: &OcwCourse, requested: Option<&str>) -> String {
+    requested
+        .map(|title| title.trim().to_string())
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| page.title.clone())
+}
+
+/// Downloads the handouts of `page` into `<dir>/handouts`, resolves their
+/// display names and merges them into `<dir>/textbook.pdf`.
+///
+/// This is exactly what the UI import runs before touching videos, so an
+/// integration test can drive it against a local HTTP server.
+pub async fn import_handouts(
+    page: OcwCourse,
+    dir: &Path,
+    proxy: Option<&str>,
+    cancel: &std::sync::atomic::AtomicBool,
+    progress: &mut (dyn FnMut(usize, usize, &str) + Send),
+) -> Result<(OcwCourse, Vec<usize>), String> {
+    use std::sync::atomic::Ordering;
+    let handouts_dir = dir.join("handouts");
+    let total = page.handouts.len();
+    let mut downloaded: Vec<Handout> = Vec::new();
+    let mut paths = Vec::new();
+    let mut labels = Vec::new();
+    for (index, handout) in page.handouts.iter().enumerate() {
+        if cancel.load(Ordering::SeqCst) {
+            return Err("已取消：已下载的讲义会保留".to_string());
+        }
+        let file = format!(
+            "{:02}-{}.pdf",
+            index + 1,
+            handout.label.replace(' ', "-").replace('/', "-")
+        );
+        let path = handouts_dir.join(file);
+        if download_pdf(&handout.url, &path, proxy).await? {
+            downloaded.push(handout.clone());
+            paths.push(path);
+            labels.push(handout.label.clone());
+        }
+        progress(index + 1, total, &handout.label);
+    }
+    if paths.is_empty() {
+        return Err("一份讲义都没能下载下来，请检查代理或页面链接".to_string());
+    }
+    // Handout names: labels.json > course-page table > PDF bookmark > file name.
+    let labels = resolved_labels(dir, &labels, &paths);
+    for (handout, label) in downloaded.iter_mut().zip(labels.iter()) {
+        handout.label = label.clone();
+    }
+    let spans = merge_pdfs(&paths, &labels, &dir.join("textbook.pdf"))?;
+    Ok((
+        OcwCourse {
+            handouts: downloaded,
+            ..page
+        },
+        spans,
+    ))
+}
+
 pub async fn download_pdf(url: &str, dest: &Path, proxy: Option<&str>) -> Result<bool, String> {
     let response = client(proxy)?
         .get(url)
@@ -640,6 +709,91 @@ pub async fn download_pdf(url: &str, dest: &Path, proxy: Option<&str>) -> Result
     }
     std::fs::write(dest, &bytes).map_err(|e| format!("无法保存 {}：{e}", dest.display()))?;
     Ok(true)
+}
+
+/// Labels we invent from file names (`2.pdf` -> `Handout 1`) are placeholders:
+/// anything a human wrote (the course page table, `labels.json`, a PDF
+/// bookmark) is better.
+pub fn is_generic_handout_label(label: &str) -> bool {
+    let trimmed = label.trim();
+    trimmed == "Handout"
+        || trimmed
+            .strip_prefix("Handout ")
+            .map(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
+            .unwrap_or(false)
+}
+
+/// Parses `{"labels": [...]}` or a bare array; blank entries are ignored.
+pub fn parse_labels(json: &str) -> Option<Vec<String>> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let array = match value.get("labels").and_then(|labels| labels.as_array()) {
+        Some(array) => array.clone(),
+        None => value.as_array()?.clone(),
+    };
+    let labels: Vec<String> = array
+        .iter()
+        .map(|item| item.as_str().unwrap_or("").trim().to_string())
+        .collect();
+    if labels.is_empty() {
+        None
+    } else {
+        Some(labels)
+    }
+}
+
+/// Reads the hand-editable override table: `data/labels.json`, then
+/// `<course>/labels.json`.
+pub fn read_labels(course_dir: &std::path::Path) -> Option<Vec<String>> {
+    let candidates = [
+        course_dir.join("data").join("labels.json"),
+        course_dir.join("labels.json"),
+    ];
+    candidates
+        .iter()
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .find_map(|text| parse_labels(&text))
+}
+
+/// First bookmark title of a PDF, used when the course page has no table.
+pub fn pdf_bookmark_title(path: &std::path::Path) -> Option<String> {
+    let doc = lopdf::Document::load(path).ok()?;
+    let toc = doc.get_toc().ok()?;
+    toc.toc
+        .iter()
+        .map(|entry| entry.title.trim().to_string())
+        .find(|title| !title.is_empty())
+}
+
+/// Display labels for handouts, in priority order: `labels.json` override,
+/// name from the course page table, PDF bookmark, file-name fallback.
+pub fn resolved_labels(
+    course_dir: &std::path::Path,
+    labels: &[String],
+    files: &[std::path::PathBuf],
+) -> Vec<String> {
+    let overrides = read_labels(course_dir);
+    labels
+        .iter()
+        .enumerate()
+        .map(|(index, label)| {
+            if let Some(name) = overrides
+                .as_ref()
+                .and_then(|names| names.get(index))
+                .map(|name| name.trim())
+                .filter(|name| !name.is_empty())
+            {
+                return name.to_string();
+            }
+            if !is_generic_handout_label(label) {
+                return label.clone();
+            }
+            files
+                .get(index)
+                .and_then(|file| pdf_bookmark_title(file))
+                .filter(|title| !title.is_empty())
+                .unwrap_or_else(|| label.clone())
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -830,6 +984,235 @@ mod tests {
         let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
         doc.trailer.set("Root", catalog_id);
         doc
+    }
+
+    #[test]
+    fn generic_handout_labels_are_recognised() {
+        assert!(is_generic_handout_label("Handout 3"));
+        assert!(is_generic_handout_label(" Handout "));
+        assert!(!is_generic_handout_label("Handout 3 Extra"));
+        assert!(!is_generic_handout_label("Section 6 The Law of Large Numbers"));
+    }
+
+    #[test]
+    fn parse_labels_accepts_an_object_or_a_bare_array() {
+        let object = parse_labels(r#"{"labels": ["Syllabus", " Section 6 "]}"#).unwrap();
+        assert_eq!(object, vec!["Syllabus", "Section 6"]);
+        let array = parse_labels(r#"["A", "", "B"]"#).unwrap();
+        assert_eq!(array, vec!["A", "", "B"]);
+        assert!(parse_labels(r#"{"labels": []}"#).is_none());
+        assert!(parse_labels("not json").is_none());
+    }
+
+    #[test]
+    fn labels_json_overrides_names_taken_from_file_names() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("data")).unwrap();
+        std::fs::write(
+            dir.path().join("data").join("labels.json"),
+            r#"{"labels": ["Syllabus", "Section 6 The Law of Large Numbers"]}"#,
+        )
+        .unwrap();
+        let labels = vec!["Handout 1".to_string(), "Handout 2".to_string()];
+        let resolved = resolved_labels(dir.path(), &labels, &[]);
+        assert_eq!(
+            resolved,
+            vec!["Syllabus", "Section 6 The Law of Large Numbers"]
+        );
+    }
+
+    #[test]
+    fn pdf_bookmarks_rescue_generic_handout_names() {
+        use lopdf::dictionary;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("02.pdf");
+        let mut doc = tiny_pdf("handout");
+        let page_id = *doc.get_pages().values().next().unwrap();
+        let item_id = doc.new_object_id();
+        let outlines_id = doc.new_object_id();
+        doc.objects.insert(
+            item_id,
+            lopdf::Object::Dictionary(lopdf::dictionary! {
+                "Title" => lopdf::Object::string_literal("Section 6 The Law of Large Numbers"),
+                "Parent" => outlines_id,
+                "Dest" => vec![page_id.into(), lopdf::Object::Name(b"Fit".to_vec())],
+            }),
+        );
+        doc.objects.insert(
+            outlines_id,
+            lopdf::Object::Dictionary(lopdf::dictionary! {
+                "Type" => "Outlines",
+                "First" => item_id,
+                "Last" => item_id,
+                "Count" => 1,
+            }),
+        );
+        doc.catalog_mut().unwrap().set("Outlines", outlines_id);
+        doc.save(&path).unwrap();
+
+        let resolved = resolved_labels(dir.path(), &["Handout 2".to_string()], &[path]);
+        assert_eq!(resolved, vec!["Section 6 The Law of Large Numbers"]);
+    }
+
+    #[test]
+    fn handwritten_labels_survive_resolution() {
+        let dir = tempfile::tempdir().unwrap();
+        let labels = vec!["Section 20 Random Variables and Distributions".to_string()];
+        assert_eq!(
+            resolved_labels(dir.path(), &labels, &[]),
+            vec!["Section 20 Random Variables and Distributions"]
+        );
+    }
+
+    #[tokio::test]
+    async fn transcription_stops_when_cancelled_before_it_starts() {
+        let flag = std::sync::atomic::AtomicBool::new(true);
+        let dir = tempfile::tempdir().unwrap();
+        let error = transcribe_videos(
+            std::path::Path::new("/usr/bin/true"),
+            dir.path(),
+            &["p01".to_string()],
+            "",
+            TRANSCRIBE_MODEL,
+            &flag,
+            |_line| {},
+        )
+        .unwrap_err();
+        assert_eq!(error, "已取消");
+    }
+
+    /// Bookmark-carrying PDF bytes, for the "no table on the course page" case.
+    fn pdf_with_bookmark_bytes(text: &str, bookmark: &str) -> Vec<u8> {
+        use lopdf::dictionary;
+        let mut doc = tiny_pdf(text);
+        let page_id = *doc.get_pages().values().next().unwrap();
+        let item_id = doc.new_object_id();
+        let outlines_id = doc.new_object_id();
+        doc.objects.insert(
+            item_id,
+            lopdf::Object::Dictionary(dictionary! {
+                "Title" => lopdf::Object::string_literal(bookmark),
+                "Parent" => outlines_id,
+                "Dest" => vec![page_id.into(), lopdf::Object::Name(b"Fit".to_vec())],
+            }),
+        );
+        doc.objects.insert(
+            outlines_id,
+            lopdf::Object::Dictionary(dictionary! {
+                "Type" => "Outlines", "First" => item_id, "Last" => item_id, "Count" => 1,
+            }),
+        );
+        doc.catalog_mut().unwrap().set("Outlines", outlines_id);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        bytes
+    }
+
+    /// Serves fixed responses on 127.0.0.1 so the import pipeline can run
+    /// without touching the real OCW site.
+    async fn spawn_site(routes: Vec<(&'static str, Vec<u8>, &'static str)>) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { break };
+                let routes = routes.clone();
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+                    let mut request_line = String::new();
+                    {
+                        let mut reader = tokio::io::BufReader::new(&mut socket);
+                        if reader.read_line(&mut request_line).await.is_err() {
+                            return;
+                        }
+                        let mut line = String::new();
+                        loop {
+                            line.clear();
+                            match reader.read_line(&mut line).await {
+                                Ok(0) => break,
+                                Ok(_) if line.trim().is_empty() => break,
+                                Ok(_) => continue,
+                                Err(_) => break,
+                            }
+                        }
+                    }
+                    let path = request_line.split(' ').nth(1).unwrap_or("/");
+                    let (body, ctype) = routes
+                        .iter()
+                        .find(|(route, _, _)| *route == path)
+                        .map(|(_, body, ctype)| (body.clone(), *ctype))
+                        .unwrap_or_else(|| (b"not found".to_vec(), "text/plain"));
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: {ctype}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(head.as_bytes()).await;
+                    let _ = socket.write_all(&body).await;
+                    let _ = socket.flush().await;
+                });
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    /// The same pipeline the UI import runs (page -> handouts -> labels ->
+    /// merge -> index), minus video download and Whisper, against a local site.
+    #[tokio::test]
+    async fn imports_handouts_from_a_page_like_the_ui_does() {
+        let page = r#"<html><head><title>通訊高等機率 | Test OCW</title></head><body>
+            <table>
+            <tr><th>單元</th><th>講義</th></tr>
+            <tr><td>Syllabus</td><td><a href="/1-syllabus.pdf">pdf</a></td></tr>
+            <tr><td>Handout 2</td><td><a href="/2.pdf">pdf</a></td></tr>
+            </table></body></html>"#;
+        let site = spawn_site(vec![
+            ("/course", page.as_bytes().to_vec(), "text/html"),
+            ("/1-syllabus.pdf", pdf_with_bookmark_bytes("syllabus", "Syllabus"), "application/pdf"),
+            (
+                "/2.pdf",
+                pdf_with_bookmark_bytes("handout", "Section 6 The Law of Large Numbers"),
+                "application/pdf",
+            ),
+        ])
+        .await;
+
+        let html = fetch_page(&format!("{site}/course"), None).await.unwrap();
+        let parsed = parse_course(&html, &format!("{site}/course")).unwrap();
+        assert_eq!(parsed.handouts.len(), 2);
+
+        let dir = tempfile::tempdir().unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut progress = Vec::new();
+        let (kept, spans) = import_handouts(
+            parsed,
+            dir.path(),
+            None,
+            &cancel,
+            &mut |done, total, label| progress.push((done, total, label.to_string())),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(progress, vec![
+            (1, 2, "Syllabus".to_string()),
+            (2, 2, "Handout 2".to_string())
+        ]);
+        assert_eq!(spans, vec![1, 1]);
+        // The table names the first one; the second only has a PDF bookmark.
+        assert_eq!(kept.handouts[0].label, "Syllabus");
+        assert_eq!(kept.handouts[1].label, "Section 6 The Law of Large Numbers");
+        assert!(dir.path().join("handouts").join("01-Syllabus.pdf").is_file());
+
+        let merged = lopdf::Document::load(dir.path().join("textbook.pdf")).unwrap();
+        assert_eq!(merged.get_pages().len(), 2);
+
+        let index = build_index(&kept, &spans);
+        assert_eq!(index.chapters[0].sections[0].title, "Syllabus");
+        assert_eq!(
+            index.chapters[0].sections[1].title,
+            "Section 6 The Law of Large Numbers"
+        );
+        assert_eq!(index.textbook.pdf_file, "textbook.pdf");
     }
 
     /// Live check against a real OCW page. Run manually:

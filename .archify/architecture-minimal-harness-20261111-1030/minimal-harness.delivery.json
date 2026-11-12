@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "8a976d88-735a-4269-b9b1-19eea886db44",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "/Users/hangl/Projects/006 MatrixStudy/.archify/architecture-minimal-harness-20261111-1030/candidate.json",
+  "output": "/Users/hangl/Projects/006 MatrixStudy/.archify/architecture-minimal-harness-20261111-1030/minimal-harness.html",
+  "specification": {
+    "sha256": "96021b9d73342edfbb98f03817e17dcdb8f0cf22a8cb9bb9da594b2991bac33c",
+    "bytes": 5416
+  },
+  "artifact": {
+    "sha256": "dc3afef0f92515b178af81f1c5b42fa6a56770d80488770a586e63d0a91d0676",
+    "bytes": 846015
+  }
+}

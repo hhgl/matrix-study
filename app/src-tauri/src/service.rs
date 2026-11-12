@@ -13,7 +13,8 @@ use crate::paths::{AssetKind, MediaRoots};
 use crate::settings::{ManualOverride, ModelSelection};
 use crate::transcript::Transcript;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// Version of the course-index content pipeline (bump to force a rebuild).
 const COURSE_INDEX_VERSION: u64 = 7;
@@ -73,6 +74,10 @@ pub struct AppState {
     /// via `llm_config` so the UI badge reflects the active provider even
     /// when failover rotates away from the configured "first" provider.
     last_selection: Mutex<Option<ActiveProvider>>,
+    /// Cancellation switch for long tasks (course import, Whisper
+    /// transcription). There is at most one such task at a time, so a single
+    /// flag is enough; every task clears it before starting.
+    cancel: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -95,6 +100,7 @@ impl AppState {
             media_server: None,
             failed_marks: Mutex::new(Vec::new()),
             last_selection: Mutex::new(None),
+            cancel: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -132,7 +138,28 @@ impl AppState {
             media_server: Some(server),
             failed_marks: Mutex::new(Vec::new()),
             last_selection: Mutex::new(None),
+            cancel: Arc::new(AtomicBool::new(false)),
         })
+    }
+
+    /// Clears the cancellation flag before a long task starts.
+    pub fn begin_task(&self) {
+        self.cancel.store(false, Ordering::SeqCst);
+    }
+
+    /// Asks the running long task to stop at its next checkpoint.
+    pub fn request_cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+
+    /// A snapshot of the flag that long tasks poll.
+    pub fn cancel_flag(&self) -> Arc<AtomicBool> {
+        self.cancel.clone()
+    }
+
+    /// Whether the current long task has been asked to stop.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
     }
 
     /// Snapshot of the active course package.

@@ -966,11 +966,13 @@ pub async fn import_bilibili(
     let dir = crate::bilibili::target_dir(base.as_deref(), &target_title)?;
     let playlist = preview.episodes.len() > 1;
 
+    state.begin_task();
+    let cancel = state.cancel_flag();
     let download_app = app.clone();
     let download_url = url.clone();
     let download_dir = dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        crate::bilibili::download(&download_url, &download_dir, playlist, |percent| {
+        crate::bilibili::download(&download_url, &download_dir, playlist, &cancel, |percent| {
             let _ = download_app.emit(
                 "bilibili-progress",
                 BilibiliProgress {
@@ -1020,6 +1022,8 @@ pub async fn import_ocw(
     transcribe: Option<bool>,
     bilibili: Option<String>,
 ) -> Result<crate::courses::Course, String> {
+    state.begin_task();
+    let cancel = state.cancel_flag();
     let html = crate::ocw::fetch_page(&url, proxy.as_deref()).await?;
     let page = crate::ocw::parse_course(&html, &url)?;
     let target_title = title
@@ -1029,45 +1033,28 @@ pub async fn import_ocw(
         .filter(|d| !d.trim().is_empty())
         .map(std::path::PathBuf::from);
     let dir = crate::bilibili::target_dir(base.as_deref(), &target_title)?;
-    let handouts_dir = dir.join("handouts");
-
     let total = page.handouts.len();
-    let mut downloaded: Vec<crate::ocw::Handout> = Vec::new();
-    let mut paths = Vec::new();
-    let mut labels = Vec::new();
-    for (index, handout) in page.handouts.iter().enumerate() {
-        let file = format!(
-            "{:02}-{}.pdf",
-            index + 1,
-            handout.label.replace(' ', "-").replace('/', "-")
-        );
-        let path = handouts_dir.join(file);
-        let saved = crate::ocw::download_pdf(&handout.url, &path, proxy.as_deref()).await?;
-        if saved {
-            downloaded.push(handout.clone());
-            paths.push(path);
-            labels.push(handout.label.clone());
-        }
-        let _ = app.emit(
-            "ocw-progress",
-            serde_json::json!({
-                "stage": "handout",
-                "done": index + 1,
-                "total": total,
-                "detail": handout.label,
-            }),
-        );
-    }
-    if paths.is_empty() {
-        return Err("一份讲义都没能下载下来，请检查代理或页面链接".to_string());
-    }
 
-    let textbook = dir.join("textbook.pdf");
-    let spans = crate::ocw::merge_pdfs(&paths, &labels, &textbook)?;
-    let kept = crate::ocw::OcwCourse {
-        handouts: downloaded,
-        ..page
-    };
+    // Downloading, naming and merging the handouts lives in `ocw` so the same
+    // code path can be driven by integration tests against a local server.
+    let (kept, spans) = crate::ocw::import_handouts(
+        page,
+        &dir,
+        proxy.as_deref(),
+        &cancel,
+        &mut |done, total, label| {
+            let _ = app.emit(
+                "ocw-progress",
+                serde_json::json!({
+                    "stage": "handout",
+                    "done": done,
+                    "total": total,
+                    "detail": label,
+                }),
+            );
+        },
+    )
+    .await?;
     let mut videos: Vec<crate::ocw::LectureVideo> = Vec::new();
     let bilibili_url = bilibili
         .map(|value| value.trim().to_string())
@@ -1095,9 +1082,10 @@ pub async fn import_ocw(
         let download_dir = dir.clone();
         let download_url = bilibili_url.clone();
         let handle = app.clone();
+        let video_cancel = cancel.clone();
         let mut last_percent = 0.0f64;
         let downloaded = tauri::async_runtime::spawn_blocking(move || {
-            crate::bilibili::download(&download_url, &download_dir, true, |percent| {
+            crate::bilibili::download(&download_url, &download_dir, true, &video_cancel, |percent| {
                 if percent - last_percent >= 5.0 {
                     last_percent = percent;
                     let _ = handle.emit(
@@ -1138,6 +1126,9 @@ pub async fn import_ocw(
     } else if with_videos.unwrap_or(false) && !kept.lectures.is_empty() {
         let total_videos = kept.lectures.len();
         for (index, lecture) in kept.lectures.iter().enumerate() {
+            if state.is_cancelled() {
+                return Err("已取消：已下载的视频会保留".to_string());
+            }
             let _ = app.emit(
                 "ocw-progress",
                 serde_json::json!({
@@ -1258,12 +1249,14 @@ pub async fn import_ocw(
                                 );
                             }
                         };
+                        let cancel = cancel.clone();
                         crate::ocw::transcribe_videos(
                             &python,
                             &transcript_dir,
                             &missing,
                             "",
                             crate::ocw::TRANSCRIBE_MODEL,
+                            &cancel,
                             &mut report,
                         )
                     })
@@ -1314,6 +1307,14 @@ pub async fn import_ocw(
     );
     let instructor = if kept.instructor.trim().is_empty() { None } else { Some(kept.instructor) };
     register_course(&app, &state, &dir, Some(kept.title), instructor)
+}
+
+/// Asks the running long task (course import / Whisper transcription) to stop.
+/// The task notices at its next checkpoint and returns an error whose message
+/// starts with `已取消`; partially downloaded files are kept on disk.
+#[tauri::command]
+pub fn cancel_task(state: State<'_, AppState>) {
+    state.request_cancel();
 }
 
 /// Emits `auto-chapters` progress events while chapters are generated for one

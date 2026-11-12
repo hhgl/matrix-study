@@ -1,0 +1,264 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "最小 Harness 架构（多轮 / 记忆 / 检索）",
+    "locale": "zh-CN",
+    "output": ".archify/architecture-minimal-harness-20261111-1030/minimal-harness.html",
+    "quality_profile": "showcase"
+  },
+  "components": [
+    {
+      "id": "chatPanel",
+      "type": "frontend",
+      "label": "ChatPanel",
+      "sublabel": "提问 / 引用 chip",
+      "pos": [
+        40,
+        300
+      ],
+      "size": [
+        150,
+        64
+      ]
+    },
+    {
+      "id": "chatCmd",
+      "type": "backend",
+      "label": "Tauri command",
+      "sublabel": "chat_v2 · session_id",
+      "pos": [
+        270,
+        300
+      ],
+      "size": [
+        160,
+        64
+      ]
+    },
+    {
+      "id": "harness",
+      "type": "backend",
+      "label": "harness::run",
+      "sublabel": "context · meter · tools · loop",
+      "pos": [
+        510,
+        290
+      ],
+      "size": [
+        190,
+        84
+      ],
+      "tag": "新增 ~700 行"
+    },
+    {
+      "id": "llmClient",
+      "type": "backend",
+      "label": "llm::stream_chat",
+      "sublabel": "SSE 解析（复用）",
+      "pos": [
+        780,
+        300
+      ],
+      "size": [
+        150,
+        64
+      ]
+    },
+    {
+      "id": "provider",
+      "type": "external",
+      "label": "Provider",
+      "sublabel": "DeepSeek · ark · GLM",
+      "pos": [
+        1010,
+        296
+      ],
+      "size": [
+        160,
+        72
+      ],
+      "tag": "ccSwitch + failover"
+    },
+    {
+      "id": "studyDb",
+      "type": "database",
+      "label": "SQLite study.db",
+      "sublabel": "会话/消息/记忆（权威 · WAL）",
+      "pos": [
+        510,
+        140
+      ],
+      "size": [
+        190,
+        64
+      ]
+    },
+    {
+      "id": "retrieval",
+      "type": "backend",
+      "label": "FTS5 派生索引",
+      "sublabel": "bigram 检索 · 可重建",
+      "pos": [
+        510,
+        470
+      ],
+      "size": [
+        190,
+        64
+      ]
+    },
+    {
+      "id": "corpus",
+      "type": "database",
+      "label": "课程语料",
+      "sublabel": "转写稿 + 课件正文",
+      "pos": [
+        780,
+        470
+      ],
+      "size": [
+        180,
+        64
+      ]
+    },
+    {
+      "id": "player",
+      "type": "frontend",
+      "label": "视频 / PDF",
+      "sublabel": "按引用跳转",
+      "pos": [
+        40,
+        470
+      ],
+      "size": [
+        150,
+        64
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "harness 模块（新增）",
+      "wraps": [
+        "harness",
+        "studyDb",
+        "retrieval"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "ask",
+      "from": "chatPanel",
+      "to": "chatCmd",
+      "label": "invoke",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "run",
+      "from": "chatCmd",
+      "to": "harness",
+      "label": "run()",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "messages",
+      "from": "harness",
+      "to": "llmClient",
+      "label": "messages",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "api",
+      "from": "llmClient",
+      "to": "provider",
+      "label": "SSE",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "store",
+      "from": "harness",
+      "to": "studyDb",
+      "label": "load/save",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "search",
+      "from": "harness",
+      "to": "retrieval",
+      "label": "top-k",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "index",
+      "from": "corpus",
+      "to": "retrieval",
+      "label": "index",
+      "fromSide": "left",
+      "toSide": "right"
+    },
+    {
+      "id": "jump",
+      "from": "chatPanel",
+      "to": "player",
+      "label": "跳转",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "events",
+      "from": "chatCmd",
+      "to": "chatPanel",
+      "label": "events",
+      "variant": "dashed",
+      "fromSide": "left",
+      "toSide": "right"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "形状照抄 DSH",
+      "items": [
+        "存储权威：消息只进 SQLite，索引不改写它",
+        "索引派生：FTS5 可重建，坏了一眼能修",
+        "记忆三层：工作记忆 / 压缩摘要 / 跨会话检索，无记忆库",
+        "压缩独立：压力 0.8 触发，先修剪工具结果再摘要"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "可扩展但不插件化",
+      "items": [
+        "5 个 trait seam：Store / Meter / Compactor / Retriever / Tool",
+        "Sub-summarizer 可替换：LlmSummarizer / 模板 / 关闭",
+        "加能力 = 加一个 impl + 配置项，不动调用方"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "轻量化预算",
+      "items": [
+        "~950 行 Rust，新增依赖 0（rusqlite/reqwest/serde 已在用）",
+        "FTS5 随 bundled SQLite 编译，无扩展下载",
+        "DuckDB 否决：列存优势用不上，二进制 +30–60MB"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "引用可跳转",
+      "items": [
+        "citation = {episodeId, videoStart, pdfPage}",
+        "点击 → linkage.jumpTo：视频定位 + PDF 翻页"
+      ]
+    }
+  ]
+}

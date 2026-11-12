@@ -13,6 +13,7 @@ import {
   onBilibiliProgress,
   probeOcw,
   importOcw,
+  cancelTask,
   onOcwProgress,
   type BilibiliPreview,
   type OcwCourse,
@@ -35,6 +36,18 @@ const biliBase = ref("");
 const biliPreview = ref<BilibiliPreview | null>(null);
 const probing = ref(false);
 const importing = ref(false);
+const cancelling = ref(false);
+
+/** Stops a running import at its next checkpoint; downloaded files stay. */
+async function stopImport() {
+  if (cancelling.value) return;
+  cancelling.value = true;
+  try {
+    await cancelTask();
+  } catch {
+    // The job may have finished already; nothing to do.
+  }
+}
 const biliPercent = ref(0);
 const biliStage = ref("");
 const biliPdf = ref("");
@@ -263,6 +276,7 @@ async function pickOcwBase() {
 async function importOcwCourse() {
   if (!ocwPreview.value || ocwImporting.value) return;
   ocwImporting.value = true;
+  cancelling.value = false;
   error.value = "";
   ocwStage.value = "下载讲义";
   ocwDone.value = 0;
@@ -301,6 +315,7 @@ async function importOcwCourse() {
     error.value = message(e);
   } finally {
     ocwImporting.value = false;
+    cancelling.value = false;
     stop?.();
   }
 }
@@ -438,15 +453,27 @@ async function submit() {
           <span>{{ biliStage }}</span>
           <span>{{ biliPercent }}%</span>
         </p>
-        <button
-          type="button"
-          class="primary"
-          :disabled="!biliPreview || importing"
-          data-action="import-bilibili"
-          @click="doImport"
-        >
-          {{ importing ? `下载中 ${biliPercent}%` : "下载并添加" }}
-        </button>
+        <div class="row">
+          <button
+            type="button"
+            class="primary"
+            :disabled="!biliPreview || importing"
+            data-action="import-bilibili"
+            @click="doImport"
+          >
+            {{ importing ? `下载中 ${biliPercent}%` : "下载并添加" }}
+          </button>
+          <button
+            v-if="importing"
+            type="button"
+            class="secondary"
+            :disabled="cancelling"
+            data-action="cancel-import"
+            @click="stopImport"
+          >
+            {{ cancelling ? "取消中…" : "取消" }}
+          </button>
+        </div>
         <p class="hint">
           下载完成后自动识别章节。需要本机已安装 <code>yt-dlp</code>（含字幕时优先用字幕分章）。
           仅用于个人学习，请勿传播下载内容。
@@ -545,15 +572,27 @@ async function submit() {
           <span>{{ ocwStage }}</span>
           <span>{{ ocwDone }}/{{ ocwTotal }}</span>
         </p>
-        <button
-          type="button"
-          class="primary"
-          :disabled="!ocwPreview || ocwImporting"
-          data-action="import-ocw"
-          @click="importOcwCourse"
-        >
-          {{ ocwImporting ? "导入中…" : "下载讲义并添加" }}
-        </button>
+        <div class="row">
+          <button
+            type="button"
+            class="primary"
+            :disabled="!ocwPreview || ocwImporting"
+            data-action="import-ocw"
+            @click="importOcwCourse"
+          >
+            {{ ocwImporting ? "导入中…" : "下载讲义并添加" }}
+          </button>
+          <button
+            v-if="ocwImporting"
+            type="button"
+            class="secondary"
+            :disabled="cancelling"
+            data-action="cancel-import"
+            @click="stopImport"
+          >
+            {{ cancelling ? "取消中…" : "取消" }}
+          </button>
+        </div>
         <p class="hint">
           下载页面上的全部讲义 PDF，按顺序合并成一本 <code>textbook.pdf</code>，并按讲义生成章节（点章节直接跳到对应页）。
           境外站点通常需要代理。

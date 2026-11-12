@@ -383,8 +383,12 @@ pub fn download(
     url: &str,
     dir: &Path,
     playlist: bool,
+    cancel: &std::sync::atomic::AtomicBool,
     mut on_progress: impl FnMut(f64),
 ) -> Result<(), String> {
+    if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err("已取消".to_string());
+    }
     std::fs::create_dir_all(dir).map_err(|e| format!("无法创建目录 {}：{e}", dir.display()))?;
     let mut child = Command::new(YTDLP)
         .arg("-f")
@@ -410,6 +414,10 @@ pub fn download(
         for line in reader.lines().map_while(Result::ok) {
             if let Some(percent) = parse_progress(&line) {
                 on_progress(percent);
+            }
+            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                let _ = child.kill();
+                return Err("已取消".to_string());
             }
         }
     }

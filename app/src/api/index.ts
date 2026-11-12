@@ -211,6 +211,11 @@ export async function onOcwProgress(
   return listen<OcwProgress>("ocw-progress", (event) => handler(event.payload));
 }
 
+/** Asks the running long job (course import / transcription) to stop. */
+export async function cancelTask(): Promise<void> {
+  await invoke("cancel_task");
+}
+
 /** Copies a user-picked PDF into the course and makes it the textbook. */
 export function attachTextbook(courseId: string, pdfPath: string): Promise<Course> {
   return invoke<Course>("attach_textbook", { courseId, pdfPath });

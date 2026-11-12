@@ -77,6 +77,7 @@ pub fn run() {
             commands::switch_course,
             commands::remove_course,
             commands::auto_chapters,
+            commands::cancel_task,
             commands::probe_bilibili,
             commands::probe_ocw,
             commands::import_ocw,
