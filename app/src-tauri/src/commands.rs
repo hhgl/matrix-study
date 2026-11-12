@@ -852,6 +852,47 @@ pub struct BilibiliProgress {
     pub detail: String,
 }
 
+/// Points the course's `index.json` at `file_name` (a PDF that now lives in the
+/// course folder).
+fn set_textbook(course: &crate::courses::Course, file_name: &str) -> Result<(), String> {
+    let index_path = course.data_dir().join("index.json");
+    let raw = std::fs::read_to_string(&index_path).map_err(|e| format!("读取索引失败：{e}"))?;
+    let mut index = crate::models::Index::from_json(&raw)?;
+    index.textbook.pdf_file = file_name.to_string();
+    let pretty = serde_json::to_vec_pretty(&index).map_err(|e| e.to_string())?;
+    std::fs::write(&index_path, pretty).map_err(|e| format!("写入索引失败：{e}"))
+}
+
+/// Tries every link from the video description until one of them is a real PDF,
+/// then attaches it as the course textbook.
+#[tauri::command]
+pub async fn download_textbook(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    course_id: String,
+    urls: Vec<String>,
+) -> Result<Option<crate::courses::Course>, String> {
+    let library = state.library()?;
+    let course = library
+        .courses
+        .iter()
+        .find(|course| course.id == course_id)
+        .cloned()
+        .ok_or_else(|| "找不到该课程".to_string())?;
+
+    for url in urls.iter().filter(|url| url.starts_with("http")).take(5) {
+        let saved = crate::textbook::fetch_pdf(url, &course.path).await?;
+        let Some(saved) = saved else { continue };
+        let Some(name) = saved.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        set_textbook(&course, name)?;
+        allow_course_assets(&app, &course.path);
+        return Ok(Some(course));
+    }
+    Ok(None)
+}
+
 /// Copies a textbook PDF into the course folder and points its `index.json` at
 /// it. Used when the video description references a book the user downloaded.
 #[tauri::command]
@@ -891,12 +932,7 @@ pub fn attach_textbook(
         std::fs::copy(&source, &target).map_err(|e| format!("无法复制教材：{e}"))?;
     }
 
-    let index_path = course.data_dir().join("index.json");
-    let raw = std::fs::read_to_string(&index_path).map_err(|e| format!("读取索引失败：{e}"))?;
-    let mut index = crate::models::Index::from_json(&raw)?;
-    index.textbook.pdf_file = file_name;
-    let pretty = serde_json::to_vec_pretty(&index).map_err(|e| e.to_string())?;
-    std::fs::write(&index_path, pretty).map_err(|e| format!("写入索引失败：{e}"))?;
+    set_textbook(&course, &file_name)?;
     allow_course_assets(&app, &course.path);
     Ok(course)
 }

@@ -9,6 +9,7 @@ import {
   probeBilibili,
   importBilibili,
   attachTextbook,
+  downloadTextbook,
   onBilibiliProgress,
   type BilibiliPreview,
   type Course,
@@ -188,6 +189,12 @@ async function doImport() {
       biliStage.value = "复制教材";
       const updated = await attachTextbook(course.id, biliPdf.value.trim());
       emit("added", updated);
+    } else if (biliPreview.value?.links.length) {
+      biliStage.value = "自动查找教材";
+      const updated = await downloadTextbook(course.id, biliPreview.value.links).catch(
+        () => null,
+      );
+      emit("added", updated ?? course);
     } else {
       emit("added", course);
     }
@@ -292,6 +299,9 @@ async function submit() {
           <ul class="hint-list">
             <li v-for="hint in biliPreview.textbookHints" :key="hint">{{ hint }}</li>
           </ul>
+          <p v-if="biliPreview.accessCodes.length" class="bili-codes" data-role="bilibili-codes">
+            网盘提取码：{{ biliPreview.accessCodes.join(" / ") }}
+          </p>
           <div class="row">
             <button type="button" class="ghost" data-action="search-textbook" @click="searchForTextbook">
               搜索这本书的 PDF
@@ -494,6 +504,11 @@ async function submit() {
 }
 .hint-list li {
   word-break: break-all;
+}
+.bili-codes {
+  margin: 0 0 8px;
+  color: var(--accent);
+  font-size: 12px;
 }
 .bili-progress {
   display: flex;

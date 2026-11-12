@@ -1,5 +1,6 @@
 mod autochapters;
 mod bilibili;
+mod textbook;
 mod catalog;
 mod ccs;
 mod corrections;
@@ -77,7 +78,8 @@ pub fn run() {
             commands::auto_chapters,
             commands::probe_bilibili,
             commands::import_bilibili,
-            commands::attach_textbook
+            commands::attach_textbook,
+            commands::download_textbook
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

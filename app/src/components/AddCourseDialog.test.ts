@@ -44,10 +44,12 @@ const PREVIEW = {
   description: "教材：《工程矩阵理论》第二版",
   textbookHints: ["教材：《工程矩阵理论》第二版"],
   links: ["https://pan.example.com/s/abc"],
+  accessCodes: ["ab12"],
 };
 const probeBilibili = vi.fn();
 const importBilibili = vi.fn();
 const attachTextbook = vi.fn();
+const downloadTextbook = vi.fn();
 const openUrl = vi.fn();
 const onBilibiliProgress = vi.fn();
 const scanCourse = vi.fn();
@@ -63,6 +65,7 @@ vi.mock("../api", async (importOriginal) => {
     probeBilibili: (...a: unknown[]) => probeBilibili(...a),
     importBilibili: (...a: unknown[]) => importBilibili(...a),
     attachTextbook: (...a: unknown[]) => attachTextbook(...a),
+    downloadTextbook: (...a: unknown[]) => downloadTextbook(...a),
     onBilibiliProgress: (...a: unknown[]) => onBilibiliProgress(...a),
   };
 });
@@ -79,6 +82,7 @@ beforeEach(() => {
   probeBilibili.mockReset().mockResolvedValue(PREVIEW);
   importBilibili.mockReset().mockResolvedValue(COURSE);
   attachTextbook.mockReset().mockResolvedValue(COURSE);
+  downloadTextbook.mockReset().mockResolvedValue(null);
   openUrl.mockReset().mockResolvedValue(undefined);
   onBilibiliProgress.mockReset().mockResolvedValue(() => {});
 });
@@ -233,6 +237,28 @@ describe("AddCourseDialog", () => {
     await w.find("[data-action='import-bilibili']").trigger("click");
     await flushPromises();
     expect(attachTextbook).toHaveBeenCalledWith("new-course", "/media/book.pdf");
+  });
+
+  it("shows the cloud-drive code from the description", async () => {
+    const w = mountDialog();
+    await w.find("[data-role='bilibili-url']").setValue("https://www.bilibili.com/video/BV1xx");
+    await w.find("[data-action='probe-bilibili']").trigger("click");
+    await flushPromises();
+    expect(w.find("[data-role='bilibili-codes']").text()).toContain("ab12");
+  });
+
+  it("downloads the textbook from the description links automatically", async () => {
+    const w = mountDialog();
+    await w.find("[data-role='bilibili-url']").setValue("https://www.bilibili.com/video/BV1xx");
+    await w.find("[data-action='probe-bilibili']").trigger("click");
+    await flushPromises();
+
+    downloadTextbook.mockResolvedValue({ ...COURSE, title: "带教材" });
+    await w.find("[data-action='import-bilibili']").trigger("click");
+    await flushPromises();
+
+    expect(downloadTextbook).toHaveBeenCalledWith("new-course", PREVIEW.links);
+    expect(w.emitted("added")?.[0]).toEqual([{ ...COURSE, title: "带教材" }]);
   });
 
   it("emits close from the cancel button", async () => {

@@ -34,6 +34,8 @@ pub struct Preview {
     pub textbook_hints: Vec<String>,
     /// Links found in the description (cloud drives, publisher pages, …).
     pub links: Vec<String>,
+    /// Cloud-drive extraction codes mentioned next to those links.
+    pub access_codes: Vec<String>,
 }
 
 /// Parses `yt-dlp -J` output. A single video has no `entries`; a multi-part
@@ -90,6 +92,7 @@ pub fn parse_preview(json: &str) -> Result<Preview, String> {
         episodes,
         textbook_hints: textbook_hints(&description),
         links: links(&description),
+        access_codes: access_codes(&description),
         description,
     })
 }
@@ -114,6 +117,30 @@ pub fn textbook_hints(description: &str) -> Vec<String> {
         }
     }
     hints
+}
+
+/// Finds cloud-drive codes such as `提取码：ab12` or `?pwd=ab12`.
+pub fn access_codes(description: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for token in description.split(|c: char| c.is_whitespace() || matches!(c, '，' | ',' | '；' | ';' | '）' | ')')) {
+        let candidate = token
+            .trim_matches(|c: char| !c.is_alphanumeric())
+            .to_string();
+        let code = if let Some(index) = candidate.find("pwd=") {
+            Some(&candidate[index + 4..])
+        } else if let Some((_, rest)) = candidate.split_once("提取码") {
+            Some(rest.trim_start_matches(|c: char| c == ':' || c == '：'))
+        } else {
+            None
+        };
+        if let Some(code) = code {
+            let code = code.trim_matches(|c: char| !c.is_alphanumeric());
+            if code.len() >= 4 && code.len() <= 8 && !found.iter().any(|c| c == code) {
+                found.push(code.to_string());
+            }
+        }
+    }
+    found
 }
 
 /// Extracts bare http(s) links from the description.
@@ -407,6 +434,19 @@ mod tests {
         assert!(preview.description.contains("矩阵论"));
         assert_eq!(preview.textbook_hints.len(), 1);
         assert_eq!(preview.links.len(), 1);
+    }
+
+    #[test]
+    fn finds_cloud_drive_access_codes() {
+        assert_eq!(
+            access_codes("链接：https://pan.baidu.com/s/1abc 提取码：ab12"),
+            vec!["ab12".to_string()]
+        );
+        assert_eq!(
+            access_codes("https://pan.quark.cn/s/xyz?pwd=9k2m"),
+            vec!["9k2m".to_string()]
+        );
+        assert!(access_codes("没有提取码").is_empty());
     }
 
     #[test]

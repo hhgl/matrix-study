@@ -114,6 +114,8 @@ export interface BilibiliPreview {
   textbookHints: string[];
   /** Links found in the description. */
   links: string[];
+  /** Cloud-drive extraction codes mentioned next to those links. */
+  accessCodes: string[];
 }
 
 export interface BilibiliProgress {
@@ -137,6 +139,18 @@ export function importBilibili(
     baseDir: baseDir ?? null,
     title: title ?? null,
   });
+}
+
+/**
+ * Tries the description links and attaches the first real PDF it finds.
+ * Resolves to null when none of them is downloadable without a login.
+ */
+export async function downloadTextbook(
+  courseId: string,
+  urls: string[],
+): Promise<Course | null> {
+  const course = await invoke<Course | null>("download_textbook", { courseId, urls });
+  return course ?? null;
 }
 
 /** Copies a user-picked PDF into the course and makes it the textbook. */
