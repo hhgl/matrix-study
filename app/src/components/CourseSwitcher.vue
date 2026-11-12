@@ -8,6 +8,7 @@ const emit = defineEmits<{ switched: []; add: [] }>();
 const store = useCoursesStore();
 const open = ref(false);
 const busyId = ref("");
+const removingId = ref("");
 const root = ref<HTMLElement | null>(null);
 
 const current = computed(() => store.active);
@@ -30,6 +31,22 @@ async function pick(id: string) {
     // The store keeps `error`; the menu stays open so the user can retry.
   } finally {
     busyId.value = "";
+  }
+}
+
+async function remove(id: string) {
+  const course = store.courses.find((item) => item.id === id);
+  if (!course) return;
+  if (id === store.activeCourseId) return;
+  // `confirm` is missing in some headless DOMs, so degrade to "yes" there.
+  const ask = (globalThis as { confirm?: (message: string) => boolean }).confirm;
+  const message = `从课程列表中移除《${course.title}》？\n磁盘上的视频和讲义不会被删除。`;
+  if (ask && !ask(message)) return;
+  removingId.value = id;
+  try {
+    await store.remove(id);
+  } finally {
+    removingId.value = "";
   }
 }
 
@@ -73,24 +90,36 @@ onBeforeUnmount(() => {
     <div v-if="open" class="menu" role="menu" data-course-menu>
       <div class="group-title">课程</div>
       <p v-if="store.courses.length === 0" class="empty">还没有课程</p>
-      <button
-        v-for="course in store.courses"
-        :key="course.id"
-        type="button"
-        role="menuitemradio"
-        class="option"
-        :class="{ selected: course.id === store.activeCourseId }"
-        :aria-checked="course.id === store.activeCourseId"
-        :data-course-id="course.id"
-        @click="pick(course.id)"
-      >
-        <span class="check">{{ course.id === store.activeCourseId ? "✓" : "" }}</span>
-        <span class="option-body">
-          <span class="option-name">{{ course.title }}</span>
-          <span class="option-path">{{ course.path }}</span>
-        </span>
-        <span v-if="busyId === course.id" class="busy">切换中…</span>
-      </button>
+      <div v-for="course in store.courses" :key="course.id" class="option-row">
+        <button
+          type="button"
+          role="menuitemradio"
+          class="option"
+          :class="{ selected: course.id === store.activeCourseId }"
+          :aria-checked="course.id === store.activeCourseId"
+          :data-course-id="course.id"
+          @click="pick(course.id)"
+        >
+          <span class="check">{{ course.id === store.activeCourseId ? "✓" : "" }}</span>
+          <span class="option-body">
+            <span class="option-name">{{ course.title }}</span>
+            <span class="option-path">{{ course.path }}</span>
+          </span>
+          <span v-if="busyId === course.id" class="busy">切换中…</span>
+        </button>
+        <button
+          v-if="course.id !== store.activeCourseId"
+          type="button"
+          class="remove"
+          title="从列表移除（不删除磁盘文件）"
+          data-action="remove-course"
+          :data-course-remove="course.id"
+          :disabled="removingId === course.id"
+          @click.stop="remove(course.id)"
+        >
+          ×
+        </button>
+      </div>
       <div class="footer">
         <button type="button" class="add" data-action="add-course" @click="requestAdd">
           ＋ 添加课程…
@@ -155,6 +184,25 @@ onBeforeUnmount(() => {
   margin: 4px 8px;
   color: var(--fg-dim);
   font-size: 12px;
+}
+.option-row {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+}
+.remove {
+  flex: 0 0 auto;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fg-dim);
+  border-radius: 6px;
+  padding: 0 8px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.remove:hover {
+  color: var(--danger);
+  border-color: var(--line);
 }
 .option {
   display: flex;

@@ -26,6 +26,7 @@ const PHYSICS: Course = {
 
 const listCourses = vi.fn();
 const switchCourse = vi.fn();
+const removeCourse = vi.fn();
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
@@ -33,6 +34,7 @@ vi.mock("../api", async (importOriginal) => {
     ...actual,
     listCourses: (...a: unknown[]) => listCourses(...a),
     switchCourse: (...a: unknown[]) => switchCourse(...a),
+    removeCourse: (...a: unknown[]) => removeCourse(...a),
   };
 });
 
@@ -46,6 +48,8 @@ beforeEach(async () => {
     courses: [MATRIX, PHYSICS],
   });
   switchCourse.mockReset().mockResolvedValue(PHYSICS);
+  removeCourse.mockReset().mockResolvedValue(undefined);
+  delete (globalThis as { confirm?: unknown }).confirm;
   await useCoursesStore().load();
 });
 
@@ -79,6 +83,33 @@ describe("CourseSwitcher", () => {
     expect(switchCourse).toHaveBeenCalledWith("physics");
     expect(w.emitted("switched")).toHaveLength(1);
     expect(w.find("[data-course-menu]").exists()).toBe(false);
+  });
+
+  it("removes a non-active course from the list", async () => {
+    const confirm = vi.fn().mockReturnValue(true);
+    (globalThis as { confirm?: unknown }).confirm = confirm;
+    const w = mountSwitcher();
+    await w.find('[data-action="open-course-picker"]').trigger("click");
+    await w.find('[data-course-remove="physics"]').trigger("click");
+    await flushPromises();
+    expect(removeCourse).toHaveBeenCalledWith("physics");
+  });
+
+  it("hides the remove button for the active course", async () => {
+    const w = mountSwitcher();
+    await w.find('[data-action="open-course-picker"]').trigger("click");
+    expect(w.find('[data-course-remove="matrix-theory"]').exists()).toBe(false);
+    expect(w.find('[data-course-remove="physics"]').exists()).toBe(true);
+  });
+
+  it("does nothing when removal is cancelled", async () => {
+    const confirm = vi.fn().mockReturnValue(false);
+    (globalThis as { confirm?: unknown }).confirm = confirm;
+    const w = mountSwitcher();
+    await w.find('[data-action="open-course-picker"]').trigger("click");
+    await w.find('[data-course-remove="physics"]').trigger("click");
+    await flushPromises();
+    expect(removeCourse).not.toHaveBeenCalled();
   });
 
   it("asks the parent to open the add dialog", async () => {
