@@ -1017,6 +1017,7 @@ pub async fn import_ocw(
     proxy: Option<String>,
     title: Option<String>,
     with_videos: Option<bool>,
+    transcribe: Option<bool>,
 ) -> Result<crate::courses::Course, String> {
     let html = crate::ocw::fetch_page(&url, proxy.as_deref()).await?;
     let page = crate::ocw::parse_course(&html, &url)?;
@@ -1066,7 +1067,7 @@ pub async fn import_ocw(
         handouts: downloaded,
         ..page
     };
-    let mut videos: Vec<(String, String, f64)> = Vec::new();
+    let mut videos: Vec<crate::ocw::LectureVideo> = Vec::new();
     if with_videos.unwrap_or(false) && !kept.lectures.is_empty() {
         let total_videos = kept.lectures.len();
         for (index, lecture) in kept.lectures.iter().enumerate() {
@@ -1111,7 +1112,17 @@ pub async fn import_ocw(
                 .map(|entry| entry.file_name().to_string_lossy().to_string())
                 .find(|name| name.starts_with(&prefix))
                 .unwrap_or_default();
-            videos.push((lecture.title.clone(), file, duration));
+            let transcript_file = format!("p{:02}_result.json", index + 1);
+            videos.push(crate::ocw::LectureVideo {
+                title: lecture.title.clone(),
+                file,
+                duration_sec: duration,
+                transcript_file: if dir.join("transcripts").join(&transcript_file).is_file() {
+                    transcript_file
+                } else {
+                    String::new()
+                },
+            });
             let _ = app.emit(
                 "ocw-progress",
                 serde_json::json!({
@@ -1121,6 +1132,84 @@ pub async fn import_ocw(
                     "detail": lecture.title,
                 }),
             );
+        }
+    }
+
+    if !videos.is_empty() {
+        // YouTube subtitles were written next to the videos; turn them into
+        // `transcripts/pNN_result.json` so the subtitle panel has lines.
+        let subtitle_dir = dir.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            crate::bilibili::convert_subtitles(&subtitle_dir)
+        })
+        .await;
+        if transcribe.unwrap_or(false) {
+            let missing: Vec<String> = videos
+                .iter()
+                .enumerate()
+                .filter(|(index, video)| {
+                    video.transcript_file.is_empty()
+                        && !dir
+                            .join("transcripts")
+                            .join(format!("p{:02}_result.json", index + 1))
+                            .is_file()
+                })
+                .map(|(index, _)| format!("p{:02}", index + 1))
+                .collect();
+            if !missing.is_empty() {
+                if let Some(python) = crate::ocw::whisper_python() {
+                    let transcript_dir = dir.clone();
+                    let handle = app.clone();
+                    let total = missing.len();
+                    let _ = app.emit(
+                        "ocw-progress",
+                        serde_json::json!({
+                            "stage": "transcribe",
+                            "done": 0,
+                            "total": total,
+                            "detail": "没有字幕，改用本地 Whisper 转录",
+                        }),
+                    );
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        let mut finished = 0usize;
+                        let mut report = |line: &str| {
+                            if let Some((prefix, segments)) =
+                                crate::ocw::parse_transcribe_progress(line)
+                            {
+                                finished += 1;
+                                let _ = handle.emit(
+                                    "ocw-progress",
+                                    serde_json::json!({
+                                        "stage": "transcribe",
+                                        "done": finished,
+                                        "total": total,
+                                        "detail": match segments {
+                                            Some(count) => format!("{prefix} · {count} 句"),
+                                            None => prefix,
+                                        },
+                                    }),
+                                );
+                            }
+                        };
+                        crate::ocw::transcribe_videos(
+                            &python,
+                            &transcript_dir,
+                            &missing,
+                            "",
+                            crate::ocw::TRANSCRIBE_MODEL,
+                            &mut report,
+                        )
+                    })
+                    .await;
+                }
+            }
+        }
+        // Fill in transcript names now that the files exist.
+        for (index, video) in videos.iter_mut().enumerate() {
+            let name = format!("p{:02}_result.json", index + 1);
+            if dir.join("transcripts").join(&name).is_file() {
+                video.transcript_file = name;
+            }
         }
     }
 

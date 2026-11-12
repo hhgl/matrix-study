@@ -190,6 +190,7 @@ export async function importOcw(
   proxy?: string,
   title?: string | null,
   withVideos?: boolean,
+  transcribe?: boolean,
 ): Promise<Course> {
   return invoke<Course>("import_ocw", {
     url,
@@ -197,6 +198,7 @@ export async function importOcw(
     proxy: proxy?.trim() || null,
     title: title ?? null,
     withVideos: withVideos ?? false,
+    transcribe: transcribe ?? false,
   });
 }
 

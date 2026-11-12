@@ -355,6 +355,93 @@ pub fn youtube_id(html: &str) -> Option<String> {
 }
 
 /// Downloads one lecture with `yt-dlp` into `dest_dir` as `pNN - title.mp4`.
+/// The transcribe helper lives in the repo; the app writes it next to the
+/// temp files so no Python package of ours has to be importable from the app.
+const TRANSCRIBE_SCRIPT: &str = include_str!("../../../scripts/transcribe_dir.py");
+
+/// Model used for local transcription when a course ships no subtitles.
+pub const TRANSCRIBE_MODEL: &str = "mlx-community/whisper-large-v3-turbo";
+
+/// Python interpreter that has `mlx-whisper` installed: `MATRIXSTUDY_PYTHON`
+/// wins, then `~/.venvs/whisper`, then the system interpreter.
+pub fn whisper_python() -> Option<std::path::PathBuf> {
+    if let Ok(path) = std::env::var("MATRIXSTUDY_PYTHON") {
+        let path = std::path::PathBuf::from(path);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let home = dirs::home_dir()?;
+    for candidate in [".venvs/whisper/bin/python", ".venvs/whisper/bin/python3"] {
+        let path = home.join(candidate);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// Transcribes every video of `dir` that has no transcript yet, calling
+/// `on_event` for every progress line the helper prints.
+pub fn transcribe_videos(
+    python: &std::path::Path,
+    dir: &std::path::Path,
+    only: &[String],
+    language: &str,
+    model: &str,
+    mut on_event: impl FnMut(&str),
+) -> Result<usize, String> {
+    let script = std::env::temp_dir().join("matrixstudy-transcribe.py");
+    std::fs::write(&script, TRANSCRIBE_SCRIPT).map_err(|e| format!("无法写入转录脚本：{e}"))?;
+    let mut command = std::process::Command::new(python);
+    command
+        .arg(&script)
+        .arg(dir)
+        .arg("--model")
+        .arg(model)
+        .arg("--language")
+        .arg(language)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    if !only.is_empty() {
+        command.arg("--only").arg(only.join(","));
+    }
+    let mut child = command.spawn().map_err(|e| format!("无法启动转录：{e}"))?;
+    let stdout = child.stdout.take().ok_or_else(|| "无法读取转录输出".to_string())?;
+    let mut done = 0usize;
+    use std::io::BufRead;
+    for line in std::io::BufReader::new(stdout).lines() {
+        let Ok(line) = line else { continue };
+        if line.trim().is_empty() {
+            continue;
+        }
+        if line.contains("\"done\"") {
+            done += 1;
+        }
+        on_event(&line);
+    }
+    let status = child.wait().map_err(|e| format!("等待转录失败：{e}"))?;
+    if !status.success() {
+        return Err(format!("转录失败（退出码 {:?}）", status.code()));
+    }
+    Ok(done)
+}
+
+/// `{"done": "p03", "segments": 812}` → ("p03", 812).
+pub fn parse_transcribe_progress(line: &str) -> Option<(String, Option<usize>)> {
+    let value: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    for key in ["done", "skip"] {
+        if let Some(prefix) = value.get(key).and_then(|value| value.as_str()) {
+            let count = value
+                .get("segments")
+                .and_then(|value| value.as_u64())
+                .map(|value| value as usize);
+            return Some((prefix.to_string(), count));
+        }
+    }
+    None
+}
+
 pub fn download_video(
     youtube_id: &str,
     dest_dir: &Path,
@@ -371,6 +458,12 @@ pub fn download_video(
         .arg("mp4")
         .arg("--no-playlist")
         .arg("--no-warnings")
+        .arg("--write-subs")
+        .arg("--write-auto-subs")
+        .arg("--sub-langs")
+        .arg("zh-Hans,zh-CN,zh,en,en-US")
+        .arg("--convert-subs")
+        .arg("srt")
         .arg("-o")
         .arg(dest_dir.join(template))
         .arg(format!("https://youtu.be/{youtube_id}"));
@@ -399,10 +492,19 @@ pub fn download_video(
 }
 
 /// Index with both the handout chapter and one section per downloaded lecture.
+/// One downloaded lecture: display title, video file name, length, and the
+/// transcript written by `bilibili::convert_subtitles` (empty when absent).
+pub struct LectureVideo {
+    pub title: String,
+    pub file: String,
+    pub duration_sec: f64,
+    pub transcript_file: String,
+}
+
 pub fn build_index_with_episodes(
     course: &OcwCourse,
     spans: &[usize],
-    lectures: &[(String, String, f64)],
+    lectures: &[LectureVideo],
 ) -> Index {
     use crate::models::{Episode, Segment};
 
@@ -419,7 +521,10 @@ pub fn build_index_with_episodes(
 
     let mut sections = Vec::new();
     let mut episodes = Vec::new();
-    for (position, (title, file, duration)) in lectures.iter().enumerate() {
+    for (position, lecture) in lectures.iter().enumerate() {
+        let title = &lecture.title;
+        let file = &lecture.file;
+        let duration = &lecture.duration_sec;
         let handout = (position + 1).min(starts.len().saturating_sub(1));
         let pdf_page = starts.get(handout).copied().unwrap_or(1);
         let number = format!("1.{}", position + 1);
@@ -433,7 +538,7 @@ pub fn build_index_with_episodes(
             id: format!("p{:02}", position + 1),
             title: title.clone(),
             video_file: file.clone(),
-            transcript_file: String::new(),
+            transcript_file: lecture.transcript_file.clone(),
             duration_sec: *duration,
             segments: vec![Segment {
                 section: number,
@@ -544,6 +649,20 @@ mod tests {
     }
 
     #[test]
+    fn reads_transcription_progress_lines() {
+        assert_eq!(
+            parse_transcribe_progress("{\"done\": \"p03\", \"segments\": 812}"),
+            Some(("p03".to_string(), Some(812)))
+        );
+        assert_eq!(
+            parse_transcribe_progress("{\"skip\": \"p01\"}"),
+            Some(("p01".to_string(), None))
+        );
+        assert_eq!(parse_transcribe_progress("{\"error\": \"p02\", \"detail\": \"x\"}"), None);
+        assert_eq!(parse_transcribe_progress("noise"), None);
+    }
+
+    #[test]
     fn finds_the_youtube_id_on_a_lecture_page() {
         let html = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -568,14 +687,26 @@ mod tests {
             ..course
         };
         let lectures = vec![
-            ("Lec01 The Law of Large Numbers".to_string(), "p01 - Lec01.mp4".to_string(), 7674.0),
-            ("Lec02 Borel-Cantelli".to_string(), "p02 - Lec02.mp4".to_string(), 7000.0),
+            LectureVideo {
+                title: "Lec01 The Law of Large Numbers".to_string(),
+                file: "p01 - Lec01.mp4".to_string(),
+                duration_sec: 7674.0,
+                transcript_file: "p01_result.json".to_string(),
+            },
+            LectureVideo {
+                title: "Lec02 Borel-Cantelli".to_string(),
+                file: "p02 - Lec02.mp4".to_string(),
+                duration_sec: 7000.0,
+                transcript_file: String::new(),
+            },
         ];
         let index = build_index_with_episodes(&hands, &spans, &lectures);
         assert_eq!(index.chapters.len(), 2, "handout chapter + lecture chapter");
         assert_eq!(index.episodes.len(), 2);
         assert_eq!(index.episodes[0].video_file, "p01 - Lec01.mp4");
         assert_eq!(index.episodes[1].duration_sec, 7000.0);
+        assert_eq!(index.episodes[0].transcript_file, "p01_result.json");
+        assert!(index.episodes[1].transcript_file.is_empty());
         let section = index
             .chapters
             .iter()

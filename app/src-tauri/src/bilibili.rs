@@ -285,7 +285,10 @@ pub fn srt_to_segments(srt: &str) -> Vec<Segment> {
 pub fn convert_subtitles(dir: &Path) -> Result<usize, String> {
     let transcripts = dir.join("transcripts");
     let entries = std::fs::read_dir(dir).map_err(|e| format!("无法读取下载目录：{e}"))?;
-    let mut written = 0;
+    // One episode may ship several languages ("p01 - x.zh-Hans.srt", "p01 - x.en.srt");
+    // keep the best one per episode: Chinese first, then English, then the rest.
+    let mut best: std::collections::BTreeMap<String, (u8, std::path::PathBuf)> =
+        std::collections::BTreeMap::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("srt") {
@@ -296,13 +299,28 @@ pub fn convert_subtitles(dir: &Path) -> Result<usize, String> {
             .and_then(|s| s.to_str())
             .unwrap_or_default()
             .to_string();
-        // "p01 - 标题.zh-Hans" → "p01"
-        let Some(prefix) = stem.split(" - ").next().map(str::trim) else {
+        // "p01 - 标题.zh-Hans" → "p01" / "zh-Hans"
+        let (name, lang) = match stem.split_once('.') {
+            Some((name, lang)) => (name, lang.to_string()),
+            None => (stem.as_str(), String::new()),
+        };
+        let Some(prefix) = name.split(" - ").next().map(str::trim) else {
             continue;
         };
         if !prefix.starts_with('p') || prefix.len() < 2 {
             continue;
         }
+        let rank = subtitle_rank(&lang);
+        let replace = match best.get(prefix) {
+            Some((current, _)) => rank < *current,
+            None => true,
+        };
+        if replace {
+            best.insert(prefix.to_string(), (rank, path));
+        }
+    }
+    let mut written = 0;
+    for (prefix, (_, path)) in best {
         let raw = match std::fs::read_to_string(&path) {
             Ok(raw) => raw,
             Err(_) => continue,
@@ -319,6 +337,17 @@ pub fn convert_subtitles(dir: &Path) -> Result<usize, String> {
         written += 1;
     }
     Ok(written)
+}
+
+/// Lower is better when an episode has subtitles in several languages.
+fn subtitle_rank(lang: &str) -> u8 {
+    match lang {
+        "zh-Hans" | "zh-CN" => 0,
+        "zh" | "zh-Hant" | "zh-TW" => 1,
+        "en" | "en-US" | "en-GB" => 2,
+        "" => 3,
+        _ => 4,
+    }
 }
 
 fn run_probe(url: &str) -> Result<Preview, String> {
@@ -516,5 +545,19 @@ mod tests {
         let parsed: crate::transcript::Transcript = crate::transcript::Transcript::from_json(&raw).unwrap();
         assert_eq!(parsed.segments.len(), 1);
         assert_eq!(parsed.segments[0].text, "第一讲");
+    }
+
+    #[test]
+    fn prefers_chinese_subtitles_over_english_for_one_episode() {
+        let dir = tempfile::tempdir().unwrap();
+        let zh = "1\n00:00:00,000 --> 00:00:02,000\n中文一句\n";
+        let en = "1\n00:00:00,000 --> 00:00:02,000\nAn English line\n";
+        // Write English first: the Chinese file must still win.
+        std::fs::write(dir.path().join("p01 - lecture.en.srt"), en).unwrap();
+        std::fs::write(dir.path().join("p01 - lecture.zh-Hans.srt"), zh).unwrap();
+        assert_eq!(convert_subtitles(dir.path()).unwrap(), 1);
+        let raw = std::fs::read_to_string(dir.path().join("transcripts/p01_result.json")).unwrap();
+        assert!(raw.contains("中文一句"), "got {raw}");
+        assert!(!raw.contains("An English line"));
     }
 }

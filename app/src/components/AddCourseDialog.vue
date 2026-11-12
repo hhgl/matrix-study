@@ -49,6 +49,7 @@ const ocwStage = ref("");
 const ocwDone = ref(0);
 const ocwTotal = ref(0);
 const ocwWithVideos = ref(true);
+const ocwTranscribe = ref(true);
 const adding = ref(false);
 const error = ref("");
 
@@ -82,6 +83,7 @@ watch(
     ocwDone.value = 0;
     ocwTotal.value = 0;
     ocwWithVideos.value = true;
+    ocwTranscribe.value = true;
   },
 );
 
@@ -273,7 +275,9 @@ async function importOcwCourse() {
           ? "下载讲义"
           : event.stage === "video"
             ? stopLabel
-            : "整理课程";
+            : event.stage === "transcribe"
+              ? "本地转录"
+              : "整理课程";
       if (typeof event.done === "number") ocwDone.value = event.done;
       if (typeof event.total === "number") ocwTotal.value = event.total;
     });
@@ -287,6 +291,7 @@ async function importOcwCourse() {
       ocwProxy.value,
       ocwTitle.value.trim() || null,
       ocwWithVideos.value,
+      ocwTranscribe.value,
     );
     emit("added", course);
   } catch (e) {
@@ -513,6 +518,10 @@ async function submit() {
         <label class="check">
           <input v-model="ocwWithVideos" type="checkbox" data-role="ocw-videos" :disabled="ocwImporting" />
           <span>同时下载全部视频（用 yt-dlp，需要代理；十几讲通常几个 GB）</span>
+        </label>
+        <label class="check">
+          <input v-model="ocwTranscribe" type="checkbox" data-role="ocw-transcribe" :disabled="ocwImporting" />
+          <span>没有字幕时用本地 Whisper 转录（较慢，每讲约十几分钟；需 ~/.venvs/whisper）</span>
         </label>
         <p v-if="ocwImporting" class="bili-progress" data-role="ocw-progress">
           <span>{{ ocwStage }}</span>

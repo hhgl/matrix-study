@@ -306,6 +306,7 @@ describe("AddCourseDialog", () => {
       "http://127.0.0.1:7890",
       "通訊高等機率",
       true,
+      true,
     );
     expect(w.emitted("added")?.[0]).toEqual([{ ...COURSE, title: "OCW 课程" }]);
 
@@ -318,6 +319,7 @@ describe("AddCourseDialog", () => {
       "http://127.0.0.1:7890",
       "通訊高等機率",
       false,
+      true,
     );
   });
 
