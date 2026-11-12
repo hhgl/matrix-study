@@ -305,8 +305,20 @@ describe("AddCourseDialog", () => {
       null,
       "http://127.0.0.1:7890",
       "通訊高等機率",
+      true,
     );
     expect(w.emitted("added")?.[0]).toEqual([{ ...COURSE, title: "OCW 课程" }]);
+
+    await w.find("[data-role='ocw-videos']").setValue(false);
+    await w.find("[data-action='import-ocw']").trigger("click");
+    await flushPromises();
+    expect(importOcw).toHaveBeenLastCalledWith(
+      "https://ocw.example/?p=9",
+      null,
+      "http://127.0.0.1:7890",
+      "通訊高等機率",
+      false,
+    );
   });
 
   it("emits close from the cancel button", async () => {

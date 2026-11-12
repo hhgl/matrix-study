@@ -1016,6 +1016,7 @@ pub async fn import_ocw(
     base_dir: Option<String>,
     proxy: Option<String>,
     title: Option<String>,
+    with_videos: Option<bool>,
 ) -> Result<crate::courses::Course, String> {
     let html = crate::ocw::fetch_page(&url, proxy.as_deref()).await?;
     let page = crate::ocw::parse_course(&html, &url)?;
@@ -1065,7 +1066,69 @@ pub async fn import_ocw(
         handouts: downloaded,
         ..page
     };
-    let index = crate::ocw::build_index(&kept, &spans);
+    let mut videos: Vec<(String, String, f64)> = Vec::new();
+    if with_videos.unwrap_or(false) && !kept.lectures.is_empty() {
+        let total_videos = kept.lectures.len();
+        for (index, lecture) in kept.lectures.iter().enumerate() {
+            let _ = app.emit(
+                "ocw-progress",
+                serde_json::json!({
+                    "stage": "video",
+                    "done": index,
+                    "total": total_videos,
+                    "detail": lecture.title,
+                }),
+            );
+            let page_html = crate::ocw::fetch_page(&lecture.page_url, proxy.as_deref()).await;
+            let Some(video_id) = page_html
+                .ok()
+                .as_deref()
+                .and_then(crate::ocw::youtube_id)
+            else {
+                continue;
+            };
+            let video_dir = dir.clone();
+            let proxy_arg = proxy.clone();
+            let number = index + 1;
+            let downloaded = tauri::async_runtime::spawn_blocking(move || {
+                crate::ocw::download_video(&video_id, &video_dir, number, proxy_arg.as_deref())
+            })
+            .await
+            .map_err(|e| format!("视频下载任务失败：{e}"))?;
+            let Some(path) = downloaded? else {
+                continue;
+            };
+            let duration = tauri::async_runtime::spawn_blocking(move || {
+                crate::autochapters::probe_duration(&path)
+            })
+            .await
+            .map_err(|e| format!("读取视频时长失败：{e}"))?
+            .unwrap_or(0.0);
+            let prefix = format!("p{:02} - ", index + 1);
+            let file = std::fs::read_dir(&dir)
+                .map_err(|e| format!("无法读取课程目录：{e}"))?
+                .filter_map(|entry| entry.ok())
+                .map(|entry| entry.file_name().to_string_lossy().to_string())
+                .find(|name| name.starts_with(&prefix))
+                .unwrap_or_default();
+            videos.push((lecture.title.clone(), file, duration));
+            let _ = app.emit(
+                "ocw-progress",
+                serde_json::json!({
+                    "stage": "video",
+                    "done": index + 1,
+                    "total": total_videos,
+                    "detail": lecture.title,
+                }),
+            );
+        }
+    }
+
+    let index = if videos.is_empty() {
+        crate::ocw::build_index(&kept, &spans)
+    } else {
+        crate::ocw::build_index_with_episodes(&kept, &spans, &videos)
+    };
     std::fs::create_dir_all(dir.join("data")).map_err(|e| format!("无法创建课程目录：{e}"))?;
     std::fs::write(
         dir.join("data").join("index.json"),

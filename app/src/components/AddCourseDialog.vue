@@ -48,6 +48,7 @@ const ocwImporting = ref(false);
 const ocwStage = ref("");
 const ocwDone = ref(0);
 const ocwTotal = ref(0);
+const ocwWithVideos = ref(true);
 const adding = ref(false);
 const error = ref("");
 
@@ -80,6 +81,7 @@ watch(
     ocwStage.value = "";
     ocwDone.value = 0;
     ocwTotal.value = 0;
+    ocwWithVideos.value = true;
   },
 );
 
@@ -262,10 +264,16 @@ async function importOcwCourse() {
   ocwDone.value = 0;
   ocwTotal.value = ocwPreview.value.handouts.length;
   localStorage.setItem("ocw.proxy", ocwProxy.value.trim());
+  const stopLabel = ocwWithVideos.value ? "下载视频" : "整理课程";
   let stop: (() => void) | undefined;
   try {
     stop = await onOcwProgress((event) => {
-      ocwStage.value = event.stage === "handout" ? "下载讲义" : "整理课程";
+      ocwStage.value =
+        event.stage === "handout"
+          ? "下载讲义"
+          : event.stage === "video"
+            ? stopLabel
+            : "整理课程";
       if (typeof event.done === "number") ocwDone.value = event.done;
       if (typeof event.total === "number") ocwTotal.value = event.total;
     });
@@ -278,6 +286,7 @@ async function importOcwCourse() {
       ocwBase.value.trim() || null,
       ocwProxy.value,
       ocwTitle.value.trim() || null,
+      ocwWithVideos.value,
     );
     emit("added", course);
   } catch (e) {
@@ -501,6 +510,10 @@ async function submit() {
             :disabled="ocwImporting"
           />
         </div>
+        <label class="check">
+          <input v-model="ocwWithVideos" type="checkbox" data-role="ocw-videos" :disabled="ocwImporting" />
+          <span>同时下载全部视频（用 yt-dlp，需要代理；十几讲通常几个 GB）</span>
+        </label>
         <p v-if="ocwImporting" class="bili-progress" data-role="ocw-progress">
           <span>{{ ocwStage }}</span>
           <span>{{ ocwDone }}/{{ ocwTotal }}</span>
@@ -661,6 +674,19 @@ async function submit() {
   color: var(--fg-dim);
   font-size: 11px;
 }
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--fg-dim);
+  cursor: pointer;
+}
+
+.check input {
+  accent-color: var(--accent);
+}
+
 .hint-list {
   margin: 0 0 8px;
   padding-left: 16px;

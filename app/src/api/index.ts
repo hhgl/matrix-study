@@ -189,12 +189,14 @@ export async function importOcw(
   baseDir?: string | null,
   proxy?: string,
   title?: string | null,
+  withVideos?: boolean,
 ): Promise<Course> {
   return invoke<Course>("import_ocw", {
     url,
     baseDir: baseDir ?? null,
     proxy: proxy?.trim() || null,
     title: title ?? null,
+    withVideos: withVideos ?? false,
   });
 }
 

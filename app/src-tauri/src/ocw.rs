@@ -334,6 +334,129 @@ pub fn build_index(course: &OcwCourse, spans: &[usize]) -> Index {
     }
 }
 
+/// Pulls the YouTube video id out of a lecture page. OCW pages often only put
+/// the link in the meta description, so we scan the raw HTML.
+pub fn youtube_id(html: &str) -> Option<String> {
+    let take_id = |rest: &str| -> Option<String> {
+        let id: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect();
+        if id.len() >= 6 { Some(id) } else { None }
+    };
+    for pattern in ["youtu.be/", "/embed/", "youtube.com/watch?v=", "youtube.com/v/"] {
+        if let Some(index) = html.find(pattern) {
+            if let Some(id) = take_id(&html[index + pattern.len()..]) {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
+/// Downloads one lecture with `yt-dlp` into `dest_dir` as `pNN - title.mp4`.
+pub fn download_video(
+    youtube_id: &str,
+    dest_dir: &Path,
+    index: usize,
+    proxy: Option<&str>,
+) -> Result<Option<std::path::PathBuf>, String> {
+    std::fs::create_dir_all(dest_dir).map_err(|e| format!("无法创建目录：{e}"))?;
+    let template = format!("p{index:02} - %(title)s.%(ext)s");
+    let mut command = std::process::Command::new("yt-dlp");
+    command
+        .arg("-f")
+        .arg("bv*+ba/b")
+        .arg("--merge-output-format")
+        .arg("mp4")
+        .arg("--no-playlist")
+        .arg("--no-warnings")
+        .arg("-o")
+        .arg(dest_dir.join(template))
+        .arg(format!("https://youtu.be/{youtube_id}"));
+    if let Some(proxy) = proxy.map(str::trim).filter(|value| !value.is_empty()) {
+        command.arg("--proxy").arg(proxy);
+    }
+    let output = command
+        .output()
+        .map_err(|e| format!("无法运行 yt-dlp（请先安装）：{e}"))?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("下载视频失败：{}", detail.lines().last().unwrap_or("")));
+    }
+    let prefix = format!("p{index:02} - ");
+    let found = std::fs::read_dir(dest_dir)
+        .map_err(|e| format!("无法读取课程目录：{e}"))?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .map(|name| name.starts_with(&prefix) && name.ends_with(".mp4"))
+                .unwrap_or(false)
+        });
+    Ok(found)
+}
+
+/// Index with both the handout chapter and one section per downloaded lecture.
+pub fn build_index_with_episodes(
+    course: &OcwCourse,
+    spans: &[usize],
+    lectures: &[(String, String, f64)],
+) -> Index {
+    use crate::models::{Episode, Segment};
+
+    let mut index = build_index(course, spans);
+    if lectures.is_empty() {
+        return index;
+    }
+    let mut starts = Vec::new();
+    let mut page = 1i64;
+    for count in spans {
+        starts.push(page);
+        page += *count as i64;
+    }
+
+    let mut sections = Vec::new();
+    let mut episodes = Vec::new();
+    for (position, (title, file, duration)) in lectures.iter().enumerate() {
+        let handout = (position + 1).min(starts.len().saturating_sub(1));
+        let pdf_page = starts.get(handout).copied().unwrap_or(1);
+        let number = format!("1.{}", position + 1);
+        sections.push(Section {
+            number: number.clone(),
+            title: title.clone(),
+            book_page: pdf_page,
+            pdf_page,
+        });
+        episodes.push(Episode {
+            id: format!("p{:02}", position + 1),
+            title: title.clone(),
+            video_file: file.clone(),
+            transcript_file: String::new(),
+            duration_sec: *duration,
+            segments: vec![Segment {
+                section: number,
+                video_start: 0.0,
+                video_end: *duration,
+                book_page: pdf_page,
+                pdf_page,
+                summary: String::new(),
+                confidence: "auto".to_string(),
+                evidence: String::new(),
+            }],
+            kind: String::new(),
+        });
+    }
+    index.chapters.push(Chapter {
+        number: "1".to_string(),
+        title: "課程影音".to_string(),
+        sections,
+    });
+    index.episodes = episodes;
+    index
+}
+
 const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 \
      (KHTML, like Gecko) Chrome/122.0 Safari/537.36";
 
@@ -418,6 +541,51 @@ mod tests {
             course.lectures[0].page_url,
             "https://ocw.nycu.edu.tw/?post_type=course_page&p=109177"
         );
+    }
+
+    #[test]
+    fn finds_the_youtube_id_on_a_lecture_page() {
+        let html = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/ocw_lecture.html"
+        ))
+        .expect("fixture");
+        assert_eq!(youtube_id(&html).as_deref(), Some("4ek1XlEBids"));
+        assert_eq!(youtube_id("<p>no video here</p>"), None);
+        assert_eq!(
+            youtube_id("<a href=\"https://www.youtube.com/watch?v=abcdef12345&t=3\">x</a>").as_deref(),
+            Some("abcdef12345")
+        );
+        assert_eq!(youtube_id("<iframe src=\"//www.youtube.com/embed/ZYXWVU1234\"></iframe>").as_deref(), Some("ZYXWVU1234"));
+    }
+
+    #[test]
+    fn lecture_episodes_cover_the_handout_pages() {
+        let course = parse_course(&fixture(), PAGE).unwrap();
+        let spans = vec![1usize, 40, 80, 40];
+        let hands = OcwCourse {
+            handouts: course.handouts.iter().take(4).cloned().collect(),
+            ..course
+        };
+        let lectures = vec![
+            ("Lec01 The Law of Large Numbers".to_string(), "p01 - Lec01.mp4".to_string(), 7674.0),
+            ("Lec02 Borel-Cantelli".to_string(), "p02 - Lec02.mp4".to_string(), 7000.0),
+        ];
+        let index = build_index_with_episodes(&hands, &spans, &lectures);
+        assert_eq!(index.chapters.len(), 2, "handout chapter + lecture chapter");
+        assert_eq!(index.episodes.len(), 2);
+        assert_eq!(index.episodes[0].video_file, "p01 - Lec01.mp4");
+        assert_eq!(index.episodes[1].duration_sec, 7000.0);
+        let section = index
+            .chapters
+            .iter()
+            .flat_map(|chapter| chapter.sections.iter())
+            .find(|section| section.number == "1.2")
+            .expect("lecture section");
+        assert_eq!(section.pdf_page, 42, "second lecture starts at the 3rd handout (after syllabus + handout 1)");
+        let segment = &index.episodes[1].segments[0];
+        assert_eq!(segment.video_end, 7000.0);
+        assert_eq!(segment.pdf_page, 42);
     }
 
     #[test]
