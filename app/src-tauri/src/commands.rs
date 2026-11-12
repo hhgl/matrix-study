@@ -789,6 +789,7 @@ pub async fn add_course(
     course.instructor = instructor;
     let generated = !scan.has_index;
     let saved = state.add_course(course)?;
+    allow_course_assets(&app, &saved.path);
     rebuild_index_in_background(&app);
     if generated {
         auto_chapters_in_background(&app, saved.id.clone());
@@ -875,6 +876,7 @@ pub async fn switch_course(
     id: String,
 ) -> Result<crate::courses::Course, String> {
     let course = state.switch_course(&id)?;
+    allow_course_assets(&app, &course.path);
     rebuild_index_in_background(&app);
     Ok(course)
 }
@@ -899,6 +901,15 @@ fn course_id_from(title: &str, path: &str) -> String {
 }
 
 /// Rebuilds the (multi-course) search index without blocking the command.
+/// The PDF/viewer path goes through Tauri's `asset://` protocol, whose scope is
+/// fixed in tauri.conf.json. Courses can live anywhere on disk, so extend the
+/// scope at runtime for every course we know about.
+pub fn allow_course_assets(app: &AppHandle, path: &std::path::Path) {
+    if let Err(e) = app.asset_protocol_scope().allow_directory(path, true) {
+        eprintln!("[assets] cannot allow {}: {e}", path.display());
+    }
+}
+
 fn rebuild_index_in_background(app: &AppHandle) {
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {

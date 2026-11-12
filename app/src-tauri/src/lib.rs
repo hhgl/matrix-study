@@ -31,6 +31,11 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             let state = commands::build_state(&handle)?;
+            if let Ok(library) = state.library() {
+                for course in library.courses.iter() {
+                    commands::allow_course_assets(&handle, &course.path);
+                }
+            }
             app.manage(state);
 
             // Build the course search index off the main path: parsing ~35 MB of
