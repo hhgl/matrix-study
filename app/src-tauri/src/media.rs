@@ -12,12 +12,16 @@
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 use std::thread::JoinHandle;
 
 use tiny_http::{Header, Method, Response, Server};
 
 pub struct MediaServer {
     pub base_url: String,
+    /// The served root. Swapping courses re-points it without restarting the
+    /// loopback server (the port is stable for the lifetime of the app).
+    root: Arc<RwLock<PathBuf>>,
     _handle: Option<JoinHandle<()>>,
 }
 
@@ -36,14 +40,38 @@ impl MediaServer {
             .canonicalize()
             .map_err(|e| format!("media root {} not accessible: {e}", root.display()))?;
 
+        let shared_root = Arc::new(RwLock::new(canonical_root));
+        let thread_root = Arc::clone(&shared_root);
         let handle = std::thread::spawn(move || {
-            serve_loop(server, canonical_root);
+            serve_loop(server, thread_root);
         });
 
         Ok(Self {
             base_url,
+            root: shared_root,
             _handle: Some(handle),
         })
+    }
+
+    /// Re-points the server at another course package's directory.
+    pub fn set_root(&self, root: impl Into<PathBuf>) -> Result<(), String> {
+        let path: PathBuf = root.into();
+        let canonical = path
+            .canonicalize()
+            .map_err(|e| format!("media root {} not accessible: {e}", path.display()))?;
+        *self
+            .root
+            .write()
+            .map_err(|_| "media root lock poisoned".to_string())? = canonical;
+        Ok(())
+    }
+
+    /// The directory currently served (canonical).
+    pub fn root(&self) -> PathBuf {
+        self.root
+            .read()
+            .map(|r| r.clone())
+            .unwrap_or_else(|_| PathBuf::new())
     }
 
     /// Builds the HTTP URL for a file directly under the root. The filename is
@@ -53,9 +81,14 @@ impl MediaServer {
     }
 }
 
-fn serve_loop(server: Server, root: PathBuf) {
+fn serve_loop(server: Server, root: Arc<RwLock<PathBuf>>) {
     for request in server.incoming_requests() {
-        let _ = handle_request(request, &root);
+        // Read the root per request so a course switch takes effect immediately.
+        let current = root
+            .read()
+            .map(|r| r.clone())
+            .unwrap_or_else(|_| PathBuf::new());
+        let _ = handle_request(request, &current);
     }
 }
 
@@ -363,5 +396,58 @@ mod tests {
         let url = format!("{}/%2e%2e/secret.mp4", server.base_url);
         let resp = reqwest::blocking::get(&url).unwrap();
         assert_eq!(resp.status().as_u16(), 404);
+    }
+
+    fn http_get(url: &str) -> (u16, String) {
+        use std::io::Write;
+        let rest = url.strip_prefix("http://").expect("http url");
+        let (addr, path) = rest.split_once('/').expect("path");
+        let mut stream = std::net::TcpStream::connect(addr).unwrap();
+        write!(
+            stream,
+            "GET /{} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+            path, addr
+        )
+        .unwrap();
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).unwrap();
+        let text = String::from_utf8_lossy(&buf).to_string();
+        let status = text
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(0);
+        (status, text)
+    }
+
+    #[test]
+    fn switching_the_root_takes_effect_without_restarting() {
+        let a = tempdir().unwrap();
+        let b = tempdir().unwrap();
+        std::fs::write(a.path().join("a.mp4"), b"aaaa").unwrap();
+        std::fs::write(b.path().join("b.mp4"), b"bbbb").unwrap();
+
+        let server = MediaServer::start(a.path().to_path_buf()).unwrap();
+        let (status, body) = http_get(&server.url_for("a.mp4"));
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains("aaaa"));
+
+        server.set_root(b.path().to_path_buf()).unwrap();
+        let (status, body) = http_get(&server.url_for("b.mp4"));
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains("bbbb"));
+
+        // The old root is no longer served.
+        let (status, _) = http_get(&server.url_for("a.mp4"));
+        assert_eq!(status, 404);
+    }
+
+    #[test]
+    fn set_root_rejects_a_missing_directory() {
+        let holder = tempdir().unwrap();
+        let server = MediaServer::start(holder.path().to_path_buf()).unwrap();
+        assert!(server.set_root(holder.path().join("nope")).is_err());
+        assert_eq!(server.root(), holder.path().canonicalize().unwrap());
     }
 }

@@ -5,6 +5,7 @@
 //! running WebView and no dependency on the user's real ccSwitch database.
 
 use crate::config::{self, ActiveProvider, LlmConfig};
+use crate::courses::Course;
 use crate::llm::ChatEndpoint;
 use crate::media::MediaServer;
 use crate::models::{Episode, Index};
@@ -15,7 +16,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// Version of the course-index content pipeline (bump to force a rebuild).
-const COURSE_INDEX_VERSION: u64 = 6;
+const COURSE_INDEX_VERSION: u64 = 7;
+
+/// Id used by the single-course installs that predate course packages.
+pub const DEFAULT_COURSE_ID: &str = "matrix-theory";
 
 /// Token budget for replayed history. Compaction keeps the session under it.
 pub const HISTORY_BUDGET_TOKENS: usize = 7_500;
@@ -25,17 +29,33 @@ pub const SUMMARY_PROMPT: &str = "你在为一个学习助手压缩对话历史�
 只输出摘要正文，不要任何前后缀。";
 
 /// System prompt for the study assistant.
-pub const SYSTEM_PROMPT: &str = "你是工程矩阵理论课程助教，依据东南大学周建华教授讲课内容和教材回答学生问题。\
-回答用中文，推导清晰；若问题超出课程范围或你不确定，明确说明，不要编造。\
+pub const SYSTEM_PROMPT_BASE: &str = "回答用中文，推导清晰；若问题超出课程范围或你不确定，明确说明，不要编造。\
 所有数学公式、符号和推导步骤必须用 LaTeX 书写，并用分隔符包裹：行内公式用 $...$，\
 独立成行的公式用 $$...$$。即使是单个符号（如希腊字母、向量、矩阵，例如 $\\alpha$、$\\boldsymbol{x}$）\
 也要放在 $...$ 中；$\\boxed{}$ 等命令同样必须位于分隔符内，不要输出裸露的反斜杠命令。";
 
+/// Prompt for a specific course: the title/instructor come from the package.
+pub fn system_prompt_for(title: &str, instructor: &str) -> String {
+    let who = if instructor.trim().is_empty() {
+        String::new()
+    } else {
+        format!("（授课：{}）", instructor.trim())
+    };
+    format!(
+        "你是「{}」课程助教{}，依据课程视频与教材内容回答学生问题。{}",
+        title.trim(),
+        who,
+        SYSTEM_PROMPT_BASE
+    )
+}
+
 /// Injected filesystem locations, so tests can point every path at a temp dir.
 pub struct AppState {
-    roots: MediaRoots,
-    /// Directory containing the read-only `index.json`.
-    data_dir: PathBuf,
+    /// The active course package. Swapping courses replaces it and re-points the
+    /// media server; everything path-related is derived from here.
+    course: Mutex<Course>,
+    /// `library.json` in the app data dir: the list of course packages.
+    library_path: PathBuf,
     /// Writable per-app directory for `settings.json` (manual override).
     app_data_dir: PathBuf,
     /// HOME directory, used to locate ccSwitch's config and database.
@@ -65,9 +85,11 @@ impl AppState {
         app_data_dir: impl Into<PathBuf>,
         home: impl Into<PathBuf>,
     ) -> Self {
+        let mut course = Course::new(DEFAULT_COURSE_ID, "工程矩阵理论", media_dir.into());
+        course.data_dir = Some(data_dir.into());
         Self {
-            roots: MediaRoots::new(media_dir),
-            data_dir: data_dir.into(),
+            course: Mutex::new(course),
+            library_path: PathBuf::new(),
             app_data_dir: app_data_dir.into(),
             home: home.into(),
             media_server: None,
@@ -78,6 +100,8 @@ impl AppState {
 
     /// Like [`new`], but also starts the loopback HTTP media server rooted at
     /// the media directory. Used in production (see `commands::build_state`).
+    /// Legacy constructor: wraps the single media/data pair into the default
+    /// course package (this is what the migration does for real installs).
     pub fn with_media_server(
         media_dir: impl Into<PathBuf>,
         data_dir: impl Into<PathBuf>,
@@ -85,16 +109,104 @@ impl AppState {
         home: impl Into<PathBuf>,
     ) -> Result<Self, String> {
         let media_dir: PathBuf = media_dir.into();
-        let server = MediaServer::start(media_dir.clone())?;
+        let app_data_dir: PathBuf = app_data_dir.into();
+        let mut course = Course::new(DEFAULT_COURSE_ID, "工程矩阵理论", media_dir);
+        course.data_dir = Some(data_dir.into());
+        let library_path = app_data_dir.join(crate::courses::LIBRARY_FILE);
+        Self::with_course(course, library_path, app_data_dir, home)
+    }
+
+    /// Builds state around one active course package.
+    pub fn with_course(
+        course: Course,
+        library_path: PathBuf,
+        app_data_dir: impl Into<PathBuf>,
+        home: impl Into<PathBuf>,
+    ) -> Result<Self, String> {
+        let server = MediaServer::start(course.path.clone())?;
         Ok(Self {
-            roots: MediaRoots::new(media_dir),
-            data_dir: data_dir.into(),
+            course: Mutex::new(course),
+            library_path,
             app_data_dir: app_data_dir.into(),
             home: home.into(),
             media_server: Some(server),
             failed_marks: Mutex::new(Vec::new()),
             last_selection: Mutex::new(None),
         })
+    }
+
+    /// Snapshot of the active course package.
+    pub fn course(&self) -> Course {
+        let guard = self.course.lock().unwrap_or_else(|e| e.into_inner());
+        guard.clone()
+    }
+
+    fn roots(&self) -> MediaRoots {
+        self.course().roots()
+    }
+
+    /// Directory containing `index.json`/`courseware.json` for this course.
+    fn data_dir(&self) -> PathBuf {
+        self.course().data_dir()
+    }
+
+    /// Course list (also the source of truth persisted in `library.json`).
+    pub fn library(&self) -> Result<crate::courses::Library, String> {
+        Ok(crate::courses::Library::load(&self.library_path)?.unwrap_or_else(|| {
+            crate::courses::Library {
+                active_course_id: self.course().id,
+                courses: vec![self.course()],
+            }
+        }))
+    }
+
+    fn persist_library(&self, library: &crate::courses::Library) -> Result<(), String> {
+        library.save(&self.library_path)
+    }
+
+    /// Switches the active course package. Re-points the media server and
+    /// forgets per-session provider failure marks (they are global anyway).
+    pub fn switch_course(&self, id: &str) -> Result<Course, String> {
+        let mut library = self.library()?;
+        library.switch(id)?;
+        let course = library
+            .active()
+            .cloned()
+            .ok_or_else(|| "library has no active course".to_string())?;
+        if let Some(server) = &self.media_server {
+            server.set_root(course.path.clone())?;
+        }
+        self.persist_library(&library)?;
+        *self.course.lock().unwrap_or_else(|e| e.into_inner()) = course.clone();
+        Ok(course)
+    }
+
+    /// Adds a course package (created from a scanned directory) and persists it.
+    pub fn add_course(&self, course: Course) -> Result<Course, String> {
+        let mut library = self.library()?;
+        library.add(course.clone())?;
+        self.persist_library(&library)?;
+        Ok(library
+            .courses
+            .iter()
+            .find(|c| c.id == course.id)
+            .cloned()
+            .unwrap_or(course))
+    }
+
+    pub fn remove_course(&self, id: &str) -> Result<(), String> {
+        if id == self.course().id {
+            return Err("不能删除当前正在使用的课程".to_string());
+        }
+        let mut library = self.library()?;
+        library.remove(id)?;
+        self.persist_library(&library)
+    }
+
+    /// The system prompt for the active course (no book is hardcoded anymore).
+    pub fn system_prompt(&self) -> String {
+        let course = self.course();
+        system_prompt_for(&course.title, &course.instructor)
     }
 
     /// Base URL of the loopback media server (e.g. `http://127.0.0.1:54321`),
@@ -118,7 +230,7 @@ impl AppState {
     }
 
     fn index_path(&self) -> PathBuf {
-        self.data_dir.join("index.json")
+        self.data_dir().join("index.json")
     }
 
     fn override_path(&self) -> PathBuf {
@@ -134,7 +246,11 @@ impl AppState {
     }
 
     pub fn load_index(&self) -> Result<Index, String> {
-        let path = self.index_path();
+        self.load_index_at(&self.data_dir())
+    }
+
+    fn load_index_at(&self, dir: &Path) -> Result<Index, String> {
+        let path = dir.join("index.json");
         let json = std::fs::read_to_string(&path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         Index::from_json(&json)
@@ -143,7 +259,7 @@ impl AppState {
     /// Validates a filename against the media root and returns its absolute
     /// filesystem path. The command layer converts this to an asset URL.
     pub fn resolve_asset(&self, filename: &str, kind: AssetKind) -> Result<PathBuf, String> {
-        self.roots.resolve(filename, kind)
+        self.roots().resolve(filename, kind)
     }
 
     /// Returns concatenated transcript text overlapping the window around
@@ -168,7 +284,7 @@ impl AppState {
     }
 
     fn resolve_transcript(&self, episode: &Episode) -> Result<PathBuf, String> {
-        self.roots
+        self.roots()
             .resolve(&episode.transcript_file, AssetKind::Transcript)
     }
 
@@ -250,20 +366,50 @@ impl AppState {
 
     /// Directory holding the Whisper transcripts (`<media>/transcripts`).
     fn transcripts_dir(&self) -> PathBuf {
-        self.roots.media_dir.join("transcripts")
+        self.roots().media_dir.join("transcripts")
     }
 
     /// Signature of every transcript file (name + size + mtime). When it does
     /// not match the stored one the index is rebuilt; unchanged files are not
     /// re-parsed on every start.
     fn courseware_file(&self) -> PathBuf {
-        self.data_dir.join("courseware.json")
+        self.data_dir().join("courseware.json")
     }
 
-    fn course_index_signature(&self, dir: &Path) -> String {
+    fn course_index_signature(&self) -> String {
         use std::collections::hash_map::DefaultHasher;
         use std::hash::{Hash, Hasher};
         let mut entries: Vec<(String, u64, u64)> = Vec::new();
+        let library = match self.library() {
+            Ok(l) => l,
+            Err(_) => return String::new(),
+        };
+        for course in &library.courses {
+            let dir = course.transcript_dir();
+            entries.push((format!("course:{}", course.id), 0, 0));
+            self.push_dir_signature(&mut entries, &dir);
+            if let Ok(meta) = std::fs::metadata(course.data_dir().join("courseware.json")) {
+                let mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                entries.push((
+                    format!("{}/courseware.json", course.id),
+                    meta.len(),
+                    mtime,
+                ));
+            }
+        }
+        entries.sort();
+        entries.push(("pipeline-version".to_string(), COURSE_INDEX_VERSION, 0));
+        let mut hasher = DefaultHasher::new();
+        entries.hash(&mut hasher);
+        format!("{:x}", hasher.finish())
+    }
+
+    fn push_dir_signature(&self, entries: &mut Vec<(String, u64, u64)>, dir: &Path) {
         if let Ok(read_dir) = std::fs::read_dir(dir) {
             for entry in read_dir.flatten() {
                 let path = entry.path();
@@ -282,49 +428,50 @@ impl AppState {
                 entries.push((name, size, mtime));
             }
         }
-        // courseware topics live in the read-only data dir, not the transcripts dir
-        if let Ok(meta) = std::fs::metadata(self.courseware_file()) {
-            let mtime = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            entries.push(("courseware.json".to_string(), meta.len(), mtime));
-        }
-        entries.sort();
-        // Bump when the *content* pipeline changes (e.g. term corrections) so an
-        // existing index is rebuilt even though the transcript files are unchanged.
-        entries.push(("pipeline-version".to_string(), COURSE_INDEX_VERSION, 0));
-        let mut hasher = DefaultHasher::new();
-        entries.hash(&mut hasher);
-        format!("{:x}", hasher.finish())
     }
 
     /// Builds the course index when the transcripts changed. Safe to call
     /// repeatedly; returns the number of (re)indexed chunks.
     pub fn ensure_course_index(&self) -> Result<usize, String> {
-        let dir = self.transcripts_dir();
-        if !dir.exists() {
-            return Ok(0);
-        }
-        let signature = self.course_index_signature(&dir);
+        let library = self.library()?;
+        let signature = self.course_index_signature();
         let store = self.open_store()?;
         if store.meta_get("course_index_signature")?.as_deref() == Some(signature.as_str())
             && store.chunk_count()? > 0
         {
             return Ok(0);
         }
-        let chunks = self.build_course_chunks(&dir)?;
-        let n = crate::retrieval::replace_index(store.conn(), &chunks)?;
+        let mut entries: Vec<(String, Vec<crate::retrieval::Chunk>)> = Vec::new();
+        for course in &library.courses {
+            let chunks = self.course_chunks(course)?;
+            if !chunks.is_empty() {
+                entries.push((course.id.clone(), chunks));
+            }
+        }
+        let n = crate::retrieval::replace_index(store.conn(), &entries)?;
         store.meta_set("course_index_signature", &signature)?;
         Ok(n)
     }
 
+    /// All retrievable passages of one course package (transcripts + courseware).
+    fn course_chunks(&self, course: &Course) -> Result<Vec<crate::retrieval::Chunk>, String> {
+        let dir = course.transcript_dir();
+        let mut out = Vec::new();
+        if dir.exists() {
+            out.extend(self.build_course_chunks(course, &dir)?);
+        }
+        out.extend(self.courseware_chunks(&course.data_dir()));
+        Ok(out)
+    }
+
     /// Reads the transcripts (one file per episode) and turns them into chunks
     /// annotated with the section/page from index.json.
-    fn build_course_chunks(&self, dir: &Path) -> Result<Vec<crate::retrieval::Chunk>, String> {
-        let index = self.load_index().ok();
+    fn build_course_chunks(
+        &self,
+        course: &Course,
+        dir: &Path,
+    ) -> Result<Vec<crate::retrieval::Chunk>, String> {
+        let index = self.load_index_at(&course.data_dir()).ok();
         let mut per_episode: std::collections::BTreeMap<String, PathBuf> =
             std::collections::BTreeMap::new();
         if let Ok(read_dir) = std::fs::read_dir(dir) {
@@ -394,14 +541,13 @@ impl AppState {
             }
             out.extend(chunks);
         }
-        out.extend(self.courseware_chunks());
         Ok(out)
     }
 
     /// Courseware topics recorded by the vision pass (`courseware.json`). These
     /// carry correctly spelled terminology, which the Whisper transcripts often
     /// miss (若当 -> 路当), so they materially improve retrieval for concepts.
-    fn courseware_chunks(&self) -> Vec<crate::retrieval::Chunk> {
+    fn courseware_chunks(&self, data_dir: &Path) -> Vec<crate::retrieval::Chunk> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Entry {
@@ -415,7 +561,7 @@ impl AppState {
             section: Option<String>,
             pdf_page: Option<i64>,
         }
-        let Ok(raw) = std::fs::read_to_string(self.courseware_file()) else {
+        let Ok(raw) = std::fs::read_to_string(data_dir.join("courseware.json")) else {
             return Vec::new();
         };
         let Ok(entries) = serde_json::from_str::<Vec<Entry>>(&raw) else {
@@ -448,13 +594,10 @@ impl AppState {
         query: &str,
         limit: usize,
     ) -> Result<Vec<crate::retrieval::SearchHit>, String> {
+        self.ensure_course_index()?;
         let store = self.open_store()?;
-        if store.chunk_count()? == 0 {
-            drop(store);
-            self.ensure_course_index()?;
-        }
-        let store = self.open_store()?;
-        crate::retrieval::search(store.conn(), query, limit)
+        let course_id = self.course().id;
+        crate::retrieval::search(store.conn(), &course_id, query, limit)
     }
 
     pub fn llm_config(&self) -> Result<LlmConfig, String> {
@@ -646,7 +789,7 @@ impl AppState {
             base_url: provider.base_url,
             auth_token: provider.auth_token,
             model: provider.model,
-            system: SYSTEM_PROMPT.to_string(),
+            system: self.system_prompt(),
             vision,
         })
     }
@@ -768,15 +911,102 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::courses::{Course, Library};
     use std::fs;
+
+    /// Builds state around a two-course library in a temp dir.
+    fn two_course_state() -> (tempfile::TempDir, AppState) {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("course-a");
+        let b = dir.path().join("course-b");
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        let lib_path = dir.path().join(crate::courses::LIBRARY_FILE);
+        let mut lib = Library::with_default_course("a", "课程A", a, dir.path().join("data-a"));
+        lib.add(Course::new("b", "课程B", b)).unwrap();
+        lib.save(&lib_path).unwrap();
+        let course = lib.active().cloned().unwrap();
+        let state = AppState::with_course(
+            course,
+            lib_path,
+            dir.path().join("app-data"),
+            dir.path().join("home"),
+        )
+        .unwrap();
+        (dir, state)
+    }
+
+    #[test]
+    fn switching_courses_swaps_the_asset_root_and_persists_the_choice() {
+        let (dir, state) = two_course_state();
+        fs::write(dir.path().join("course-b").join("book.pdf"), b"pdf").unwrap();
+
+        let under_a = dir.path().join("course-a").canonicalize().unwrap();
+        let under_b = dir.path().join("course-b").canonicalize().unwrap();
+        let before = state
+            .resolve_asset("book.pdf", crate::paths::AssetKind::Pdf)
+            .unwrap();
+        assert!(before.starts_with(&under_a), "{before:?} should be under A");
+
+        let course = state.switch_course("b").unwrap();
+        assert_eq!(course.id, "b");
+        assert_eq!(state.course().title, "课程B");
+        let after = state
+            .resolve_asset("book.pdf", crate::paths::AssetKind::Pdf)
+            .unwrap();
+        assert!(after.starts_with(&under_b), "{after:?} should be under B");
+
+        let saved = Library::load(&dir.path().join(crate::courses::LIBRARY_FILE)).unwrap().unwrap();
+        assert_eq!(saved.active_course_id, "b");
+    }
+
+    #[test]
+    fn switching_to_an_unknown_course_keeps_the_current_one() {
+        let (_dir, state) = two_course_state();
+        assert!(state.switch_course("nope").is_err());
+        assert_eq!(state.course().id, "a");
+    }
+
+    #[test]
+    fn the_active_course_cannot_be_removed() {
+        let (_dir, state) = two_course_state();
+        assert!(state.remove_course("a").is_err());
+        state.remove_course("b").unwrap();
+        assert_eq!(state.library().unwrap().courses.len(), 1);
+    }
+
+    #[test]
+    fn adding_a_course_persists_it_and_duplicates_are_refused() {
+        let (dir, state) = two_course_state();
+        let c = dir.path().join("course-c");
+        fs::create_dir_all(&c).unwrap();
+        state.add_course(Course::new("c", "课程C", c.clone())).unwrap();
+        assert_eq!(state.library().unwrap().courses.len(), 3);
+        assert!(state.add_course(Course::new("d", "重复目录", c)).is_err());
+    }
+
+    #[test]
+    fn the_system_prompt_follows_the_active_course() {
+        let (_dir, state) = two_course_state();
+        assert!(state.system_prompt().contains("课程A"));
+        state.switch_course("b").unwrap();
+        assert!(state.system_prompt().contains("课程B"));
+    }
 
     #[test]
     fn system_prompt_instructs_latex_delimiters() {
         // The renderer (markdown-it-katex) only typesets math wrapped in
         // $...$ / $$...$$. Bare commands like \alpha or \boxed{} would show as
         // raw text, so the prompt must require delimiters around all math.
-        assert!(SYSTEM_PROMPT.contains('$'), "prompt should mention $ delimiters");
-        assert!(SYSTEM_PROMPT.contains("公式") || SYSTEM_PROMPT.contains("数学"));
+        let prompt = system_prompt_for("工程矩阵理论", "周建华");
+        assert!(prompt.contains('$'), "prompt should mention $ delimiters");
+        assert!(prompt.contains("公式") || prompt.contains("数学"));
+        assert!(prompt.contains("工程矩阵理论"));
+        assert!(prompt.contains("周建华"));
+
+        let plain = system_prompt_for("大学物理", "");
+        assert!(plain.contains("大学物理"));
+        assert!(!plain.contains("授课："), "no instructor suffix when unknown");
     }
 
     const INDEX_JSON: &str = r#"{

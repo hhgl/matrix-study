@@ -184,47 +184,56 @@ pub fn match_expr(query: &str) -> String {
 
 /// Replaces the whole course index inside one transaction. Returns how many
 /// chunks were written.
-pub fn replace_index(conn: &rusqlite::Connection, chunks: &[Chunk]) -> Result<usize, String> {
+pub fn replace_index(
+    conn: &rusqlite::Connection,
+    courses: &[(String, Vec<Chunk>)],
+) -> Result<usize, String> {
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM chunks_fts", []).map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM chunks", []).map_err(|e| e.to_string())?;
+    let mut written = 0usize;
     {
         let mut insert = tx
             .prepare(
-                "INSERT INTO chunks (episode_id, t_start, t_end, section, pdf_page, text, bigrams)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO chunks (course_id, episode_id, t_start, t_end, section, pdf_page, text, bigrams)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             )
             .map_err(|e| e.to_string())?;
         let mut insert_fts = tx
             .prepare("INSERT INTO chunks_fts (rowid, bigrams) VALUES (?1, ?2)")
             .map_err(|e| e.to_string())?;
-        for chunk in chunks {
-            let bigrams = index_text(&chunk.text);
-            insert
-                .execute(rusqlite::params![
-                    chunk.episode_id,
-                    chunk.t_start,
-                    chunk.t_end,
-                    chunk.section,
-                    chunk.pdf_page,
-                    chunk.text,
-                    bigrams
-                ])
-                .map_err(|e| e.to_string())?;
-            let rowid = tx.last_insert_rowid();
-            insert_fts
-                .execute(rusqlite::params![rowid, bigrams])
-                .map_err(|e| e.to_string())?;
+        for (course_id, chunks) in courses {
+            for chunk in chunks {
+                let bigrams = index_text(&chunk.text);
+                insert
+                    .execute(rusqlite::params![
+                        course_id,
+                        chunk.episode_id,
+                        chunk.t_start,
+                        chunk.t_end,
+                        chunk.section,
+                        chunk.pdf_page,
+                        chunk.text,
+                        bigrams
+                    ])
+                    .map_err(|e| e.to_string())?;
+                let rowid = tx.last_insert_rowid();
+                insert_fts
+                    .execute(rusqlite::params![rowid, bigrams])
+                    .map_err(|e| e.to_string())?;
+                written += 1;
+            }
         }
     }
     tx.commit().map_err(|e| e.to_string())?;
-    Ok(chunks.len())
+    Ok(written)
 }
 
 /// Full-text search over the course index. Returns the best `limit` chunks with
 /// a readable snippet and a coverage score (how many query bigrams it contains).
 pub fn search(
     conn: &rusqlite::Connection,
+    course_id: &str,
     query: &str,
     limit: usize,
 ) -> Result<Vec<SearchHit>, String> {
@@ -237,13 +246,13 @@ pub fn search(
         .prepare(
             "SELECT c.episode_id, c.t_start, c.t_end, c.section, c.pdf_page, c.text
                FROM chunks_fts f JOIN chunks c ON c.id = f.rowid
-              WHERE chunks_fts MATCH ?1
+              WHERE chunks_fts MATCH ?1 AND c.course_id = ?3
               ORDER BY bm25(chunks_fts)
               LIMIT ?2",
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map(rusqlite::params![expr, limit as i64], |row| {
+        .query_map(rusqlite::params![expr, limit as i64, course_id], |row| {
             Ok(Chunk {
                 episode_id: row.get(0)?,
                 t_start: row.get(1)?,
@@ -403,8 +412,8 @@ mod tests {
                 (30.0, 60.0, "若当标准形的定义".to_string()),
             ],
         );
-        assert_eq!(replace_index(store.conn(), &chunks).unwrap(), chunks.len());
-        let hits = search(store.conn(), "满秩分解", 5).unwrap();
+        assert_eq!(replace_index(store.conn(), &[("c1".to_string(), chunks.clone())]).unwrap(), chunks.len());
+        let hits = search(store.conn(), "c1", "满秩分解", 5).unwrap();
         assert!(!hits.is_empty(), "query should hit");
         assert!(hits[0].chunk.text.contains("满秩分解"), "{:?}", hits[0]);
         assert!(hits[0].coverage > 0.5);
@@ -433,9 +442,9 @@ mod tests {
                 (30.0, 60.0, "工程应用场景举例：信号处理与数值分析".to_string()),
             ],
         );
-        replace_index(store.conn(), &chunks).unwrap();
+        replace_index(store.conn(), &[("c1".to_string(), chunks.clone())]).unwrap();
         // "工程应用有什么场景" carries noise bigrams; only the real passage may survive.
-        let hits = search(store.conn(), "工程应用有什么场景", 5).unwrap();
+        let hits = search(store.conn(), "c1", "工程应用有什么场景", 5).unwrap();
         assert!(!hits.is_empty());
         assert!(
             hits.iter().all(|h| h.chunk.text.contains("工程应用")),
@@ -450,10 +459,13 @@ mod tests {
         // Only shares the generic "工程" bigram with the question; must not be quoted.
         replace_index(
             store.conn(),
-            &chunk_segments("p01", &[(0.0, 30.0, "工程矩阵理论的课程安排".to_string())]),
+            &[(
+                "c1".to_string(),
+                chunk_segments("p01", &[(0.0, 30.0, "工程矩阵理论的课程安排".to_string())]),
+            )],
         )
         .unwrap();
-        let hits = search(store.conn(), "工程应用有什么场景", 5).unwrap();
+        let hits = search(store.conn(), "c1", "工程应用有什么场景", 5).unwrap();
         assert!(hits.is_empty(), "noise must not be quoted: {hits:?}");
     }
 
@@ -463,19 +475,48 @@ mod tests {
         let store = crate::store::SessionStore::open(dir.path().join("t.db")).unwrap();
         replace_index(
             store.conn(),
-            &chunk_segments("p13", &[(0.0, 30.0, "矩阵范数的相容性".to_string())]),
+            &[(
+                "c1".to_string(),
+                chunk_segments("p13", &[(0.0, 30.0, "矩阵范数的相容性".to_string())]),
+            )],
         )
         .unwrap();
-        assert_eq!(search(store.conn(), "范数", 5).unwrap().len(), 1);
+        assert_eq!(search(store.conn(), "c1", "范数", 5).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn search_only_returns_chunks_of_the_requested_course() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::SessionStore::open(dir.path().join("t.db")).unwrap();
+        replace_index(
+            store.conn(),
+            &[
+                (
+                    "matrix".to_string(),
+                    chunk_segments("p01", &[(0.0, 20.0, "矩阵的满秩分解".to_string())]),
+                ),
+                (
+                    "physics".to_string(),
+                    chunk_segments("p01", &[(0.0, 20.0, "矩阵力学里的满秩分解".to_string())]),
+                ),
+            ],
+        )
+        .unwrap();
+        let matrix = search(store.conn(), "matrix", "满秩分解", 5).unwrap();
+        assert_eq!(matrix.len(), 1);
+        assert!(matrix[0].chunk.text.contains("矩阵的满秩分解"));
+        let physics = search(store.conn(), "physics", "满秩分解", 5).unwrap();
+        assert_eq!(physics.len(), 1);
+        assert!(physics[0].chunk.text.contains("矩阵力学"));
     }
 
     #[test]
     fn search_with_empty_or_symbol_only_query_returns_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let store = crate::store::SessionStore::open(dir.path().join("t.db")).unwrap();
-        replace_index(store.conn(), &chunk_segments("p03", &[(0.0, 10.0, "内容".into())])).unwrap();
-        assert!(search(store.conn(), "", 5).unwrap().is_empty());
-        assert!(search(store.conn(), "？！", 5).unwrap().is_empty());
+        replace_index(store.conn(), &[("c1".to_string(), chunk_segments("p03", &[(0.0, 10.0, "内容".into())]))]).unwrap();
+        assert!(search(store.conn(), "c1", "", 5).unwrap().is_empty());
+        assert!(search(store.conn(), "c1", "？！", 5).unwrap().is_empty());
     }
 
     #[test]
@@ -483,9 +524,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = crate::store::SessionStore::open(dir.path().join("t.db")).unwrap();
         let chunks = chunk_segments("p03", &[(0.0, 10.0, "满秩分解".into())]);
-        replace_index(store.conn(), &chunks).unwrap();
-        replace_index(store.conn(), &chunks).unwrap();
-        let hits = search(store.conn(), "满秩分解", 10).unwrap();
+        replace_index(store.conn(), &[("c1".to_string(), chunks.clone())]).unwrap();
+        replace_index(store.conn(), &[("c1".to_string(), chunks.clone())]).unwrap();
+        let hits = search(store.conn(), "c1", "满秩分解", 10).unwrap();
         assert_eq!(hits.len(), 1, "no duplicate rows after rebuild");
     }
 

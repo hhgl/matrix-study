@@ -97,7 +97,7 @@ pub async fn test_llm_connection(
         base_url: target.base_url,
         auth_token: target.auth_token,
         model: target.model,
-        system: crate::service::SYSTEM_PROMPT.to_string(),
+        system: state.system_prompt(),
         vision: false,
     };
     let started = std::time::Instant::now();
@@ -368,6 +368,8 @@ pub async fn chat(
     let max_attempts = state.effective_providers().len().max(1);
 
     let (session_id, input) = prepare_turn(&state, request)?;
+    // Snapshot the course prompt: the spawned task below cannot borrow `state`.
+    let system_prompt = state.system_prompt();
     let session_for_task = session_id.clone();
     let _ = app.emit("chat://event", ChatEvent::SessionStarted { session_id });
     if !input.retrieved.is_empty() {
@@ -422,7 +424,7 @@ pub async fn chat(
                     base_url: endpoint.base_url.clone(),
                     auth_token: endpoint.auth_token.clone(),
                     model: endpoint.model.clone(),
-                    system: crate::service::SYSTEM_PROMPT.to_string(),
+                    system: system_prompt.clone(),
                     vision,
                 },
                 &input,
@@ -749,6 +751,79 @@ mod tests {
 
 /// Builds production state, honoring environment overrides for the media and
 /// data directories (useful in development).
+#[tauri::command]
+pub fn list_courses(state: State<'_, AppState>) -> Result<crate::courses::Library, String> {
+    state.library()
+}
+
+#[tauri::command]
+pub fn scan_course(path: String) -> Result<crate::courses::CourseScan, String> {
+    crate::courses::scan(std::path::Path::new(&path))
+}
+
+#[tauri::command]
+pub async fn add_course(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+    title: Option<String>,
+    instructor: Option<String>,
+) -> Result<crate::courses::Course, String> {
+    let scan = crate::courses::scan(std::path::Path::new(&path))?;
+    if !scan.is_usable() {
+        return Err("该目录里没有视频或 PDF，无法作为课程".to_string());
+    }
+    let id = course_id_from(&scan.title, &path);
+    let mut course = crate::courses::Course::new(id, title.unwrap_or_else(|| scan.title.clone()), path.clone());
+    course.instructor = instructor.unwrap_or_default();
+    let saved = state.add_course(course)?;
+    rebuild_index_in_background(&app);
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn switch_course(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<crate::courses::Course, String> {
+    let course = state.switch_course(&id)?;
+    rebuild_index_in_background(&app);
+    Ok(course)
+}
+
+#[tauri::command]
+pub fn remove_course(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.remove_course(&id)
+}
+
+/// Stable, filesystem-safe id from the course title (plus a hash of the path so
+/// two courses with the same title can coexist).
+fn course_id_from(title: &str, path: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut hasher);
+    let slug: String = title
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .take(12)
+        .collect();
+    format!("{}-{:04x}", if slug.is_empty() { "course" } else { &slug }, hasher.finish() as u16)
+}
+
+/// Rebuilds the (multi-course) search index without blocking the command.
+fn rebuild_index_in_background(app: &AppHandle) {
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = handle.state::<AppState>();
+        match state.ensure_course_index() {
+            Ok(0) => eprintln!("[course-index] up to date"),
+            Ok(n) => eprintln!("[course-index] rebuilt {n} chunks"),
+            Err(e) => eprintln!("[course-index] failed: {e}"),
+        }
+    });
+}
+
 pub fn build_state(app: &AppHandle) -> Result<AppState, String> {
     let media_dir = std::env::var("MATRIX_STUDY_MEDIA_DIR")
         .unwrap_or_else(|_| DEFAULT_MEDIA_DIR.to_string());
@@ -772,10 +847,16 @@ pub fn build_state(app: &AppHandle) -> Result<AppState, String> {
     let home = dirs::home_dir()
         .ok_or_else(|| "cannot resolve home directory".to_string())?;
 
-    Ok(AppState::with_media_server(
-        media_dir,
+    let library_path = app_data_dir.join(crate::courses::LIBRARY_FILE);
+    let library = crate::courses::load_or_migrate(
+        &library_path,
+        std::path::PathBuf::from(media_dir),
         data_dir,
-        app_data_dir,
-        home,
-    )?)
+        "工程矩阵理论",
+    )?;
+    let course = library
+        .active()
+        .cloned()
+        .ok_or_else(|| "library has no active course".to_string())?;
+    AppState::with_course(course, library_path, app_data_dir, home)
 }

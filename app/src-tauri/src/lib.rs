@@ -1,6 +1,7 @@
 mod catalog;
 mod ccs;
 mod corrections;
+mod courses;
 mod compaction;
 mod history;
 mod commands;
@@ -59,7 +60,12 @@ pub fn run() {
             commands::list_models,
             commands::select_model,
             commands::test_llm_connection,
-            commands::load_transcript_lines
+            commands::load_transcript_lines,
+            commands::list_courses,
+            commands::scan_course,
+            commands::add_course,
+            commands::switch_course,
+            commands::remove_course
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -95,8 +95,12 @@ impl SessionStore {
             .map_err(e)?;
         if version == 0 {
             migrate(&conn)?;
+            migrate_v3(&conn)?;
         } else if version == 1 {
             migrate_v2(&conn)?;
+            migrate_v3(&conn)?;
+        } else if version == 2 {
+            migrate_v3(&conn)?;
         } else if version != SCHEMA_VERSION {
             return Err(format!(
                 "unsupported schema version {version} (expected {SCHEMA_VERSION})"
@@ -434,6 +438,21 @@ fn next_stamp(conn: &Connection) -> Result<i64, String> {
 
 /// v2: course-material search index (chunks + FTS5 over bigrams) and a tiny
 /// key/value table for the index source signature.
+/// v3: chunks belong to a course package, so switching courses can still
+/// search the right material.
+fn migrate_v3(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        r#"
+        BEGIN;
+        ALTER TABLE chunks ADD COLUMN course_id TEXT NOT NULL DEFAULT '';
+        CREATE INDEX IF NOT EXISTS chunks_course ON chunks(course_id);
+        PRAGMA user_version = 3;
+        COMMIT;
+        "#,
+    )
+    .map_err(e)
+}
+
 fn migrate_v2(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         r#"

@@ -1,0 +1,472 @@
+//! Course packages: one directory carries everything about one course
+//! (videos, optional PDF, transcripts, index.json), plus the app-level
+//! `library.json` that lists them and remembers the active one.
+
+use crate::paths::MediaRoots;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+pub const COURSE_FILE: &str = "course.json";
+pub const LIBRARY_FILE: &str = "library.json";
+const VIDEO_EXTS: &[&str] = &["mp4", "mkv", "mov", "webm", "m4v"];
+
+/// One course package.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Course {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub instructor: String,
+    /// Package root: videos and the PDF live here.
+    pub path: PathBuf,
+    /// Where `index.json`/`courseware.json` live; defaults to `<path>/data`.
+    #[serde(default)]
+    pub data_dir: Option<PathBuf>,
+    /// Whisper transcripts; defaults to `<path>/transcripts`.
+    #[serde(default)]
+    pub transcript_dir: Option<PathBuf>,
+    /// PDF page = printed page + offset (calibration for jumping).
+    #[serde(default)]
+    pub page_offset: i64,
+}
+
+impl Course {
+    pub fn new(id: impl Into<String>, title: impl Into<String>, path: impl Into<PathBuf>) -> Self {
+        Course {
+            id: id.into(),
+            title: title.into(),
+            instructor: String::new(),
+            path: path.into(),
+            data_dir: None,
+            transcript_dir: None,
+            page_offset: 0,
+        }
+    }
+
+    pub fn data_dir(&self) -> PathBuf {
+        self.data_dir
+            .clone()
+            .unwrap_or_else(|| self.path.join("data"))
+    }
+
+    pub fn transcript_dir(&self) -> PathBuf {
+        self.transcript_dir
+            .clone()
+            .unwrap_or_else(|| self.path.join("transcripts"))
+    }
+
+    /// Asset root for video/PDF resolution.
+    pub fn roots(&self) -> MediaRoots {
+        MediaRoots::new(self.path.clone())
+    }
+}
+
+/// The app-level list of course packages.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Library {
+    pub active_course_id: String,
+    #[serde(default)]
+    pub courses: Vec<Course>,
+}
+
+impl Library {
+    /// The migration path: the pre-course-package build of the app had exactly
+    /// one course, whose media dir and data dir were injected. Wrap those as the
+    /// first package so behaviour does not change on upgrade.
+    pub fn with_default_course(
+        id: &str,
+        title: &str,
+        media_dir: PathBuf,
+        data_dir: PathBuf,
+    ) -> Self {
+        let mut course = Course::new(id, title, media_dir);
+        course.data_dir = Some(data_dir);
+        Library {
+            active_course_id: id.to_string(),
+            courses: vec![course],
+        }
+    }
+
+    pub fn load(path: &Path) -> Result<Option<Self>, String> {
+        match std::fs::read_to_string(path) {
+            Ok(raw) => serde_json::from_str(&raw)
+                .map(Some)
+                .map_err(|e| format!("invalid library.json: {e}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("cannot read library.json: {e}")),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let raw = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        std::fs::write(path, raw).map_err(|e| format!("cannot write library.json: {e}"))
+    }
+
+    pub fn active(&self) -> Option<&Course> {
+        self.courses
+            .iter()
+            .find(|c| c.id == self.active_course_id)
+            .or_else(|| self.courses.first())
+    }
+
+    pub fn switch(&mut self, id: &str) -> Result<(), String> {
+        if self.courses.iter().any(|c| c.id == id) {
+            self.active_course_id = id.to_string();
+            Ok(())
+        } else {
+            Err(format!("unknown course id: {id}"))
+        }
+    }
+
+    pub fn add(&mut self, mut course: Course) -> Result<(), String> {
+        if course.id.trim().is_empty() {
+            return Err("course id must not be empty".to_string());
+        }
+        if self.courses.iter().any(|c| c.id == course.id) {
+            return Err(format!("course id already exists: {}", course.id));
+        }
+        if let Some(existing) = self
+            .courses
+            .iter()
+            .find(|c| same_path(&c.path, &course.path))
+        {
+            return Err(format!("该目录已经作为课程「{}」添加过了", existing.title));
+        }
+        if course.title.trim().is_empty() {
+            course.title = course
+                .path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| course.id.clone());
+        }
+        if course.id.trim().len() > 60 {
+            course.id = course.id.chars().take(60).collect();
+        }
+        self.courses.push(course.clone());
+        if self.active().is_none() {
+            self.active_course_id = course.id;
+        }
+        Ok(())
+    }
+
+    pub fn remove(&mut self, id: &str) -> Result<(), String> {
+        let before = self.courses.len();
+        self.courses.retain(|c| c.id != id);
+        if self.courses.len() == before {
+            return Err(format!("unknown course id: {id}"));
+        }
+        if self.active_course_id == id {
+            self.active_course_id = self
+                .courses
+                .first()
+                .map(|c| c.id.clone())
+                .unwrap_or_default();
+        }
+        Ok(())
+    }
+}
+
+/// Loads `library.json`, or migrates a single-course install into one on first
+/// run (the pre-course-package build shipped exactly one course).
+pub fn load_or_migrate(
+    library_path: &Path,
+    media_dir: PathBuf,
+    data_dir: PathBuf,
+    title: &str,
+) -> Result<Library, String> {
+    if let Some(lib) = Library::load(library_path)? {
+        if lib.active().is_some() {
+            return Ok(lib);
+        }
+    }
+    let lib = Library::with_default_course(DEFAULT_ID, title, media_dir, data_dir);
+    lib.save(library_path)?;
+    Ok(lib)
+}
+
+/// Id of the migrated single-course package.
+pub const DEFAULT_ID: &str = "matrix-theory";
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    let ca = a.canonicalize().unwrap_or_else(|_| a.to_path_buf());
+    let cb = b.canonicalize().unwrap_or_else(|_| b.to_path_buf());
+    ca == cb
+}
+
+/// What a directory offers — shown in the "add course" preview so the user can
+/// see what will work (videos, PDF, transcripts, index) before committing.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CourseScan {
+    pub path: String,
+    pub title: String,
+    pub videos: Vec<String>,
+    pub pdf: Option<String>,
+    pub transcript_files: usize,
+    pub has_index: bool,
+    pub has_courseware: bool,
+}
+
+impl CourseScan {
+    pub fn is_usable(&self) -> bool {
+        !self.videos.is_empty() || self.pdf.is_some()
+    }
+}
+
+/// Scans a directory to see whether it can become a course package.
+pub fn scan(path: &Path) -> Result<CourseScan, String> {
+    if !path.is_dir() {
+        return Err(format!("目录不存在: {}", path.display()));
+    }
+    let mut videos: Vec<String> = Vec::new();
+    let mut pdf: Option<String> = None;
+    for entry in std::fs::read_dir(path).map_err(|e| format!("读取目录失败: {e}"))?.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        if VIDEO_EXTS.contains(&ext.as_str()) {
+            videos.push(name);
+        } else if ext == "pdf" && pdf.is_none() {
+            pdf = Some(name);
+        }
+    }
+    videos.sort();
+
+    let transcript_dir = path.join("transcripts");
+    let transcript_files = std::fs::read_dir(&transcript_dir)
+        .map(|d| {
+            d.flatten()
+                .filter(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .ends_with("_result.json")
+                })
+                .count()
+        })
+        .unwrap_or(0);
+
+    let data = path.join("data");
+    let has_index = data.join("index.json").is_file();
+    let has_courseware = data.join("courseware.json").is_file();
+
+    let title = std::fs::read_to_string(path.join(COURSE_FILE))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Course>(&raw).ok())
+        .map(|c| c.title)
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| {
+            path.file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "新课程".to_string())
+        });
+
+    Ok(CourseScan {
+        path: path.to_string_lossy().to_string(),
+        title,
+        videos,
+        pdf,
+        transcript_files,
+        has_index,
+        has_courseware,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
+
+    #[test]
+    fn library_roundtrips_through_disk() {
+        let dir = tmp();
+        let path = dir.path().join(LIBRARY_FILE);
+        let mut lib = Library::with_default_course(
+            "matrix",
+            "工程矩阵理论",
+            dir.path().join("media"),
+            dir.path().join("data"),
+        );
+        lib.add(Course::new("physics", "大学物理", dir.path().join("phys")))
+            .unwrap();
+        lib.switch("physics").unwrap();
+        lib.save(&path).unwrap();
+
+        let back = Library::load(&path).unwrap().expect("library exists");
+        assert_eq!(back, lib);
+        assert_eq!(back.active().unwrap().id, "physics");
+    }
+
+    #[test]
+    fn load_returns_none_when_missing() {
+        let dir = tmp();
+        assert!(Library::load(&dir.path().join(LIBRARY_FILE)).unwrap().is_none());
+    }
+
+    #[test]
+    fn migration_creates_one_course_with_pinned_data_dir() {
+        let dir = tmp();
+        let lib = Library::with_default_course(
+            "matrix-theory",
+            "工程矩阵理论",
+            dir.path().join("media"),
+            dir.path().join("legacy-data"),
+        );
+        let course = lib.active().unwrap();
+        assert_eq!(course.path, dir.path().join("media"));
+        assert_eq!(course.data_dir(), dir.path().join("legacy-data"));
+        assert_eq!(course.transcript_dir(), dir.path().join("media/transcripts"));
+    }
+
+    #[test]
+    fn switching_to_an_unknown_course_is_an_error() {
+        let mut lib = Library::with_default_course(
+            "a",
+            "A",
+            PathBuf::from("/tmp/a"),
+            PathBuf::from("/tmp/a/data"),
+        );
+        assert!(lib.switch("nope").is_err());
+        assert_eq!(lib.active_course_id, "a");
+    }
+
+    #[test]
+    fn adding_duplicates_by_id_or_path_is_refused() {
+        let dir = tmp();
+        let mut lib = Library::with_default_course(
+            "a",
+            "A",
+            dir.path().join("media"),
+            dir.path().join("data"),
+        );
+        lib.add(Course::new("a", "dup", dir.path().join("other"))).unwrap_err();
+        lib.add(Course::new("b", "same dir", dir.path().join("media"))).unwrap_err();
+        lib.add(Course::new("b", "new", dir.path().join("media2"))).unwrap();
+        assert_eq!(lib.courses.len(), 2);
+    }
+
+    #[test]
+    fn removing_the_active_course_selects_another_one() {
+        let dir = tmp();
+        let mut lib = Library::with_default_course(
+            "a",
+            "A",
+            dir.path().join("m1"),
+            dir.path().join("d1"),
+        );
+        lib.add(Course::new("b", "B", dir.path().join("m2"))).unwrap();
+        lib.switch("b").unwrap();
+        lib.remove("b").unwrap();
+        assert_eq!(lib.active_course_id, "a");
+        assert!(lib.remove("b").is_err());
+    }
+
+    #[test]
+    fn scan_reports_what_a_directory_offers() {
+        let dir = tmp();
+        std::fs::write(dir.path().join("p01.mp4"), b"x").unwrap();
+        std::fs::write(dir.path().join("p02.mp4"), b"x").unwrap();
+        std::fs::write(dir.path().join("book.pdf"), b"x").unwrap();
+        std::fs::write(dir.path().join("notes.txt"), b"x").unwrap();
+        std::fs::create_dir_all(dir.path().join("transcripts")).unwrap();
+        std::fs::write(dir.path().join("transcripts/p01_result.json"), b"{}").unwrap();
+        std::fs::create_dir_all(dir.path().join("data")).unwrap();
+        std::fs::write(dir.path().join("data/index.json"), b"{}").unwrap();
+
+        let s = scan(dir.path()).unwrap();
+        assert_eq!(s.videos, vec!["p01.mp4", "p02.mp4"]);
+        assert_eq!(s.pdf.as_deref(), Some("book.pdf"));
+        assert_eq!(s.transcript_files, 1);
+        assert!(s.has_index);
+        assert!(!s.has_courseware);
+        assert!(s.is_usable());
+        assert_eq!(s.title, dir.path().file_name().unwrap().to_string_lossy());
+    }
+
+    #[test]
+    fn load_or_migrate_creates_a_default_library_once() {
+        let dir = tmp();
+        let lib_path = dir.path().join(LIBRARY_FILE);
+        let lib = load_or_migrate(
+            &lib_path,
+            dir.path().join("media"),
+            dir.path().join("data"),
+            "工程矩阵理论",
+        )
+        .unwrap();
+        assert_eq!(lib.courses.len(), 1);
+        assert_eq!(lib.active_course_id, DEFAULT_ID);
+        assert!(lib_path.is_file(), "migration must persist the library");
+
+        // Second call reads the file instead of re-creating it.
+        let again = load_or_migrate(
+            &lib_path,
+            dir.path().join("other-media"),
+            dir.path().join("other-data"),
+            "别的课",
+        )
+        .unwrap();
+        assert_eq!(again, lib);
+    }
+
+    #[test]
+    fn load_or_migrate_replaces_an_empty_library() {
+        let dir = tmp();
+        let lib_path = dir.path().join(LIBRARY_FILE);
+        let empty = Library {
+            active_course_id: String::new(),
+            courses: Vec::new(),
+        };
+        empty.save(&lib_path).unwrap();
+        let lib = load_or_migrate(
+            &lib_path,
+            dir.path().join("media"),
+            dir.path().join("data"),
+            "工程矩阵理论",
+        )
+        .unwrap();
+        assert_eq!(lib.courses.len(), 1);
+    }
+
+    #[test]
+    fn scan_prefers_the_title_from_course_json() {
+        let dir = tmp();
+        std::fs::write(dir.path().join("p01.mp4"), b"x").unwrap();
+        std::fs::write(
+            dir.path().join(COURSE_FILE),
+            r#"{"id":"x","title":"高等数学","path":"/tmp/x"}"#,
+        )
+        .unwrap();
+        let s = scan(dir.path()).unwrap();
+        assert_eq!(s.title, "高等数学");
+    }
+
+    #[test]
+    fn scan_of_a_missing_directory_fails() {
+        let dir = tmp();
+        assert!(scan(&dir.path().join("nope")).is_err());
+    }
+
+    #[test]
+    fn scan_of_an_empty_directory_is_not_usable() {
+        let dir = tmp();
+        let s = scan(dir.path()).unwrap();
+        assert!(!s.is_usable());
+        assert!(s.videos.is_empty());
+        assert!(s.pdf.is_none());
+    }
+}
