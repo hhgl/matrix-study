@@ -1018,6 +1018,7 @@ pub async fn import_ocw(
     title: Option<String>,
     with_videos: Option<bool>,
     transcribe: Option<bool>,
+    bilibili: Option<String>,
 ) -> Result<crate::courses::Course, String> {
     let html = crate::ocw::fetch_page(&url, proxy.as_deref()).await?;
     let page = crate::ocw::parse_course(&html, &url)?;
@@ -1068,7 +1069,73 @@ pub async fn import_ocw(
         ..page
     };
     let mut videos: Vec<crate::ocw::LectureVideo> = Vec::new();
-    if with_videos.unwrap_or(false) && !kept.lectures.is_empty() {
+    let bilibili_url = bilibili
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    if let Some(bilibili_url) = bilibili_url {
+        // Bilibili mirrors the same lectures (e.g. BV1v94y1x7gx for the NYCU
+        // course) and downloads without a proxy, which is much faster than
+        // YouTube here. Subtitles still come from YouTube/Whisper afterwards.
+        let probe_url = bilibili_url.clone();
+        let preview = tauri::async_runtime::spawn_blocking(move || {
+            crate::bilibili::probe(&probe_url)
+        })
+        .await
+        .map_err(|e| format!("解析 B 站视频失败：{e}"))??;
+        let total_videos = preview.episodes.len();
+        let _ = app.emit(
+            "ocw-progress",
+            serde_json::json!({
+                "stage": "video",
+                "done": 0,
+                "total": total_videos,
+                "detail": format!("从 B 站下载 {} 讲", total_videos),
+            }),
+        );
+        let download_dir = dir.clone();
+        let download_url = bilibili_url.clone();
+        let handle = app.clone();
+        let mut last_percent = 0.0f64;
+        let downloaded = tauri::async_runtime::spawn_blocking(move || {
+            crate::bilibili::download(&download_url, &download_dir, true, |percent| {
+                if percent - last_percent >= 5.0 {
+                    last_percent = percent;
+                    let _ = handle.emit(
+                        "ocw-progress",
+                        serde_json::json!({
+                            "stage": "video",
+                            "done": 0,
+                            "total": total_videos,
+                            "detail": format!("B 站下载 {}%", percent.round() as i64),
+                        }),
+                    );
+                }
+            })
+        })
+        .await
+        .map_err(|e| format!("B 站下载失败：{e}"))??;
+        let _ = downloaded;
+        for (index, episode) in preview.episodes.iter().enumerate() {
+            let prefix = format!("p{:02} - ", index + 1);
+            let file = std::fs::read_dir(&dir)
+                .map_err(|e| format!("无法读取课程目录：{e}"))?
+                .filter_map(|entry| entry.ok())
+                .map(|entry| entry.file_name().to_string_lossy().to_string())
+                .find(|name| name.starts_with(&prefix) && name.ends_with(".mp4"))
+                .unwrap_or_default();
+            let title = kept
+                .lectures
+                .get(index)
+                .map(|lecture| lecture.title.clone())
+                .unwrap_or_else(|| episode.title.clone());
+            videos.push(crate::ocw::LectureVideo {
+                title,
+                file,
+                duration_sec: episode.duration_sec,
+                transcript_file: String::new(),
+            });
+        }
+    } else if with_videos.unwrap_or(false) && !kept.lectures.is_empty() {
         let total_videos = kept.lectures.len();
         for (index, lecture) in kept.lectures.iter().enumerate() {
             let _ = app.emit(

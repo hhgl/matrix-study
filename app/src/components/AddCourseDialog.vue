@@ -50,6 +50,7 @@ const ocwDone = ref(0);
 const ocwTotal = ref(0);
 const ocwWithVideos = ref(true);
 const ocwTranscribe = ref(true);
+const ocwBilibili = ref("");
 const adding = ref(false);
 const error = ref("");
 
@@ -84,6 +85,7 @@ watch(
     ocwTotal.value = 0;
     ocwWithVideos.value = true;
     ocwTranscribe.value = true;
+    ocwBilibili.value = "";
   },
 );
 
@@ -292,6 +294,7 @@ async function importOcwCourse() {
       ocwTitle.value.trim() || null,
       ocwWithVideos.value,
       ocwTranscribe.value,
+      ocwBilibili.value,
     );
     emit("added", course);
   } catch (e) {
@@ -515,9 +518,24 @@ async function submit() {
             :disabled="ocwImporting"
           />
         </div>
+        <div class="row">
+          <input
+            v-model="ocwBilibili"
+            type="text"
+            spellcheck="false"
+            placeholder="B 站镜像链接（可选，如 https://www.bilibili.com/video/BV…；填了就从 B 站下载视频，比 YouTube 快）"
+            data-role="ocw-bilibili"
+            :disabled="ocwImporting"
+          />
+        </div>
         <label class="check">
-          <input v-model="ocwWithVideos" type="checkbox" data-role="ocw-videos" :disabled="ocwImporting" />
-          <span>同时下载全部视频（用 yt-dlp，需要代理；十几讲通常几个 GB）</span>
+          <input
+            v-model="ocwWithVideos"
+            type="checkbox"
+            data-role="ocw-videos"
+            :disabled="ocwImporting || !!ocwBilibili.trim()"
+          />
+          <span>同时从 YouTube 下载全部视频（未填 B 站链接时生效；需要代理）</span>
         </label>
         <label class="check">
           <input v-model="ocwTranscribe" type="checkbox" data-role="ocw-transcribe" :disabled="ocwImporting" />

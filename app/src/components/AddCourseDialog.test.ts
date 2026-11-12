@@ -92,6 +92,7 @@ let pinia: ReturnType<typeof createPinia>;
 beforeEach(() => {
   pinia = createPinia();
   setActivePinia(pinia);
+  localStorage.clear();
   openFolder.mockReset().mockResolvedValue("/media/physics");
   listCourses.mockReset().mockResolvedValue({ activeCourseId: "", courses: [] });
   scanCourse.mockReset().mockResolvedValue(SCAN);
@@ -307,6 +308,7 @@ describe("AddCourseDialog", () => {
       "通訊高等機率",
       true,
       true,
+      "",
     );
     expect(w.emitted("added")?.[0]).toEqual([{ ...COURSE, title: "OCW 课程" }]);
 
@@ -320,6 +322,27 @@ describe("AddCourseDialog", () => {
       "通訊高等機率",
       false,
       true,
+      "",
+    );
+  });
+
+  it("downloads the videos from a Bilibili mirror when one is given", async () => {
+    const w = mountDialog();
+    await w.find("[data-role='ocw-url']").setValue("https://ocw.example/?p=9");
+    await w.find("[data-action='probe-ocw']").trigger("click");
+    await flushPromises();
+    importOcw.mockResolvedValue(COURSE);
+    await w.find("[data-role='ocw-bilibili']").setValue("https://www.bilibili.com/video/BV1v94y1x7gx");
+    await w.find("[data-action='import-ocw']").trigger("click");
+    await flushPromises();
+    expect(importOcw).toHaveBeenLastCalledWith(
+      "https://ocw.example/?p=9",
+      null,
+      "",
+      "通訊高等機率",
+      true,
+      true,
+      "https://www.bilibili.com/video/BV1v94y1x7gx",
     );
   });
 
