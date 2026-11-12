@@ -438,6 +438,11 @@ impl AppState {
     /// repeatedly; returns the number of (re)indexed chunks.
     pub fn ensure_course_index(&self) -> Result<usize, String> {
         let library = self.library()?;
+        // Every course needs an index before the frontend can render it, even
+        // when the chunk index is already up to date.
+        for course in &library.courses {
+            self.ensure_placeholder_index(course);
+        }
         let signature = self.course_index_signature();
         let store = self.open_store()?;
         if store.meta_get("course_index_signature")?.as_deref() == Some(signature.as_str())
@@ -447,22 +452,6 @@ impl AppState {
         }
         let mut entries: Vec<(String, Vec<crate::retrieval::Chunk>)> = Vec::new();
         for course in &library.courses {
-            // Courses added without chapter data get a one-chapter placeholder
-            // index, so the tree and video list work out of the box.
-            if !course.data_dir().join("index.json").is_file() {
-                match crate::courses::write_placeholder_index(
-                    &course.path,
-                    &course.title,
-                    &course.instructor,
-                ) {
-                    Ok(true) => eprintln!(
-                        "[courses] wrote placeholder index for {}",
-                        course.path.display()
-                    ),
-                    Ok(false) => {}
-                    Err(e) => eprintln!("[courses] placeholder index failed: {e}"),
-                }
-            }
             let chunks = self.course_chunks(course)?;
             if !chunks.is_empty() {
                 entries.push((course.id.clone(), chunks));
@@ -471,6 +460,26 @@ impl AppState {
         let n = crate::retrieval::replace_index(store.conn(), &entries)?;
         store.meta_set("course_index_signature", &signature)?;
         Ok(n)
+    }
+
+    /// Courses added without chapter data get a one-chapter placeholder index,
+    /// so the tree and video list work out of the box.
+    fn ensure_placeholder_index(&self, course: &Course) {
+        if course.data_dir().join("index.json").is_file() {
+            return;
+        }
+        match crate::courses::write_placeholder_index(
+            &course.path,
+            &course.title,
+            &course.instructor,
+        ) {
+            Ok(true) => eprintln!(
+                "[courses] wrote placeholder index for {}",
+                course.path.display()
+            ),
+            Ok(false) => {}
+            Err(e) => eprintln!("[courses] placeholder index failed: {e}"),
+        }
     }
 
     /// All retrievable passages of one course package (transcripts + courseware).
