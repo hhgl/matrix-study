@@ -384,6 +384,9 @@ async fn post_messages(
         "model": ep.model,
         "max_tokens": max_tokens,
         "system": system,
+        // One-shot helpers (summaries, frame analysis) want the answer, not a
+        // reasoning trace: measured 69s -> 8s on a 720p board photo.
+        "thinking": { "type": "disabled" },
         "messages": [ { "role": "user", "content": content } ],
     });
     let client = reqwest::Client::builder()
@@ -502,6 +505,70 @@ mod tests {
 
     fn body(input: &ChatInput, vision: bool) -> Value {
         build_request_body("ark-code-latest", "You are a TA.", input, vision).unwrap()
+    }
+
+    /// Minimal one-shot server that records the JSON body it was posted.
+    async fn spawn_capturing_server(reply: String) -> (String, tokio::sync::oneshot::Receiver<Value>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+            let mut reader = tokio::io::BufReader::new(&mut socket);
+            let mut content_length = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    break;
+                }
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(rest) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    content_length = rest.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0u8; content_length];
+            reader.read_exact(&mut body).await.unwrap();
+            let _ = tx.send(serde_json::from_slice(&body).unwrap_or(Value::Null));
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                reply.len(),
+                reply
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            socket.flush().await.unwrap();
+            let _ = socket.shutdown().await;
+        });
+        (format!("http://{addr}"), rx)
+    }
+
+    #[tokio::test]
+    async fn one_shot_requests_send_the_image_without_a_reasoning_trace() {
+        let reply = serde_json::json!({
+            "content": [{ "type": "text", "text": "{\"title\":\"t\",\"summary\":\"\",\"steps\":[],\"symbols\":[],\"result\":\"\",\"confidence\":\"high\"}" }]
+        })
+        .to_string();
+        let (base_url, captured) = spawn_capturing_server(reply).await;
+        let ep = ChatEndpoint {
+            base_url,
+            auth_token: "token".into(),
+            model: "ark-code-latest".into(),
+            system: String::new(),
+            vision: true,
+        };
+        let image = Image {
+            media_type: "image/png".into(),
+            data_base64: "aGVsbG8=".into(),
+        };
+        let out = complete_with_images(&ep, "system", "look", &[image], 100).await.unwrap();
+        assert!(out.contains("title"));
+
+        let sent = captured.await.unwrap();
+        assert_eq!(sent["thinking"]["type"], "disabled");
+        assert_eq!(sent["messages"][0]["content"][0]["type"], "image");
+        assert_eq!(sent["messages"][0]["content"][1]["type"], "text");
     }
 
     #[test]

@@ -56,6 +56,9 @@ interface State {
   error: string;
   /** When true (default), questions auto-include a ±2 min transcript window. */
   autoContext: boolean;
+  /** Composer text. Lives in the store so other panes (e.g. a derivation card)
+   *  can prefill a follow-up question. */
+  draft: string;
   /** Images captured from PDF box-select, attached to the next send(). */
   pendingImages: ChatImage[];
   backend: ChatBackend;
@@ -86,6 +89,7 @@ export const useChatStore = defineStore("chat", {
     streaming: false,
     error: "",
     autoContext: true,
+    draft: "",
     pendingImages: [],
     backend: defaultBackend(),
     playback: () => ({ episodeId: "", currentTime: 0 }),
@@ -100,6 +104,10 @@ export const useChatStore = defineStore("chat", {
     /** Supplies a getter for the current episode/time from the linkage store. */
     setPlayback(fn: () => PlaybackSnapshot) {
       this.playback = fn;
+    },
+    /** Prefills the composer (used by "ask about this derivation"). */
+    setDraft(text: string) {
+      this.draft = text;
     },
     /** Adds an image to the queue that will attach to the next send(). */
     addPendingImage(image: ChatImage) {

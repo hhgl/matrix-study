@@ -8,7 +8,7 @@ import type { Index } from "../lib/segmentQuery";
 
 export type { Index };
 
-export type AssetKind = "pdf" | "video" | "transcript";
+export type AssetKind = "pdf" | "video" | "transcript" | "derivation";
 
 export interface LlmConfig {
   providerName: string;
@@ -391,4 +391,59 @@ export async function onAutoChapters(
   handler: (event: AutoChaptersEvent) => void,
 ): Promise<UnlistenFn> {
   return listen<AutoChaptersEvent>("auto-chapters", (e) => handler(e.payload));
+}
+
+// ---- captured frames → structured derivations -----------------------------
+
+export interface DerivationStep {
+  text: string;
+  latex: string;
+}
+
+export interface DerivationSymbol {
+  name: string;
+  meaning: string;
+}
+
+export interface Derivation {
+  id: string;
+  courseId: string;
+  episodeId: string;
+  videoTime: number;
+  section: string | null;
+  pdfPage: number | null;
+  /** Relative to the course directory: `data/derivations/<id>.png`. */
+  imagePath: string;
+  imageFingerprint: string;
+  title: string;
+  summary: string;
+  steps: DerivationStep[];
+  symbols: DerivationSymbol[];
+  result: string;
+  confidence: "high" | "medium" | "low";
+  model: string;
+  createdAt: number;
+}
+
+export interface AnalyzeFrameInput {
+  courseId: string;
+  episodeId: string;
+  videoTime: number;
+  /** PNG bytes as base64 (no data: prefix). */
+  imageBase64: string;
+}
+
+export function analyzeFrame(input: AnalyzeFrameInput): Promise<Derivation> {
+  return invoke<Derivation>("analyze_frame", { ...input });
+}
+
+export function listDerivations(
+  courseId?: string,
+  limit?: number,
+): Promise<Derivation[]> {
+  return invoke<Derivation[]>("list_derivations", { courseId, limit });
+}
+
+export function deleteDerivation(id: string): Promise<void> {
+  return invoke<void>("delete_derivation", { id });
 }

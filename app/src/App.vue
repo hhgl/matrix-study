@@ -7,14 +7,16 @@ import { useIndexStore } from "./stores/index";
 import { useLinkageStore } from "./stores/linkage";
 import { useChatStore } from "./stores/chat";
 import { useCoursesStore } from "./stores/courses";
+import { useDerivationsStore } from "./stores/derivations";
 import { useSplitLayout } from "./composables/useSplitLayout";
 import IndexTree from "./components/IndexTree.vue";
 import PdfViewer from "./components/PdfViewer.vue";
 import VideoPlayer from "./components/VideoPlayer.vue";
 import ChatPanel from "./components/ChatPanel.vue";
+import DerivationPanel from "./components/DerivationPanel.vue";
 import Divider from "./components/Divider.vue";
 import EpisodePicker from "./components/EpisodePicker.vue";
-import type { Citation } from "./api";
+import type { Citation, Derivation } from "./api";
 import ModelPicker from "./components/ModelPicker.vue";
 import CourseSwitcher from "./components/CourseSwitcher.vue";
 import AddCourseDialog from "./components/AddCourseDialog.vue";
@@ -34,6 +36,7 @@ const indexStore = useIndexStore();
 const linkage = useLinkageStore();
 const chat = useChatStore();
 const courses = useCoursesStore();
+const derivations = useDerivationsStore();
 const layout = useSplitLayout();
 
 // Background chapter generation for courses added without chapter data; the
@@ -245,10 +248,60 @@ async function captureVideoFrame() {
     const dataBase64 = await blobToBase64(blob);
     chat.addPendingImage({ mediaType: "image/png", dataBase64 });
     trace("video frame captured and queued for chat");
+    const episodeId = linkage.currentEpisodeId;
+    if (episodeId) {
+      void analyzeCapturedFrame(episodeId, linkage.currentTime, dataBase64);
+    }
   } catch (e) {
     cropError.value = `视频截图失败: ${e instanceof Error ? e.message : String(e)}`;
     reportError("video", cropError.value);
   }
+}
+
+// Middle-pane tabs: the textbook and the derivations read from captured
+// frames. Both stay mounted (v-show) so switching back does not reload the
+// PDF or lose scroll state.
+const centerTab = ref<"pdf" | "derivations">("pdf");
+const lastCapture = ref<{
+  episodeId: string;
+  videoTime: number;
+  imageBase64: string;
+} | null>(null);
+
+async function analyzeCapturedFrame(episodeId: string, videoTime: number, imageBase64: string) {
+  lastCapture.value = { episodeId, videoTime, imageBase64 };
+  centerTab.value = "derivations";
+  await derivations.analyze({
+    courseId: courses.active?.id ?? "",
+    episodeId,
+    videoTime,
+    imageBase64,
+  });
+}
+
+function retryDerivation() {
+  const capture = lastCapture.value;
+  if (!capture) return;
+  void analyzeCapturedFrame(capture.episodeId, capture.videoTime, capture.imageBase64);
+}
+
+function onDerivationJump(videoTime: number, pdfPage: number | null) {
+  const episodeId = linkage.currentEpisodeId;
+  if (!episodeId) return;
+  linkage.jumpTo(episodeId, videoTime, pdfPage ?? undefined);
+}
+
+function askAboutDerivation(derivation: Derivation) {
+  const lines: string[] = [`关于这张截图里的推导「${derivation.title}」：`];
+  if (derivation.steps.length > 0) {
+    derivation.steps.forEach((step, index) => {
+      const formula = step.latex ? ` $${step.latex}$` : "";
+      lines.push(`${index + 1}. ${step.text}${formula}`);
+    });
+  }
+  if (derivation.result) lines.push(`结论：$${derivation.result}$`);
+  lines.push("", "请解释一下这一步为什么成立？");
+  chat.setDraft(lines.join("\n"));
 }
 
 function toggleSelectionMode() {
@@ -325,12 +378,15 @@ async function loadCourseContent() {
     loadError.value = e instanceof Error ? e.message : String(e);
     reportError("app", `startup failed: ${loadError.value}`);
   }
+  await derivations.load(courses.active?.id ?? "");
 }
 
 /** Switching course: forget the previous course's conversation and content. */
 async function onCourseSwitched() {
   chat.clear();
+  derivations.clear();
   subtitleLines.value = [];
+  centerTab.value = "pdf";
   await loadCourseContent();
 }
 
@@ -559,6 +615,32 @@ async function reloadLlm() {
           class="pane center"
           :style="{ width: layout.centerWidth.value + 'px' }"
         >
+          <div class="pane-tabs" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              data-tab="pdf"
+              :class="{ active: centerTab === 'pdf' }"
+              :aria-selected="centerTab === 'pdf'"
+              @click="centerTab = 'pdf'"
+            >
+              教材
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-tab="derivations"
+              :class="{ active: centerTab === 'derivations' }"
+              :aria-selected="centerTab === 'derivations'"
+              @click="centerTab = 'derivations'"
+            >
+              推导
+              <span v-if="derivations.items.length" class="tab-count">{{
+                derivations.items.length
+              }}</span>
+            </button>
+          </div>
+          <div v-show="centerTab === 'pdf'" class="center-surface">
           <div class="pdf-toolbar">
             <button
               type="button"
@@ -604,6 +686,13 @@ async function reloadLlm() {
           <div v-else class="placeholder">
             {{ pdfMissing ? "该课程没有 PDF 教材" : "PDF 加载中…" }}
           </div>
+          </div>
+          <DerivationPanel
+            v-show="centerTab === 'derivations'"
+            @jump="onDerivationJump"
+            @ask="askAboutDerivation"
+            @retry="retryDerivation"
+          />
         </main>
 
         <Divider
@@ -871,6 +960,53 @@ body,
   display: flex;
   flex-direction: column;
 }
+.pane-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 4px 8px 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.pane-tabs button {
+  white-space: nowrap;
+  font-size: 12px;
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  color: var(--fg-dim);
+  cursor: pointer;
+}
+
+.pane-tabs button.active {
+  background: var(--panel);
+  border-color: var(--line);
+  color: var(--fg);
+}
+
+.pane-tabs button:hover:not(.active) {
+  color: var(--fg);
+}
+
+.tab-count {
+  margin-left: 4px;
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+
+.center-surface {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .pdf-toolbar {
   display: flex;
   align-items: center;

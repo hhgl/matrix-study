@@ -13,8 +13,26 @@ const chat = useChatStore();
 // Cited passages are jumped to by the parent (it owns video/PDF loading).
 defineEmits<{ (e: "jump", citation: Citation): void }>();
 
-const draft = ref("");
+// Composer text lives in the store so other panes can prefill a question
+// (e.g. "追问" on a derivation card); the input below is just a binding.
+const draft = computed({
+  get: () => chat.draft,
+  set: (value: string) => {
+    chat.draft = value;
+  },
+});
 const listRef = ref<HTMLElement | null>(null);
+const inputRef = ref<HTMLTextAreaElement | null>(null);
+
+// Prefilled questions (from a derivation card) should land ready to type in.
+watch(
+  () => chat.draft,
+  async (value) => {
+    if (!value) return;
+    await nextTick();
+    inputRef.value?.focus();
+  },
+);
 
 onMounted(() => {
   void chat.connect();
@@ -173,6 +191,7 @@ watch(
 
     <div class="chat-input">
       <textarea
+        ref="inputRef"
         v-model="draft"
         rows="2"
         placeholder="向助教提问…(Enter 发送,Shift+Enter 换行)"

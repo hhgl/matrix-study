@@ -5,12 +5,13 @@
 //! - one file (`study.db`), WAL, `PRAGMA user_version` for migrations
 //! - messages are append-only; compaction later adds rows, never deletes
 
+use crate::derivation::{Derivation, DerivationStep, DerivationSymbol};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -97,15 +98,21 @@ impl SessionStore {
             migrate(&conn)?;
             migrate_v3(&conn)?;
             migrate_v4(&conn)?;
+            migrate_v5(&conn)?;
         } else if version == 1 {
             migrate_v2(&conn)?;
             migrate_v3(&conn)?;
             migrate_v4(&conn)?;
+            migrate_v5(&conn)?;
         } else if version == 2 {
             migrate_v3(&conn)?;
             migrate_v4(&conn)?;
+            migrate_v5(&conn)?;
         } else if version == 3 {
             migrate_v4(&conn)?;
+            migrate_v5(&conn)?;
+        } else if version == 4 {
+            migrate_v5(&conn)?;
         } else if version != SCHEMA_VERSION {
             return Err(format!(
                 "unsupported schema version {version} (expected {SCHEMA_VERSION})"
@@ -319,6 +326,102 @@ impl SessionStore {
             .map_err(e)
     }
 
+    /// Stores one analysed frame.
+    pub fn insert_derivation(&mut self, d: &Derivation) -> Result<(), String> {
+        let steps = serde_json::to_string(&d.steps).map_err(|e| e.to_string())?;
+        let symbols = serde_json::to_string(&d.symbols).map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "INSERT INTO derivations
+                   (id, course_id, episode_id, video_time, section, pdf_page,
+                    image_path, image_fingerprint, title, summary, steps_json,
+                    symbols_json, result, confidence, model, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                params![
+                    d.id,
+                    d.course_id,
+                    d.episode_id,
+                    d.video_time,
+                    d.section,
+                    d.pdf_page,
+                    d.image_path,
+                    d.image_fingerprint,
+                    d.title,
+                    d.summary,
+                    steps,
+                    symbols,
+                    d.result,
+                    d.confidence,
+                    d.model,
+                    d.created_at
+                ],
+            )
+            .map_err(e)?;
+        Ok(())
+    }
+
+    /// Most recent derivations of a course, newest first.
+    pub fn list_derivations(
+        &self,
+        course_id: &str,
+        limit: usize,
+    ) -> Result<Vec<Derivation>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, course_id, episode_id, video_time, section, pdf_page,
+                        image_path, image_fingerprint, title, summary, steps_json,
+                        symbols_json, result, confidence, model, created_at
+                   FROM derivations WHERE course_id = ?1
+                  ORDER BY created_at DESC, rowid DESC LIMIT ?2",
+            )
+            .map_err(e)?;
+        let rows = stmt
+            .query_map(params![course_id, limit as i64], |row| {
+                Ok(Derivation {
+                    id: row.get(0)?,
+                    course_id: row.get(1)?,
+                    episode_id: row.get(2)?,
+                    video_time: row.get(3)?,
+                    section: row.get(4)?,
+                    pdf_page: row.get(5)?,
+                    image_path: row.get(6)?,
+                    image_fingerprint: row.get(7)?,
+                    title: row.get(8)?,
+                    summary: row.get(9)?,
+                    steps: decode_steps(row.get::<_, String>(10)?),
+                    symbols: decode_symbols(row.get::<_, String>(11)?),
+                    result: row.get(12)?,
+                    confidence: row.get(13)?,
+                    model: row.get(14)?,
+                    created_at: row.get(15)?,
+                })
+            })
+            .map_err(e)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(e)
+    }
+
+    /// Reuses the previous analysis when the very same frame is captured again.
+    pub fn find_derivation_by_fingerprint(
+        &self,
+        course_id: &str,
+        fingerprint: &str,
+    ) -> Result<Option<Derivation>, String> {
+        Ok(self
+            .list_derivations(course_id, 500)?
+            .into_iter()
+            .find(|d| d.image_fingerprint == fingerprint))
+    }
+
+    /// Returns whether a row was removed.
+    pub fn delete_derivation(&mut self, id: &str) -> Result<bool, String> {
+        let removed = self
+            .conn
+            .execute("DELETE FROM derivations WHERE id = ?1", params![id])
+            .map_err(e)?;
+        Ok(removed > 0)
+    }
+
     /// Messages with `seq > after_seq` — what stays verbatim after a compaction.
     pub fn messages_after(
         &self,
@@ -447,6 +550,42 @@ fn next_stamp(conn: &Connection) -> Result<i64, String> {
 /// v4: conversations belong to a course package, so switching courses does not
 /// resurface the previous course's Q&A. Pre-existing sessions are attributed to
 /// the migrated default course (their content is exactly that course's).
+/// v5: captured video frames, analysed into structured derivations. Kept per
+/// course so switching packages does not mix them, and keyed by a content
+/// fingerprint so re-capturing the same frame reuses the previous answer.
+fn migrate_v5(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        r#"
+        BEGIN;
+        CREATE TABLE IF NOT EXISTS derivations (
+          id TEXT PRIMARY KEY,
+          course_id TEXT NOT NULL,
+          episode_id TEXT NOT NULL,
+          video_time REAL NOT NULL,
+          section TEXT,
+          pdf_page INTEGER,
+          image_path TEXT NOT NULL,
+          image_fingerprint TEXT NOT NULL,
+          title TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          steps_json TEXT NOT NULL,
+          symbols_json TEXT NOT NULL,
+          result TEXT NOT NULL,
+          confidence TEXT NOT NULL,
+          model TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_derivations_course
+          ON derivations(course_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_derivations_fingerprint
+          ON derivations(course_id, image_fingerprint);
+        PRAGMA user_version = 5;
+        COMMIT;
+        "#,
+    )
+    .map_err(e)
+}
+
 fn migrate_v4(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         r#"
@@ -701,4 +840,60 @@ mod tests {
         let err = SessionStore::open(path).unwrap_err();
         assert!(err.contains("schema version"), "got: {err}");
     }
+
+    #[test]
+    fn stores_and_lists_derivations_per_course() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = SessionStore::open(dir.path().join("study.db")).unwrap();
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+
+        let record = Derivation {
+            id: "d-1".into(),
+            course_id: "demo".into(),
+            episode_id: "p01".into(),
+            video_time: 12.5,
+            section: Some("0.2".into()),
+            pdf_page: Some(4),
+            image_path: "data/derivations/d-1.png".into(),
+            image_fingerprint: "abc".into(),
+            title: "切比雪夫".into(),
+            summary: "推导".into(),
+            steps: vec![DerivationStep {
+                text: "用马尔可夫".into(),
+                latex: "P\\le 1".into(),
+            }],
+            symbols: vec![DerivationSymbol {
+                name: "\\mu".into(),
+                meaning: "期望".into(),
+            }],
+            result: "ok".into(),
+            confidence: "high".into(),
+            model: "m".into(),
+            created_at: 1,
+        };
+        store.insert_derivation(&record).unwrap();
+
+        let listed = store.list_derivations("demo", 10).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].steps.len(), 1);
+        assert_eq!(listed[0].symbols[0].name, "\\mu");
+        assert_eq!(listed[0].section.as_deref(), Some("0.2"));
+
+        assert!(store.list_derivations("other", 10).unwrap().is_empty());
+        let found = store.find_derivation_by_fingerprint("demo", "abc").unwrap();
+        assert_eq!(found.unwrap().id, "d-1");
+        assert!(store.find_derivation_by_fingerprint("demo", "zzz").unwrap().is_none());
+
+        assert!(store.delete_derivation("d-1").unwrap());
+        assert!(store.list_derivations("demo", 10).unwrap().is_empty());
+        assert!(!store.delete_derivation("d-1").unwrap());
+    }
+}
+
+fn decode_steps(json: String) -> Vec<DerivationStep> {
+    serde_json::from_str(&json).unwrap_or_default()
+}
+
+fn decode_symbols(json: String) -> Vec<DerivationSymbol> {
+    serde_json::from_str(&json).unwrap_or_default()
 }

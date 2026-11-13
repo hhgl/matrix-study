@@ -5,6 +5,7 @@ mod catalog;
 mod ccs;
 mod corrections;
 mod courses;
+mod derivation;
 mod compaction;
 mod history;
 mod commands;
@@ -77,6 +78,9 @@ pub fn run() {
             commands::switch_course,
             commands::remove_course,
             commands::auto_chapters,
+            commands::analyze_frame,
+            commands::list_derivations,
+            commands::delete_derivation,
             commands::cancel_task,
             commands::probe_bilibili,
             commands::probe_ocw,

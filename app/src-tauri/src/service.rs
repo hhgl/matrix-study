@@ -6,6 +6,7 @@
 
 use crate::config::{self, ActiveProvider, LlmConfig};
 use crate::courses::Course;
+use crate::derivation::{self, Derivation};
 use crate::llm::ChatEndpoint;
 use crate::media::MediaServer;
 use crate::models::{Episode, Index};
@@ -78,6 +79,9 @@ pub struct AppState {
     /// transcription). There is at most one such task at a time, so a single
     /// flag is enough; every task clears it before starting.
     cancel: Arc<AtomicBool>,
+    /// One frame analysis at a time: a second capture while the first is still
+    /// in flight gets a "busy" error instead of a queue.
+    analysis_busy: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -101,6 +105,7 @@ impl AppState {
             failed_marks: Mutex::new(Vec::new()),
             last_selection: Mutex::new(None),
             cancel: Arc::new(AtomicBool::new(false)),
+            analysis_busy: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -139,6 +144,7 @@ impl AppState {
             failed_marks: Mutex::new(Vec::new()),
             last_selection: Mutex::new(None),
             cancel: Arc::new(AtomicBool::new(false)),
+            analysis_busy: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -166,6 +172,137 @@ impl AppState {
     pub fn course(&self) -> Course {
         let guard = self.course.lock().unwrap_or_else(|e| e.into_inner());
         guard.clone()
+    }
+
+    /// Analyses one captured video frame into a structured derivation.
+    ///
+    /// Runs at most once at a time: a second capture while the first is still
+    /// in flight gets a "busy" error instead of a queue. Capturing the same
+    /// frame again reuses the stored answer (content fingerprint), so repeat
+    /// presses cost nothing.
+    pub async fn analyze_frame(
+        &self,
+        course_id: &str,
+        episode_id: &str,
+        video_time: f64,
+        png: &[u8],
+    ) -> Result<Derivation, String> {
+        let course = self.course();
+        if course.id != course_id {
+            return Err("只能识别当前课程的截图".to_string());
+        }
+        if png.is_empty() {
+            return Err("图片数据为空".to_string());
+        }
+        if self.analysis_busy.swap(true, Ordering::SeqCst) {
+            return Err("上一帧还在识别中，请稍候".to_string());
+        }
+        let result = async {
+            let endpoint = self.chat_endpoint()?;
+            if !endpoint.vision {
+                return Err(
+                    "当前模型不支持图片识别：请在模型选择里换一个支持视觉的模型".to_string()
+                );
+            }
+            self.analyze_frame_with(&endpoint, &course, episode_id, video_time, png)
+                .await
+        }
+        .await;
+        self.analysis_busy.store(false, Ordering::SeqCst);
+        result
+    }
+
+    /// Same as [`AppState::analyze_frame`] but with an explicit endpoint, so
+    /// tests can point it at a mock HTTP server.
+    pub async fn analyze_frame_with(
+        &self,
+        endpoint: &ChatEndpoint,
+        course: &Course,
+        episode_id: &str,
+        video_time: f64,
+        png: &[u8],
+    ) -> Result<Derivation, String> {
+        if !endpoint.vision {
+            return Err(
+                "当前模型不支持图片识别：请在模型选择里换一个支持视觉的模型".to_string()
+            );
+        }
+        let index = self.load_index_at(&course.data_dir())?;
+        let episode = index
+            .episode(episode_id)
+            .ok_or_else(|| format!("unknown episode: {episode_id}"))?;
+        let segment = episode
+            .segments
+            .iter()
+            .find(|s| video_time >= s.video_start && video_time < s.video_end);
+        let section = segment
+            .map(|s| s.section.clone())
+            .filter(|s| !s.is_empty());
+        let pdf_page = segment.map(|s| s.pdf_page).filter(|p| *p > 0);
+
+        let image_fingerprint = derivation::fingerprint(png);
+        let mut store = self.open_store()?;
+        if let Some(existing) = store.find_derivation_by_fingerprint(&course.id, &image_fingerprint)? {
+            return Ok(existing);
+        }
+
+        let id = format!("d-{}", now_millis());
+        let image_path = format!("data/derivations/{id}.png");
+        let absolute = course.path.join(&image_path);
+        if let Some(parent) = absolute.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        }
+        std::fs::write(&absolute, png)
+            .map_err(|e| format!("cannot write {}: {e}", absolute.display()))?;
+
+        let image = crate::llm::Image {
+            media_type: "image/png".to_string(),
+            data_base64: crate::autochapters::base64_encode(png),
+        };
+        let raw = match crate::llm::complete_with_images(
+            endpoint,
+            derivation::DERIVATION_PROMPT,
+            "这是课程视频的一帧截图，请按要求输出 JSON。",
+            &[image],
+            1200,
+        )
+        .await
+        {
+            Ok(raw) => raw,
+            Err(error) => {
+                let _ = std::fs::remove_file(&absolute);
+                return Err(error);
+            }
+        };
+        let draft = match derivation::parse_derivation(&raw) {
+            Ok(draft) => draft,
+            Err(error) => {
+                let _ = std::fs::remove_file(&absolute);
+                return Err(error);
+            }
+        };
+
+        let record = Derivation {
+            id,
+            course_id: course.id.clone(),
+            episode_id: episode_id.to_string(),
+            video_time,
+            section,
+            pdf_page,
+            image_path,
+            image_fingerprint,
+            title: draft.title,
+            summary: draft.summary,
+            steps: draft.steps,
+            symbols: draft.symbols,
+            result: draft.result,
+            confidence: draft.confidence,
+            model: endpoint.model.clone(),
+            created_at: now_millis(),
+        };
+        store.insert_derivation(&record)?;
+        Ok(record)
     }
 
     fn roots(&self) -> MediaRoots {
@@ -2273,4 +2410,140 @@ mod tests {
         assert_eq!(saved.chapters[0].title, "线性空间");
         assert_eq!(saved.episodes[0].segments[0].video_start, 0.0);
     }
+
+    fn derivation_state() -> (tempfile::TempDir, AppState) {
+        let dir = tempfile::tempdir().unwrap();
+        let course_dir = dir.path().join("course");
+        fs::create_dir_all(course_dir.join("transcripts")).unwrap();
+        fs::write(course_dir.join("p01 线性空间.mp4"), b"video").unwrap();
+        let index = serde_json::json!({
+            "textbook": {"title":"演示","author":"","pdfFile":"","pageOffset":0},
+            "chapters": [{"number":"0","title":"课程讲义","sections":[{"number":"0.2","title":"大数律","bookPage":4,"pdfPage":4}]}],
+            "episodes": [{
+                "id":"p01","title":"第1集","videoFile":"p01 线性空间.mp4","transcriptFile":"",
+                "durationSec":120.0,
+                "segments":[{"section":"0.2","videoStart":0.0,"videoEnd":120.0,"bookPage":4,"pdfPage":4,"summary":"","confidence":"auto","evidence":""}]
+            }]
+        });
+        fs::create_dir_all(course_dir.join("data")).unwrap();
+        fs::write(course_dir.join("data").join("index.json"), index.to_string()).unwrap();
+
+        let lib_path = dir.path().join(crate::courses::LIBRARY_FILE);
+        let library = Library::with_default_course(
+            "demo",
+            "演示课程",
+            course_dir.clone(),
+            course_dir.join("data"),
+        );
+        library.save(&lib_path).unwrap();
+        let course = library.active().cloned().unwrap();
+        let state = AppState::with_course(
+            course,
+            lib_path,
+            dir.path().join("app-data"),
+            dir.path().join("home"),
+        )
+        .unwrap();
+        (dir, state)
+    }
+
+    fn derivation_body() -> String {
+        let answer = serde_json::json!({
+            "title": "切比雪夫不等式",
+            "summary": "用马尔可夫不等式",
+            "steps": [{"text": "对 (X-μ)² 用马尔可夫", "latex": "P \\le \\sigma^2/\\varepsilon^2"}],
+            "symbols": [{"name": "\\mu", "meaning": "期望"}],
+            "result": "P \\le \\sigma^2/\\varepsilon^2",
+            "confidence": "high"
+        })
+        .to_string();
+        serde_json::json!({"content": [{"type": "text", "text": answer}]}).to_string()
+    }
+
+    #[tokio::test]
+    async fn analyze_frame_stores_a_derivation_and_reuses_it_for_the_same_frame() {
+        let (_dir, state) = derivation_state();
+        let endpoint = ChatEndpoint {
+            base_url: spawn_mock_json_server(derivation_body()).await,
+            auth_token: "token".into(),
+            model: "vision-model".into(),
+            system: "system".into(),
+            vision: true,
+        };
+        let course = state.course();
+        let png = b"\x89PNG fake bytes".to_vec();
+
+        let first = state
+            .analyze_frame_with(&endpoint, &course, "p01", 12.5, &png)
+            .await
+            .unwrap();
+        assert_eq!(first.title, "切比雪夫不等式");
+        assert_eq!(first.section.as_deref(), Some("0.2"));
+        assert_eq!(first.pdf_page, Some(4));
+        assert_eq!(first.steps.len(), 1);
+        assert_eq!(first.confidence, "high");
+        assert_eq!(first.model, "vision-model");
+        assert!(course.path.join(&first.image_path).is_file());
+
+        let stored = state
+            .open_store()
+            .unwrap()
+            .list_derivations("demo", 10)
+            .unwrap();
+        assert_eq!(stored.len(), 1);
+
+        // Same bytes again: cached, no second row, no second HTTP call.
+        let second = state
+            .analyze_frame_with(&endpoint, &course, "p01", 99.0, &png)
+            .await
+            .unwrap();
+        assert_eq!(second.id, first.id);
+        let stored = state
+            .open_store()
+            .unwrap()
+            .list_derivations("demo", 10)
+            .unwrap();
+        assert_eq!(stored.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn analyze_frame_rejects_text_only_models() {
+        let (_dir, state) = derivation_state();
+        let endpoint = ChatEndpoint {
+            base_url: "http://127.0.0.1:1".into(),
+            auth_token: "token".into(),
+            model: "text-model".into(),
+            system: "system".into(),
+            vision: false,
+        };
+        let error = state
+            .analyze_frame_with(&endpoint, &state.course(), "p01", 1.0, b"png")
+            .await
+            .unwrap_err();
+        assert!(error.contains("不支持图片识别"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn analyze_frame_rejects_another_course() {
+        let (_dir, state) = derivation_state();
+        let error = state
+            .analyze_frame("other-course", "p01", 1.0, b"png")
+            .await
+            .unwrap_err();
+        assert!(error.contains("只能识别当前课程"), "{error}");
+    }
+
+    #[test]
+    fn every_derivation_prompt_requires_the_json_contract() {
+        assert!(crate::derivation::DERIVATION_PROMPT.contains("只输出一个 JSON 对象"));
+        assert!(crate::derivation::DERIVATION_PROMPT.contains("不要代码块"));
+    }
+
+}
+
+fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }

@@ -11,6 +11,8 @@ pub enum AssetKind {
     Pdf,
     Video,
     Transcript,
+    /// PNG frames captured from the video, stored with the derivations.
+    Derivation,
 }
 
 impl AssetKind {
@@ -19,6 +21,7 @@ impl AssetKind {
             AssetKind::Pdf => &["pdf"],
             AssetKind::Video => &["mp4", "m4v", "mov"],
             AssetKind::Transcript => &["json"],
+            AssetKind::Derivation => &["png"],
         }
     }
 }

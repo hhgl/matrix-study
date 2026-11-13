@@ -21,6 +21,7 @@ fn parse_kind(kind: &str) -> Result<AssetKind, String> {
         "pdf" => Ok(AssetKind::Pdf),
         "video" => Ok(AssetKind::Video),
         "transcript" => Ok(AssetKind::Transcript),
+        "derivation" => Ok(AssetKind::Derivation),
         other => Err(format!("unknown asset kind: {other}")),
     }
 }
@@ -103,6 +104,39 @@ pub async fn test_llm_connection(
     let started = std::time::Instant::now();
     let info = llm::ping(&ep).await?;
     Ok(format!("{info} · {} ms", started.elapsed().as_millis()))
+}
+
+/// Analyses one captured video frame into a structured derivation.
+#[tauri::command]
+pub async fn analyze_frame(
+    state: State<'_, AppState>,
+    course_id: String,
+    episode_id: String,
+    video_time: f64,
+    image_base64: String,
+) -> Result<crate::derivation::Derivation, String> {
+    let png = crate::derivation::decode_base64(&image_base64)?;
+    state
+        .analyze_frame(&course_id, &episode_id, video_time, &png)
+        .await
+}
+
+#[tauri::command]
+pub fn list_derivations(
+    state: State<'_, AppState>,
+    course_id: Option<String>,
+    limit: Option<u32>,
+) -> Result<Vec<crate::derivation::Derivation>, String> {
+    let course_id = course_id.unwrap_or_else(|| state.course().id.clone());
+    let limit = limit.unwrap_or(200).clamp(1, 1000) as usize;
+    state.open_store()?.list_derivations(&course_id, limit)
+}
+
+#[tauri::command]
+pub fn delete_derivation(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let mut store = state.open_store()?;
+    store.delete_derivation(&id)?;
+    Ok(())
 }
 
 /// Frontend payload for a chat turn. Mirrors the public (camelCase) shape.

@@ -1,0 +1,113 @@
+// Captured frames and their analysed derivations.
+//
+// The backend owns persistence; this store keeps the list for the active
+// course plus the "recognising…" placeholder so the panel can show progress
+// immediately. The adapter is injected so tests run without Tauri.
+
+import { defineStore } from "pinia";
+import {
+  analyzeFrame as apiAnalyzeFrame,
+  listDerivations as apiListDerivations,
+  deleteDerivation as apiDeleteDerivation,
+  type AnalyzeFrameInput,
+  type Derivation,
+} from "../api";
+
+export interface DerivationsBackend {
+  analyzeFrame: (input: AnalyzeFrameInput) => Promise<Derivation>;
+  listDerivations: (courseId?: string, limit?: number) => Promise<Derivation[]>;
+  deleteDerivation: (id: string) => Promise<void>;
+}
+
+function defaultBackend(): DerivationsBackend {
+  return {
+    analyzeFrame: apiAnalyzeFrame,
+    listDerivations: apiListDerivations,
+    deleteDerivation: apiDeleteDerivation,
+  };
+}
+
+export interface PendingFrame {
+  episodeId: string;
+  videoTime: number;
+  /** Object URL of the captured PNG, for the placeholder thumbnail. */
+  previewUrl: string;
+  startedAt: number;
+}
+
+interface DerivationsState {
+  backend: DerivationsBackend;
+  courseId: string;
+  items: Derivation[];
+  pending: PendingFrame | null;
+  error: string;
+  loading: boolean;
+}
+
+export const useDerivationsStore = defineStore("derivations", {
+  state: (): DerivationsState => ({
+    backend: defaultBackend(),
+    courseId: "",
+    items: [],
+    pending: null,
+    error: "",
+    loading: false,
+  }),
+
+  actions: {
+    bindBackend(backend: DerivationsBackend) {
+      this.backend = backend;
+    },
+
+    async load(courseId: string) {
+      this.courseId = courseId;
+      this.loading = true;
+      try {
+        this.items = await this.backend.listDerivations(courseId, 200);
+        this.error = "";
+      } catch (e) {
+        this.error = e instanceof Error ? e.message : String(e);
+      } finally {
+        this.loading = false;
+      }
+    },
+
+    /** Analyses one frame; inserts the result at the top of the list. */
+    async analyze(input: AnalyzeFrameInput): Promise<Derivation | null> {
+      this.error = "";
+      this.pending = {
+        episodeId: input.episodeId,
+        videoTime: input.videoTime,
+        previewUrl: "",
+        startedAt: Date.now(),
+      };
+      try {
+        const record = await this.backend.analyzeFrame(input);
+        this.items = [record, ...this.items.filter((d) => d.id !== record.id)];
+        this.courseId = record.courseId;
+        return record;
+      } catch (e) {
+        this.error = e instanceof Error ? e.message : String(e);
+        return null;
+      } finally {
+        this.pending = null;
+      }
+    },
+
+    async remove(id: string) {
+      try {
+        await this.backend.deleteDerivation(id);
+        this.items = this.items.filter((d) => d.id !== id);
+      } catch (e) {
+        this.error = e instanceof Error ? e.message : String(e);
+      }
+    },
+
+    clear() {
+      this.items = [];
+      this.pending = null;
+      this.error = "";
+      this.courseId = "";
+    },
+  },
+});
