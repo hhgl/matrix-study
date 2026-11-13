@@ -2,6 +2,7 @@
 // Titlebar course switcher. Lists the course packages and switches the active
 // one; adding a package is delegated to App (the dialog lives there).
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { courseStatuses, type CourseStatus } from "../api";
 import { useCoursesStore } from "../stores/courses";
 
 const emit = defineEmits<{ switched: []; add: [] }>();
@@ -12,9 +13,31 @@ const removingId = ref("");
 const root = ref<HTMLElement | null>(null);
 
 const current = computed(() => store.active);
+const statuses = ref<Record<string, CourseStatus>>({});
 
-function toggle() {
+/** Badges are optional: a failed probe must not block switching courses. */
+async function loadStatuses() {
+  try {
+    const rows = await courseStatuses();
+    statuses.value = Object.fromEntries(rows.map((row) => [row.courseId, row.status]));
+  } catch {
+    statuses.value = {};
+  }
+}
+
+function statusLine(id: string): string {
+  const status = statuses.value[id];
+  if (!status) return "";
+  if (!status.hasIndex && status.videos === 0) return "空目录";
+  const parts = [`${status.videos} 集`];
+  if (status.transcripts > 0) parts.push(`字幕 ${status.transcripts}`);
+  parts.push(status.textbook ? "教材 ✓" : "无教材");
+  return parts.join(" · ");
+}
+
+async function toggle() {
   open.value = !open.value;
+  if (open.value) await loadStatuses();
 }
 
 async function pick(id: string) {
@@ -104,6 +127,13 @@ onBeforeUnmount(() => {
           <span class="option-body">
             <span class="option-name">{{ course.title }}</span>
             <span class="option-path">{{ course.path }}</span>
+            <span
+              v-if="statusLine(course.id)"
+              class="option-status"
+              data-role="course-status"
+              :data-course-status="course.id"
+              >{{ statusLine(course.id) }}</span
+            >
           </span>
           <span v-if="busyId === course.id" class="busy">切换中…</span>
         </button>
@@ -236,6 +266,10 @@ onBeforeUnmount(() => {
 }
 .option-name {
   font-size: 12px;
+}
+.option-status {
+  color: var(--fg-dim);
+  font-size: 11px;
 }
 .option-path {
   overflow: hidden;

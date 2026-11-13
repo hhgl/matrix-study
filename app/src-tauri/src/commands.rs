@@ -1426,6 +1426,35 @@ fn auto_chapters_in_background(app: &AppHandle, course_id: String) {
     });
 }
 
+/// What the import produced: videos on disk, transcripts, textbook, chapters.
+#[tauri::command]
+pub fn course_status(
+    state: State<'_, AppState>,
+    course_id: Option<String>,
+) -> Result<crate::courses::CourseStatus, String> {
+    let course = match course_id.filter(|id| !id.is_empty()) {
+        Some(id) => state.course_by_id(&id)?,
+        None => state.course(),
+    };
+    crate::courses::course_status(&course)
+}
+
+/// Status for every course in the library, used by the course switcher badges.
+#[tauri::command]
+pub fn course_statuses(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::courses::CourseStatusRow>, String> {
+    let mut rows = Vec::new();
+    for course in state.library()?.courses {
+        let status = crate::courses::course_status(&course)?;
+        rows.push(crate::courses::CourseStatusRow {
+            course_id: course.id,
+            status,
+        });
+    }
+    Ok(rows)
+}
+
 #[tauri::command]
 pub async fn auto_chapters(
     app: AppHandle,

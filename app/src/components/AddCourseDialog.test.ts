@@ -68,6 +68,7 @@ const importOcw = vi.fn();
 const onOcwProgress = vi.fn();
 const cancelTask = vi.fn();
 const scanCourse = vi.fn();
+const courseStatus = vi.fn();
 const addCourse = vi.fn();
 
 vi.mock("../api", async (importOriginal) => {
@@ -76,6 +77,7 @@ vi.mock("../api", async (importOriginal) => {
     ...actual,
     listCourses: (...a: unknown[]) => listCourses(...a),
     scanCourse: (...a: unknown[]) => scanCourse(...a),
+    courseStatus: (...a: unknown[]) => courseStatus(...a),
     addCourse: (...a: unknown[]) => addCourse(...a),
     probeBilibili: (...a: unknown[]) => probeBilibili(...a),
     importBilibili: (...a: unknown[]) => importBilibili(...a),
@@ -98,6 +100,17 @@ beforeEach(() => {
   openFolder.mockReset().mockResolvedValue("/media/physics");
   listCourses.mockReset().mockResolvedValue({ activeCourseId: "", courses: [] });
   scanCourse.mockReset().mockResolvedValue(SCAN);
+  courseStatus.mockReset().mockResolvedValue({
+    videos: 2,
+    transcripts: 1,
+    episodes: 2,
+    chapters: 1,
+    sections: 2,
+    hasIndex: true,
+    placeholderIndex: false,
+    textbook: "textbook.pdf",
+    textbookPages: 603,
+  });
   addCourse.mockReset().mockResolvedValue(COURSE);
   probeBilibili.mockReset().mockResolvedValue(PREVIEW);
   importBilibili.mockReset().mockResolvedValue(COURSE);
@@ -221,6 +234,12 @@ describe("AddCourseDialog", () => {
       "/media/courses",
       "矩阵论 2022 春",
     );
+    const summary = w.find('[data-role="import-summary"]');
+    expect(summary.exists()).toBe(true);
+    expect(summary.text()).toContain("2 集");
+    expect(summary.text()).toContain("textbook.pdf");
+    expect(summary.text()).toContain("603 页");
+    await w.find('[data-action="open-imported-course"]').trigger("click");
     expect(w.emitted("added")?.[0]).toEqual([COURSE]);
   });
 
@@ -281,6 +300,7 @@ describe("AddCourseDialog", () => {
     await flushPromises();
 
     expect(downloadTextbook).toHaveBeenCalledWith("new-course", PREVIEW.links);
+    await w.find('[data-action="open-imported-course"]').trigger("click");
     expect(w.emitted("added")?.[0]).toEqual([{ ...COURSE, title: "带教材" }]);
   });
 
@@ -318,6 +338,7 @@ describe("AddCourseDialog", () => {
 
     finish(COURSE);
     await flushPromises();
+    await w.find('[data-action="open-imported-course"]').trigger("click");
     expect(w.emitted("added")?.[0]).toEqual([COURSE]);
   });
 
@@ -339,6 +360,7 @@ describe("AddCourseDialog", () => {
       true,
       "",
     );
+    await w.find('[data-action="open-imported-course"]').trigger("click");
     expect(w.emitted("added")?.[0]).toEqual([{ ...COURSE, title: "OCW 课程" }]);
 
     await w.find("[data-role='ocw-videos']").setValue(false);
@@ -379,5 +401,34 @@ describe("AddCourseDialog", () => {
     const w = mountDialog();
     await w.find('[data-action="cancel-add-course"]').trigger("click");
     expect(w.emitted("close")).toHaveLength(1);
+  });
+
+  it("summarises what the import produced and warns about gaps", async () => {
+    courseStatus.mockResolvedValue({
+      videos: 14,
+      transcripts: 9,
+      episodes: 14,
+      chapters: 1,
+      sections: 17,
+      hasIndex: true,
+      placeholderIndex: false,
+      textbook: null,
+      textbookPages: null,
+    });
+    const w = mountDialog();
+    await w.find("[data-role='ocw-url']").setValue("https://ocw.example/?p=9");
+    await w.find("[data-action='probe-ocw']").trigger("click");
+    await flushPromises();
+    await w.find("[data-action='import-ocw']").trigger("click");
+    await flushPromises();
+
+    const summary = w.find('[data-role="import-summary"]');
+    expect(summary.text()).toContain("14 集");
+    expect(summary.text()).toContain("9 集");
+    expect(summary.text()).toContain("未附教材");
+    expect(summary.text()).toContain("1 章 17 节");
+    const warnings = w.find('[data-role="summary-warnings"]').text();
+    expect(warnings).toContain("9/14");
+    expect(warnings).toContain("没有教材 PDF");
   });
 });

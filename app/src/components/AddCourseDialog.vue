@@ -15,13 +15,18 @@ import {
   importOcw,
   cancelTask,
   onOcwProgress,
+  courseStatus,
   type BilibiliPreview,
   type OcwCourse,
   type Course,
   type CourseScan,
+  type CourseStatus,
 } from "../api";
 
 const props = defineProps<{ visible: boolean }>();
+/** Shown after a long import so "did everything arrive?" has an answer. */
+const summary = ref<{ course: Course; status: CourseStatus | null } | null>(null);
+const summaryLoading = ref(false);
 const emit = defineEmits<{ close: []; added: [course: Course] }>();
 const store = useCoursesStore();
 
@@ -39,6 +44,36 @@ const importing = ref(false);
 const cancelling = ref(false);
 
 /** Stops a running import at its next checkpoint; downloaded files stay. */
+async function finishImport(course: Course) {
+  summaryLoading.value = true;
+  try {
+    const status = await courseStatus(course.id).catch(() => null);
+    summary.value = { course, status };
+  } finally {
+    summaryLoading.value = false;
+  }
+}
+
+function openImported() {
+  const done = summary.value;
+  summary.value = null;
+  if (done) emit("added", done.course);
+}
+
+const summaryWarnings = computed(() => {
+  const status = summary.value?.status;
+  if (!status) return [];
+  const warnings: string[] = [];
+  if (status.videos === 0) warnings.push("没有找到视频文件。");
+  if (status.transcripts === 0 && status.videos > 0)
+    warnings.push("还没有字幕：问答会缺少转写稿上下文。");
+  else if (status.transcripts < status.videos)
+    warnings.push(`字幕只有 ${status.transcripts}/${status.videos} 集，可对缺的集补转录。`);
+  if (!status.textbook) warnings.push("没有教材 PDF：PDF 页签与页码跳转不可用。");
+  if (status.placeholderIndex) warnings.push("章节是占位目录，可用「自动分章」按转写稿重排。");
+  return warnings;
+});
+
 async function stopImport() {
   if (cancelling.value) return;
   cancelling.value = true;
@@ -230,15 +265,15 @@ async function doImport() {
     if (biliPdf.value.trim()) {
       biliStage.value = "复制教材";
       const updated = await attachTextbook(course.id, biliPdf.value.trim());
-      emit("added", updated);
+      void finishImport(updated);
     } else if (biliPreview.value?.links.length) {
       biliStage.value = "自动查找教材";
       const updated = await downloadTextbook(course.id, biliPreview.value.links).catch(
         () => null,
       );
-      emit("added", updated ?? course);
+      void finishImport(updated ?? course);
     } else {
-      emit("added", course);
+      void finishImport(course);
     }
   } catch (e) {
     error.value = message(e);
@@ -310,7 +345,7 @@ async function importOcwCourse() {
       ocwTranscribe.value,
       ocwBilibili.value,
     );
-    emit("added", course);
+    await finishImport(course);
   } catch (e) {
     error.value = message(e);
   } finally {
@@ -353,6 +388,50 @@ async function submit() {
         选择一个文件夹，里面放课程视频（可含一份 PDF 教材）；转写稿放在
         <code>transcripts/</code>，索引放在 <code>data/</code>。
       </p>
+
+      <section v-if="summary || summaryLoading" class="summary" data-role="import-summary">
+        <h3>导入结束</h3>
+        <p v-if="summaryLoading">正在统计文件…</p>
+        <ul v-else-if="summary" class="facts">
+          <li>
+            <span class="label">课程</span>
+            <span data-role="summary-title">{{ summary.course.title }}</span>
+          </li>
+          <li>
+            <span class="label">视频</span>
+            <span data-role="summary-videos">{{ summary.status?.videos ?? 0 }} 集</span>
+          </li>
+          <li>
+            <span class="label">字幕</span>
+            <span data-role="summary-transcripts">{{ summary.status?.transcripts ?? 0 }} 集</span>
+          </li>
+          <li>
+            <span class="label">教材</span>
+            <span data-role="summary-textbook">{{
+              summary.status?.textbook
+                ? `${summary.status.textbook}（${summary.status.textbookPages ?? "?"} 页）`
+                : "未附教材"
+            }}</span>
+          </li>
+          <li>
+            <span class="label">章节</span>
+            <span data-role="summary-sections"
+              >{{ summary.status?.chapters ?? 0 }} 章 {{ summary.status?.sections ?? 0 }} 节</span
+            >
+          </li>
+        </ul>
+        <ul v-if="summaryWarnings.length" class="warnings" data-role="summary-warnings">
+          <li v-for="warning in summaryWarnings" :key="warning">{{ warning }}</li>
+        </ul>
+        <div class="row">
+          <button type="button" class="primary" data-action="open-imported-course" @click="openImported">
+            打开课程
+          </button>
+          <button type="button" class="secondary" data-action="dismiss-summary" @click="openImported">
+            关闭
+          </button>
+        </div>
+      </section>
 
       <section class="bili">
         <h3>从 B 站导入</h3>
@@ -790,6 +869,24 @@ h2 {
   background: transparent;
   color: var(--fg-dim);
   cursor: pointer;
+}
+.summary {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-elev);
+  padding: 10px 12px;
+  margin-bottom: 14px;
+}
+.summary h3 {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+.summary .warnings {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.6;
 }
 .hint {
   margin: 0 0 12px;

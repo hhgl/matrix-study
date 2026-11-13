@@ -27,6 +27,7 @@ const PHYSICS: Course = {
 const listCourses = vi.fn();
 const switchCourse = vi.fn();
 const removeCourse = vi.fn();
+const courseStatuses = vi.fn();
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
@@ -35,6 +36,7 @@ vi.mock("../api", async (importOriginal) => {
     listCourses: (...a: unknown[]) => listCourses(...a),
     switchCourse: (...a: unknown[]) => switchCourse(...a),
     removeCourse: (...a: unknown[]) => removeCourse(...a),
+    courseStatuses: (...a: unknown[]) => courseStatuses(...a),
   };
 });
 
@@ -49,6 +51,36 @@ beforeEach(async () => {
   });
   switchCourse.mockReset().mockResolvedValue(PHYSICS);
   removeCourse.mockReset().mockResolvedValue(undefined);
+  courseStatuses.mockReset().mockResolvedValue([
+    {
+      courseId: "matrix-theory",
+      status: {
+        videos: 16,
+        transcripts: 17,
+        episodes: 16,
+        chapters: 2,
+        sections: 31,
+        hasIndex: true,
+        placeholderIndex: false,
+        textbook: "工程矩阵理论第二版.pdf",
+        textbookPages: 222,
+      },
+    },
+    {
+      courseId: "physics",
+      status: {
+        videos: 0,
+        transcripts: 0,
+        episodes: 0,
+        chapters: 0,
+        sections: 0,
+        hasIndex: false,
+        placeholderIndex: false,
+        textbook: null,
+        textbookPages: null,
+      },
+    },
+  ]);
   delete (globalThis as { confirm?: unknown }).confirm;
   await useCoursesStore().load();
 });
@@ -126,5 +158,16 @@ describe("CourseSwitcher", () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     await flushPromises();
     expect(w.find("[data-course-menu]").exists()).toBe(false);
+  });
+
+  it("shows what each course contains next to its name", async () => {
+    const w = mountSwitcher();
+    await w.find('[data-action="open-course-picker"]').trigger("click");
+    await flushPromises();
+    const matrix = w.find('[data-course-status="matrix-theory"]');
+    expect(matrix.text()).toContain("16 集");
+    expect(matrix.text()).toContain("字幕 17");
+    expect(matrix.text()).toContain("教材 ✓");
+    expect(w.find('[data-course-status="physics"]').text()).toContain("空目录");
   });
 });

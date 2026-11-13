@@ -82,6 +82,8 @@ pub fn run() {
             commands::list_derivations,
             commands::delete_derivation,
             commands::cancel_task,
+            commands::course_status,
+            commands::course_statuses,
             commands::probe_bilibili,
             commands::probe_ocw,
             commands::import_ocw,

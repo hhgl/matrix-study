@@ -454,3 +454,29 @@ export function listDerivations(
 export function deleteDerivation(id: string): Promise<void> {
   return invoke<void>("delete_derivation", { id });
 }
+
+/** What one course package contains right now (counts are read from disk). */
+export interface CourseStatus {
+  videos: number;
+  transcripts: number;
+  episodes: number;
+  chapters: number;
+  sections: number;
+  hasIndex: boolean;
+  placeholderIndex: boolean;
+  textbook: string | null;
+  textbookPages: number | null;
+}
+
+export interface CourseStatusRow {
+  courseId: string;
+  status: CourseStatus;
+}
+
+export function courseStatus(courseId?: string | null): Promise<CourseStatus> {
+  return invoke<CourseStatus>("course_status", { courseId: courseId ?? null });
+}
+
+export function courseStatuses(): Promise<CourseStatusRow[]> {
+  return invoke<CourseStatusRow[]>("course_statuses");
+}

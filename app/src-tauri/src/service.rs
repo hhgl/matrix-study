@@ -174,6 +174,16 @@ impl AppState {
         guard.clone()
     }
 
+    /// Looks a course up in the library so status commands can answer for
+    /// inactive courses too.
+    pub fn course_by_id(&self, id: &str) -> Result<Course, String> {
+        self.library()?
+            .courses
+            .into_iter()
+            .find(|course| course.id == id)
+            .ok_or_else(|| format!("找不到课程 {id}"))
+    }
+
     /// Analyses one captured video frame into a structured derivation.
     ///
     /// Runs at most once at a time: a second capture while the first is still
@@ -658,7 +668,7 @@ impl AppState {
     /// True when the index is the one-chapter placeholder written for courses
     /// that ship without chapter data.
     pub fn is_placeholder_index(index: &Index) -> bool {
-        index.chapters.len() == 1 && index.chapters[0].title == "全部视频"
+        crate::courses::is_placeholder(index)
     }
 
     /// Generates chapters for one course from its Whisper transcripts and writes
