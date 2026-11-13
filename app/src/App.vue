@@ -262,6 +262,12 @@ async function captureVideoFrame() {
 // frames. Both stay mounted (v-show) so switching back does not reload the
 // PDF or lose scroll state.
 const centerTab = ref<"pdf" | "derivations">("pdf");
+// Fullscreen chat hides the three panes and lets the Q&A area take the window.
+const chatFullscreen = ref(false);
+
+function toggleChatFullscreen() {
+  chatFullscreen.value = !chatFullscreen.value;
+}
 const lastCapture = ref<{
   episodeId: string;
   videoTime: number;
@@ -425,13 +431,21 @@ watch(videoStageRef, ensureStageObserver, { flush: "post" });
 
 onMounted(() => {
   window.addEventListener("resize", refreshSubtitleRow);
+  window.addEventListener("keydown", onEscape);
 });
+
+function onEscape(event: KeyboardEvent) {
+  if (event.key === "Escape" && chatFullscreen.value) {
+    chatFullscreen.value = false;
+  }
+}
 
 onBeforeUnmount(() => {
   stopChapterJob?.();
   resizeObserver?.disconnect();
   stageObserver?.disconnect();
   window.removeEventListener("resize", refreshSubtitleRow);
+  window.removeEventListener("keydown", onEscape);
 });
 
 async function onSelectSection(sectionNumber: string) {
@@ -603,7 +617,11 @@ async function reloadLlm() {
     <div v-if="loadError" class="fatal">{{ loadError }}</div>
     <div v-if="startupError" class="fatal">startup: {{ startupError }}</div>
 
-    <div ref="workspaceRef" class="workspace">
+    <div
+      ref="workspaceRef"
+      class="workspace"
+      :class="{ 'chat-fullscreen': chatFullscreen }"
+    >
       <div ref="panesRef" class="panes">
         <aside
           class="pane left"
@@ -780,10 +798,13 @@ async function reloadLlm() {
       />
       <footer
         class="chat-wrap"
-        :style="{ height: layout.bottomHeight.value + 'px' }"
+        :style="{ height: chatFullscreen ? '100%' : layout.bottomHeight.value + 'px' }"
       >
         <ChatPanel
-            @jump="onJumpCitation" />
+          :fullscreen="chatFullscreen"
+          @toggle-fullscreen="toggleChatFullscreen"
+          @jump="onJumpCitation"
+        />
       </footer>
     </div>
 
@@ -938,6 +959,13 @@ body,
   background: rgba(255, 255, 255, 0.12);
   color: var(--text);
 }
+/* Fullscreen Q&A: the three panes and their splitters step aside; the chat
+   widget keeps its own scroll container. */
+.workspace.chat-fullscreen > .panes,
+.workspace.chat-fullscreen > .divider {
+  display: none;
+}
+
 .workspace {
   flex: 1;
   display: flex;

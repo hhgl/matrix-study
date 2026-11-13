@@ -11,7 +11,11 @@ import type { Citation } from "../api";
 
 const chat = useChatStore();
 // Cited passages are jumped to by the parent (it owns video/PDF loading).
-defineEmits<{ (e: "jump", citation: Citation): void }>();
+const props = defineProps<{ fullscreen?: boolean }>();
+defineEmits<{
+  (e: "jump", citation: Citation): void;
+  (e: "toggle-fullscreen"): void;
+}>();
 
 // Composer text lives in the store so other panes can prefill a question
 // (e.g. "追问" on a derivation card); the input below is just a binding.
@@ -94,6 +98,17 @@ watch(
         @click="chat.clear()"
       >
         清空
+      </button>
+      <span class="head-spacer" />
+      <button
+        type="button"
+        class="fullscreen-btn"
+        data-action="toggle-chat-fullscreen"
+        :title="props.fullscreen ? '退出全屏（Esc）' : '问答区全屏'"
+        :aria-pressed="props.fullscreen ? 'true' : 'false'"
+        @click="$emit('toggle-fullscreen')"
+      >
+        {{ props.fullscreen ? "⇲ 退出全屏" : "⛶ 全屏" }}
       </button>
     </div>
 
@@ -216,6 +231,26 @@ watch(
   background: var(--panel);
   border-top: 1px solid var(--border);
 }
+.head-spacer {
+  flex: 1;
+}
+
+.fullscreen-btn {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.fullscreen-btn:hover {
+  color: var(--fg);
+  border-color: var(--line);
+}
+
 .chat-head {
   display: flex;
   align-items: center;

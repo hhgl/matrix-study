@@ -14,8 +14,9 @@ vi.mock("../api", () => ({
 
 let pinia: ReturnType<typeof createPinia>;
 
-function mountPanel() {
+function mountPanel(props: Record<string, unknown> = {}) {
   return mount(ChatPanel, {
+    props,
     global: { plugins: [pinia] },
   });
 }
@@ -197,5 +198,20 @@ describe("citation chips", () => {
     ];
     await wrapper.vm.$nextTick();
     expect(wrapper.find("[data-role='citations']").exists()).toBe(false);
+  });
+
+  it("asks the parent to toggle fullscreen", async () => {
+    const wrapper = mountPanel();
+    const button = wrapper.find("[data-action='toggle-chat-fullscreen']");
+    expect(button.text()).toContain("全屏");
+    await button.trigger("click");
+    expect(wrapper.emitted("toggle-fullscreen")).toHaveLength(1);
+  });
+
+  it("labels the button as exit when already fullscreen", () => {
+    const wrapper = mountPanel({ fullscreen: true });
+    const button = wrapper.find("[data-action='toggle-chat-fullscreen']");
+    expect(button.text()).toContain("退出全屏");
+    expect(button.attributes("aria-pressed")).toBe("true");
   });
 });
