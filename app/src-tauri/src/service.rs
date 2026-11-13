@@ -1208,7 +1208,13 @@ impl AppState {
     /// prompt) for the streaming `chat` command. Token stays backend-only.
     #[allow(dead_code)]
     pub fn chat_endpoint(&self) -> Result<ChatEndpoint, String> {
-        let provider = self.effective_provider()?;
+        // The titlebar selection must win here too: chat, compaction and frame
+        // analysis should all talk to the model the user picked, not to
+        // ccSwitch's globally-active provider.
+        let provider = match self.selected_provider() {
+            Some(selected) => selected,
+            None => self.effective_provider()?,
+        };
         let vision = self
             .manual_override_vision()
             .unwrap_or_else(|| config::guess_vision(&provider.model));
@@ -1908,6 +1914,42 @@ mod tests {
         assert_eq!(ep.model, "ark-code-latest");
         assert_eq!(ep.auth_token, "ccswitch-token");
         assert!(ep.system.contains("工程矩阵理论"));
+    }
+
+    #[test]
+    fn chat_endpoint_follows_the_titlebar_selection() {
+        use crate::settings::ModelSelection;
+        let f = setup();
+        // A second ccSwitch provider with a different model, so the catalog has
+        // something to choose besides ccSwitch's active provider.
+        let db = f.tmp.path().join("home").join(".cc-switch").join("cc-switch.db");
+        let conn = rusqlite::Connection::open(db).unwrap();
+        conn.execute(
+            "INSERT INTO providers (id, app_type, name, settings_config) VALUES (?1,'claude','mini',?2)",
+            rusqlite::params![
+                "uuid-2",
+                r#"{"env":{"ANTHROPIC_BASE_URL":"https://mini/api","ANTHROPIC_AUTH_TOKEN":"mini-token","ANTHROPIC_MODEL":"MiniMax-M3.1-Flash[1M]"}}"#
+            ],
+        )
+        .unwrap();
+        drop(conn);
+
+        let entry = f
+            .state
+            .catalog()
+            .into_iter()
+            .find(|e| e.option.model == "MiniMax-M3.1-Flash")
+            .expect("catalog has the second provider");
+        f.state
+            .select_model(Some(ModelSelection {
+                provider_id: entry.option.provider_id.clone(),
+                model: entry.option.model.clone(),
+            }))
+            .unwrap();
+
+        let ep = f.state.chat_endpoint().unwrap();
+        assert_eq!(ep.model, "MiniMax-M3.1-Flash");
+        assert_eq!(ep.base_url, "https://mini/api");
     }
 
     #[test]
