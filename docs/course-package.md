@@ -16,7 +16,8 @@
 ├── data/
 │   ├── index.json               # 章节索引，缺失则自动生成占位索引
 │   ├── courseware.json          # 可选，视觉抽帧得到的「第几页/第几秒讲什么」
-│   └── labels.json              # 可选，讲义标题覆盖表（见 §5）
+│   ├── labels.json              # 可选，讲义标题覆盖表（见 §5）
+│   └── derivations/             # 可选，视频截图识别的推导（缓存 + 原图）
 ├── p01 - 01 概率空间.mp4         # 视频；文件名即 episode 的视频文件
 └── transcripts/
     └── p01_result.json          # 可选，与该集同 id 的 Whisper 转写稿
@@ -24,6 +25,9 @@
 
 约定：
 
+- `data/derivations/` 由「推导」页签写入：每次截图识别生成 `d-<毫秒>.png`（原图）
+  和一行 `derivations` 记录（图像指纹、集、秒数、章节、页码、LaTeX 步骤）。
+  同一帧再识别会直接命中缓存；删掉这个目录只是丢失历史卡片，不影响其它功能。
 - **视频文件名不要求规则**，只要 `index.json` 里的 `videoFile` 与磁盘一致。
 - **转写稿文件名 = episode id + `_result.json`**（如 `p01_result.json`），
   内容见 §6。没有转写稿的集，字幕面板显示「本集暂无字幕」，问答仍可用视频帧/讲义。
