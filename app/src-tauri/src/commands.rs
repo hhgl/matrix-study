@@ -14,7 +14,25 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 /// Default media root (videos + PDF). Can be overridden with the
 /// `MATRIX_STUDY_MEDIA_DIR` environment variable for development.
-const DEFAULT_MEDIA_DIR: &str = "/Users/hangl/Videos/MatrixTheory-Bilibili";
+/// Where the built-in course lives on a fresh install.
+///
+/// The original build hard-coded the author's media folder, so a clone on any
+/// other machine started with a course pointing at a path that does not exist.
+/// Fall back to `<app data>/media` and an empty "我的课程" that the user
+/// replaces through 「＋ 添加课程…」.
+fn default_course_dir(app_data_dir: &std::path::Path) -> (std::path::PathBuf, String) {
+    if let Ok(dir) = std::env::var("MATRIX_STUDY_MEDIA_DIR") {
+        return (std::path::PathBuf::from(dir), "我的课程".to_string());
+    }
+    if let Some(dev) = dirs::video_dir().map(|v| v.join("MatrixTheory-Bilibili")) {
+        if dev.is_dir() {
+            return (dev, "工程矩阵理论".to_string());
+        }
+    }
+    let fallback = app_data_dir.join("media");
+    let _ = std::fs::create_dir_all(&fallback);
+    (fallback, "我的课程".to_string())
+}
 
 fn parse_kind(kind: &str) -> Result<AssetKind, String> {
     match kind {
@@ -1490,9 +1508,6 @@ fn rebuild_index_in_background(app: &AppHandle) {
 }
 
 pub fn build_state(app: &AppHandle) -> Result<AppState, String> {
-    let media_dir = std::env::var("MATRIX_STUDY_MEDIA_DIR")
-        .unwrap_or_else(|_| DEFAULT_MEDIA_DIR.to_string());
-
     // In dev, index.json lives in ../src/data relative to the crate. In a
     // bundled app it ships as a resource; MATRIX_STUDY_DATA_DIR can point
     // anywhere.
@@ -1512,12 +1527,13 @@ pub fn build_state(app: &AppHandle) -> Result<AppState, String> {
     let home = dirs::home_dir()
         .ok_or_else(|| "cannot resolve home directory".to_string())?;
 
+    let (media_dir, default_title) = default_course_dir(&app_data_dir);
     let library_path = app_data_dir.join(crate::courses::LIBRARY_FILE);
     let library = crate::courses::load_or_migrate(
         &library_path,
-        std::path::PathBuf::from(media_dir),
+        media_dir,
         data_dir,
-        "工程矩阵理论",
+        &default_title,
     )?;
     let course = library
         .active()
