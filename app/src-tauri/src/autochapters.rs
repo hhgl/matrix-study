@@ -411,6 +411,7 @@ pub fn build_index(textbook: TextbookInfo, drafts: &[EpisodeDraft], episodes: &[
             title: title.clone(),
             book_page: 0,
             pdf_page: 0,
+            pages: Default::default(),
         });
     }
 
@@ -426,6 +427,7 @@ pub fn build_index(textbook: TextbookInfo, drafts: &[EpisodeDraft], episodes: &[
                     video_end: *end,
                     book_page: 0,
                     pdf_page: 0,
+                    pages: Default::default(),
                     summary: String::new(),
                     confidence: "auto".to_string(),
                     evidence: String::new(),

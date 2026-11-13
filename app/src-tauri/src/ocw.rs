@@ -353,6 +353,7 @@ pub fn build_index(course: &OcwCourse, spans: &[usize]) -> Index {
             title: handout.label.clone(),
             book_page: page,
             pdf_page: page,
+            pages: Default::default(),
         });
         if let Some(count) = spans.get(index) {
             page += *count as i64;
@@ -591,6 +592,7 @@ pub fn build_index_with_episodes(
                 video_end: *duration,
                 book_page: pdf_page,
                 pdf_page,
+                pages: Default::default(),
                 summary: String::new(),
                 confidence: "auto".to_string(),
                 evidence: String::new(),

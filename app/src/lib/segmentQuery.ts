@@ -9,6 +9,8 @@ export interface Segment {
   videoEnd: number;
   bookPage: number;
   pdfPage: number;
+  /** Page in extra volumes, keyed by PDF file name. */
+  pages?: Record<string, number>;
   summary: string;
   confidence: Confidence;
   evidence: string;
@@ -30,6 +32,8 @@ export interface Section {
   title: string;
   bookPage: number;
   pdfPage: number;
+  /** Page in extra volumes, keyed by PDF file name. */
+  pages?: Record<string, number>;
 }
 
 export interface Chapter {

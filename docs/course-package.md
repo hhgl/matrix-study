@@ -137,6 +137,8 @@
 ```
 - `chapters[].number` 可以为空字符串：左侧树只显示章节标题，不显示「第 0 章」。
   OCW 导入生成的就是单章「課程講義」。
+- 每本读物自己的页码放在 `sections[].pages` / `segments[].pages`（键 = PDF 文件名），例如
+  `"pages": { "reference-tse-viswanath.pdf": 26 }`；主教材仍用 `pdfPage`，切换读物时前端按当前书取页。
 - `sections[].number` 必须在 `episodes[].segments[].section` 里被引用，
   否则该小节无法跳到视频（前端会退化为「最近的小节」）。
 - `segments` 是**时间轴片段**：`videoStart`–`videoEnd` 对应 `section`。

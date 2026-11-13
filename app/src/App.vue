@@ -527,6 +527,19 @@ async function chooseTextbook(next: number) {
   await loadTextbook();
 }
 
+/**
+ * Page to open for a section in the currently selected volume. The primary
+ * textbook keeps using `pdfPage`; extra volumes use their entry in `pages`.
+ */
+function pageForSection(sectionNumber: string | undefined): number | undefined {
+  if (!sectionNumber) return undefined;
+  const section = indexStore.sectionByNumber(sectionNumber);
+  const book = currentTextbook.value;
+  if (!section || !book) return undefined;
+  if (book.pdfFile === indexStore.index?.textbook.pdfFile) return Math.max(1, section.pdfPage || 1);
+  return Math.max(1, section.pages?.[book.pdfFile] ?? 1);
+}
+
 /** Loads everything that belongs to the active course package. */
 async function loadCourseContent() {
   loadError.value = "";
@@ -616,12 +629,14 @@ async function onSelectSection(sectionNumber: string) {
       trace(
         `section ${sectionNumber}: no direct video mapping, falling back to ${fallback.episodeId}@${fallback.videoStart}s (same chapter)`,
       );
-      if (section) linkage.setPdfPage(section.pdfPage);
-      await jumpToLocation({ ...fallback, pdfPage: section?.pdfPage ?? fallback.pdfPage });
+      const page = pageForSection(sectionNumber) ?? section?.pdfPage;
+      if (page) linkage.setPdfPage(page);
+      await jumpToLocation({ ...fallback, pdfPage: page ?? fallback.pdfPage });
     } else {
       // Entire chapter has no video mappings yet; just flip the PDF.
       trace(`section ${sectionNumber}: no video mapping in chapter, flipping PDF only`);
-      if (section) linkage.setPdfPage(section.pdfPage);
+      const page = pageForSection(sectionNumber) ?? section?.pdfPage;
+      if (page) linkage.setPdfPage(page);
     }
     return;
   }
@@ -634,7 +649,8 @@ async function onSelectSection(sectionNumber: string) {
     };
     return;
   }
-  await jumpToLocation(locs[0]);
+  const page = pageForSection(sectionNumber);
+  await jumpToLocation(page ? { ...locs[0], pdfPage: page } : locs[0]);
 }
 
 /** 习题课/复习课: no section mapping, so jump to the episode start and keep the PDF. */
@@ -643,6 +659,12 @@ async function onSelectReviewEpisode(episodeId: string) {
   if (!ep) return;
   trace(`-> review episode ${episodeId} @ 0s`);
   await jumpToLocation({ episodeId, videoStart: 0, pdfPage: linkage.pdfPage });
+}
+
+/** Multi-location picker: apply the current volume's page for that section. */
+async function onChooseLocation(loc: SectionLocation) {
+  const page = pageForSection(pendingPicker.value?.sectionNumber);
+  await jumpToLocation(page ? { ...loc, pdfPage: page } : loc);
 }
 
 async function jumpToLocation(loc: SectionLocation) {
@@ -1014,7 +1036,7 @@ async function reloadLlm() {
       :section-title="pendingPicker.sectionTitle"
       :index="indexStore.index"
       :options="pendingPicker.options"
-      @choose="jumpToLocation"
+      @choose="onChooseLocation"
       @cancel="cancelPicker"
     />
   </div>

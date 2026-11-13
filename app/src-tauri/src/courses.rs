@@ -282,6 +282,7 @@ pub fn write_placeholder_index(
             title: stem.clone(),
             book_page: 0,
             pdf_page: 0,
+            pages: Default::default(),
         });
         episodes.push(Episode {
             id,
@@ -296,6 +297,7 @@ pub fn write_placeholder_index(
                 video_end: 86_400.0,
                 book_page: 0,
                 pdf_page: 0,
+                pages: Default::default(),
                 summary: String::new(),
                 confidence: String::new(),
                 evidence: String::new(),

@@ -18,6 +18,9 @@ pub struct Section {
     pub title: String,
     pub book_page: i64,
     pub pdf_page: i64,
+    /// Page in extra volumes, keyed by PDF file name (lecture notes, reference book...).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub pages: std::collections::BTreeMap<String, i64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -35,6 +38,9 @@ pub struct Segment {
     pub video_end: f64,
     pub book_page: i64,
     pub pdf_page: i64,
+    /// Page in extra volumes, keyed by PDF file name.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub pages: std::collections::BTreeMap<String, i64>,
     pub summary: String,
     pub confidence: String,
     pub evidence: String,
