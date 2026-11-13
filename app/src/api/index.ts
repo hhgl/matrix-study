@@ -116,6 +116,10 @@ export interface BilibiliPreview {
   links: string[];
   /** Cloud-drive extraction codes mentioned next to those links. */
   accessCodes: string[];
+  /** How many comments were scanned for textbook clues. */
+  commentsScanned: number;
+  /** True when the link points at a multi-part series. */
+  series: boolean;
 }
 
 export interface BilibiliProgress {

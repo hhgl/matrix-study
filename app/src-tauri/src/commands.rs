@@ -1003,8 +1003,22 @@ pub fn attach_textbook(
 }
 
 #[tauri::command]
-pub fn probe_bilibili(url: String) -> Result<crate::bilibili::Preview, String> {
-    crate::bilibili::probe(&url)
+pub async fn probe_bilibili(url: String) -> Result<crate::bilibili::Preview, String> {
+    let probe_url = url.clone();
+    let mut preview = tauri::async_runtime::spawn_blocking(move || crate::bilibili::probe(&probe_url))
+        .await
+        .map_err(|e| format!("解析任务失败：{e}"))??;
+    // The web API knows the real part titles and the numeric id needed for the
+    // comment endpoint; comments are where students mention the textbook.
+    if let Some(bvid) = crate::bilibili::bvid_of(&url) {
+        if let Ok(view) = crate::bilibili::fetch_view(&bvid).await {
+            let comments = crate::bilibili::fetch_comments(view.aid)
+                .await
+                .unwrap_or_default();
+            crate::bilibili::merge_web_info(&mut preview, &view, &comments);
+        }
+    }
+    Ok(preview)
 }
 
 /// Downloads a Bilibili video (or every part of a multi-P video) into a folder

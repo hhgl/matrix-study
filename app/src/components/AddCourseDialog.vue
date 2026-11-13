@@ -457,7 +457,13 @@ async function submit() {
         </div>
         <div v-if="biliPreview" class="bili-preview" data-role="bilibili-preview">
           <strong>{{ biliPreview.title }}</strong>
-          <span>· {{ biliPreview.episodes.length }} 集 · {{ Math.round(totalSeconds / 60) }} 分钟</span>
+          <span>
+            · {{ biliPreview.series ? "系列课 " : "" }}{{ biliPreview.episodes.length }} 集 ·
+            {{ Math.round(totalSeconds / 60) }} 分钟
+          </span>
+          <span v-if="biliPreview.commentsScanned" class="bili-comments" data-role="bilibili-comments">
+            已扫描评论 {{ biliPreview.commentsScanned }} 条
+          </span>
         </div>
         <div class="row">
           <input
@@ -488,7 +494,7 @@ async function submit() {
           />
         </div>
         <div v-if="biliPreview?.textbookHints.length" class="bili-hints" data-role="bilibili-hints">
-          <p class="label">简介里提到的教材</p>
+          <p class="label">简介与评论里提到的教材</p>
           <ul class="hint-list">
             <li v-for="hint in biliPreview.textbookHints" :key="hint">{{ hint }}</li>
           </ul>
@@ -810,6 +816,10 @@ async function submit() {
 .bili-preview strong {
   color: var(--fg);
   font-weight: 500;
+}
+.bili-comments {
+  margin-left: auto;
+  color: var(--accent);
 }
 .bili-hints {
   margin: 0 0 10px;

@@ -56,6 +56,8 @@ const PREVIEW = {
   textbookHints: ["教材：《工程矩阵理论》第二版"],
   links: ["https://pan.example.com/s/abc"],
   accessCodes: ["ab12"],
+  commentsScanned: 12,
+  series: true,
 };
 const probeBilibili = vi.fn();
 const importBilibili = vi.fn();
@@ -213,6 +215,8 @@ describe("AddCourseDialog", () => {
 
     expect(probeBilibili).toHaveBeenCalledWith("https://www.bilibili.com/video/BV1xx");
     const preview = w.find("[data-role='bilibili-preview']").text();
+    expect(preview).toContain("系列课");
+    expect(w.find("[data-role='bilibili-comments']").text()).toContain("12");
     expect(preview).toContain("矩阵论 2022 春");
     expect(preview).toContain("2 集");
     expect(preview).toContain("110 分钟");

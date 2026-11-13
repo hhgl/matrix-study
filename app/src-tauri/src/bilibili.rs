@@ -36,6 +36,12 @@ pub struct Preview {
     pub links: Vec<String>,
     /// Cloud-drive extraction codes mentioned next to those links.
     pub access_codes: Vec<String>,
+    /// How many comments were scanned for textbook clues.
+    #[serde(default)]
+    pub comments_scanned: usize,
+    /// True when the link points at a multi-part series.
+    #[serde(default)]
+    pub series: bool,
 }
 
 /// Parses `yt-dlp -J` output. A single video has no `entries`; a multi-part
@@ -87,12 +93,15 @@ pub fn parse_preview(json: &str) -> Result<Preview, String> {
             duration_sec: value.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0),
         });
     }
+    let series_flag = episodes.len() > 1;
     Ok(Preview {
         title,
         episodes,
         textbook_hints: textbook_hints(&description),
         links: links(&description),
         access_codes: access_codes(&description),
+        comments_scanned: 0,
+        series: series_flag,
         description,
     })
 }
@@ -370,6 +379,219 @@ pub fn probe(url: &str) -> Result<Preview, String> {
     run_probe(url)
 }
 
+/// Arguments for `yt-dlp` when downloading a course (without the URL).
+///
+/// `--no-playlist` must only be used for single videos: keeping it on a
+/// multi-part series makes yt-dlp stop after the first part.
+pub fn download_args(dir: &Path, playlist: bool) -> Vec<String> {
+    let mut args: Vec<String> = vec![
+        "-f".into(),
+        "bv*+ba/b".into(),
+        "--merge-output-format".into(),
+        "mp4".into(),
+        "--write-subs".into(),
+        "--write-auto-subs".into(),
+        "--sub-langs".into(),
+        "zh-Hans,zh-CN,zh,ai-zh".into(),
+        "--convert-subs".into(),
+        "srt".into(),
+        "--newline".into(),
+        "--no-warnings".into(),
+    ];
+    if !playlist {
+        args.push("--no-playlist".into());
+    }
+    args.push("-o".into());
+    args.push(output_template(dir, playlist));
+    args
+}
+
+/// What the Bilibili web API tells us about a video: its numeric id (needed for
+/// the comment endpoint), the full description and the parts of a multi-P video.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VideoView {
+    pub aid: u64,
+    pub description: String,
+    pub pages: Vec<PreviewEpisode>,
+}
+
+/// Extracts the `BV…` id from any Bilibili URL.
+pub fn bvid_of(url: &str) -> Option<String> {
+    let start = url.find("BV")?;
+    let id: String = url[start..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .collect();
+    (id.len() >= 12).then_some(id)
+}
+
+/// Parses `x/web-interface/view` into the parts the importer needs.
+pub fn parse_view(json: &str) -> Result<VideoView, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|e| format!("无法解析 B 站视频信息：{e}"))?;
+    if value.get("code").and_then(|c| c.as_i64()) != Some(0) {
+        let message = value
+            .get("message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("未知错误");
+        return Err(format!("B 站接口返回错误：{message}"));
+    }
+    let data = value.get("data").ok_or("B 站接口没有返回视频信息")?;
+    let aid = data.get("aid").and_then(|v| v.as_u64()).unwrap_or(0);
+    let description = data
+        .get("desc")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let mut pages = Vec::new();
+    for (position, page) in data
+        .get("pages")
+        .and_then(|v| v.as_array())
+        .map(|v| v.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+    {
+        let index = page
+            .get("page")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as usize)
+            .unwrap_or(position + 1);
+        let part = page
+            .get("part")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let duration_sec = page.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        pages.push(PreviewEpisode {
+            index,
+            title: part,
+            duration_sec,
+        });
+    }
+    Ok(VideoView {
+        aid,
+        description,
+        pages,
+    })
+}
+
+/// Collects comment texts (top level plus the replies Bilibili includes).
+pub fn parse_comment_messages(json: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    let mut messages = Vec::new();
+    let replies = value
+        .get("data")
+        .and_then(|d| d.get("replies"))
+        .and_then(|r| r.as_array())
+        .cloned()
+        .unwrap_or_default();
+    for reply in replies {
+        if let Some(message) = reply
+            .get("content")
+            .and_then(|c| c.get("message"))
+            .and_then(|m| m.as_str())
+        {
+            messages.push(message.replace('\n', " ").trim().to_string());
+        }
+        for child in reply
+            .get("replies")
+            .and_then(|r| r.as_array())
+            .cloned()
+            .unwrap_or_default()
+        {
+            if let Some(message) = child
+                .get("content")
+                .and_then(|c| c.get("message"))
+                .and_then(|m| m.as_str())
+            {
+                messages.push(message.replace('\n', " ").trim().to_string());
+            }
+        }
+    }
+    messages.retain(|m| !m.is_empty());
+    messages
+}
+
+fn bili_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15")
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("无法创建 HTTP 客户端：{e}"))
+}
+
+/// Fetches the video info (parts + description) from the public web API.
+pub async fn fetch_view(bvid: &str) -> Result<VideoView, String> {
+    let url = format!("https://api.bilibili.com/x/web-interface/view?bvid={bvid}");
+    let response = bili_client()?
+        .get(&url)
+        .header("Referer", "https://www.bilibili.com/")
+        .send()
+        .await
+        .map_err(|e| format!("请求 B 站视频信息失败：{e}"))?;
+    let body = response
+        .text()
+        .await
+        .map_err(|e| format!("读取 B 站视频信息失败：{e}"))?;
+    parse_view(&body)
+}
+
+/// Fetches the hottest comments; they often name the textbook or share a PDF.
+pub async fn fetch_comments(aid: u64) -> Result<Vec<String>, String> {
+    let url = format!(
+        "https://api.bilibili.com/x/v2/reply?type=1&oid={aid}&sort=2&ps=20&pn=1"
+    );
+    let response = bili_client()?
+        .get(&url)
+        .header("Referer", "https://www.bilibili.com/")
+        .send()
+        .await
+        .map_err(|e| format!("请求 B 站评论失败：{e}"))?;
+    let body = response
+        .text()
+        .await
+        .map_err(|e| format!("读取 B 站评论失败：{e}"))?;
+    Ok(parse_comment_messages(&body))
+}
+
+/// Merges the web API data into a `yt-dlp` preview: real part titles, the full
+/// description and textbook clues found in the comments.
+pub fn merge_web_info(preview: &mut Preview, view: &VideoView, comments: &[String]) {
+    if view.pages.len() > 1 {
+        preview.episodes = view.pages.clone();
+    }
+    preview.series = preview.episodes.len() > 1;
+    if preview.description.trim().is_empty() {
+        preview.description = view.description.clone();
+    }
+    if preview.title.trim().is_empty() {
+        preview.title = "B 站课程".to_string();
+    }
+    let mut source = preview.description.clone();
+    if !view.description.trim().is_empty() && view.description != preview.description {
+        source.push('\n');
+        source.push_str(&view.description);
+    }
+    for comment in comments {
+        source.push('\n');
+        source.push_str(comment);
+    }
+    preview.textbook_hints = textbook_hints(&source);
+    let mut hint_links = links(&source);
+    let mut codes = access_codes(&source);
+    preview.textbook_hints.retain(|h| !h.is_empty());
+    preview.links.append(&mut hint_links);
+    preview.links.dedup();
+    preview.access_codes.append(&mut codes);
+    preview.access_codes.dedup();
+    preview.comments_scanned = comments.len();
+}
+
 fn output_template(dir: &Path, playlist: bool) -> String {
     if playlist {
         format!("{}/p%(playlist_index)02d - %(title)s.%(ext)s", dir.display())
@@ -391,18 +613,7 @@ pub fn download(
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("无法创建目录 {}：{e}", dir.display()))?;
     let mut child = Command::new(YTDLP)
-        .arg("-f")
-        .arg("bv*+ba/b")
-        .args(["--merge-output-format", "mp4"])
-        .args(["--write-subs", "--write-auto-subs"])
-        .args(["--sub-langs", "zh-Hans,zh-CN,zh,ai-zh"])
-        .args(["--convert-subs", "srt"])
-        .args(["--newline", "--no-warnings", "--no-playlist"])
-        // `--no-playlist` would drop the other parts of a multi-P video, so only
-        // pass it for single-video URLs.
-        .args(if playlist { Vec::new() } else { vec!["--no-playlist"] })
-        .arg("-o")
-        .arg(output_template(dir, playlist))
+        .args(download_args(dir, playlist))
         .arg(url)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -567,5 +778,90 @@ mod tests {
         let raw = std::fs::read_to_string(dir.path().join("transcripts/p01_result.json")).unwrap();
         assert!(raw.contains("中文一句"), "got {raw}");
         assert!(!raw.contains("An English line"));
+    }
+
+    #[test]
+    fn download_args_keep_every_part_of_a_series() {
+        let dir = Path::new("/tmp/course");
+        let series = download_args(dir, true);
+        assert!(!series.iter().any(|a| a == "--no-playlist"), "{series:?}");
+        assert!(series.iter().any(|a| a.contains("p%(playlist_index)02d")));
+
+        let single = download_args(dir, false);
+        assert!(single.iter().any(|a| a == "--no-playlist"), "{single:?}");
+        assert!(single.iter().any(|a| a.contains("p01 - %(title)s")));
+    }
+
+    #[test]
+    fn bvid_of_handles_urls_with_a_part_and_tracking_tail() {
+        let url = "https://www.bilibili.com/video/BV1RB421672Q/?p=1&spm_id_from=333.337";
+        assert_eq!(bvid_of(url).as_deref(), Some("BV1RB421672Q"));
+        assert_eq!(bvid_of("https://www.bilibili.com/video/av123"), None);
+    }
+
+    #[test]
+    fn parse_view_reads_the_parts_and_the_description() {
+        let json = r#"{"code":0,"data":{"aid":1350204475,"desc":"参考教材《无线通信基础》",
+            "pages":[{"page":1,"part":"time representation","duration":6671},
+                     {"page":2,"part":"fading and diversity","duration":7137}]}}"#;
+        let view = parse_view(json).unwrap();
+        assert_eq!(view.aid, 1350204475);
+        assert_eq!(view.pages.len(), 2);
+        assert_eq!(view.pages[1].index, 2);
+        assert_eq!(view.pages[1].title, "fading and diversity");
+        assert_eq!(view.pages[1].duration_sec, 7137.0);
+        assert!(view.description.contains("无线通信基础"));
+    }
+
+    #[test]
+    fn parse_view_reports_api_errors() {
+        let json = r#"{"code":-404,"message":"啥都木有"}"#;
+        let error = parse_view(json).unwrap_err();
+        assert!(error.contains("啥都木有"), "{error}");
+    }
+
+    #[test]
+    fn parse_comments_includes_the_replies() {
+        let json = r#"{"code":0,"data":{"replies":[
+            {"content":{"message":"有教材吗"},
+             "replies":[{"content":{"message":"教材是《无线通信基础》\n第二版"}}]},
+            {"content":{"message":"太强了"}}]}}"#;
+        let messages = parse_comment_messages(json);
+        assert_eq!(messages.len(), 3);
+        assert!(messages[1].contains("无线通信基础"));
+        assert!(!messages[1].contains('\n'));
+    }
+
+    #[test]
+    fn merge_web_info_fills_titles_and_scans_comments_for_clues() {
+        let mut preview = Preview {
+            title: "无线通信".to_string(),
+            episodes: vec![PreviewEpisode { index: 1, title: String::new(), duration_sec: 0.0 }],
+            description: String::new(),
+            textbook_hints: Vec::new(),
+            links: Vec::new(),
+            access_codes: Vec::new(),
+            comments_scanned: 0,
+            series: false,
+        };
+        let view = VideoView {
+            aid: 1,
+            description: "课程简介".to_string(),
+            pages: (1..=10)
+                .map(|n| PreviewEpisode { index: n, title: format!("part {n}"), duration_sec: 3600.0 })
+                .collect(),
+        };
+        let comments = vec![
+            "求教材《无线通信基础》".to_string(),
+            "讲义在这里 https://example.com/book.pdf 提取码：ab12".to_string(),
+        ];
+        merge_web_info(&mut preview, &view, &comments);
+        assert_eq!(preview.episodes.len(), 10);
+        assert_eq!(preview.episodes[4].title, "part 5");
+        assert!(preview.series);
+        assert_eq!(preview.comments_scanned, 2);
+        assert!(preview.textbook_hints.iter().any(|h| h.contains("无线通信基础")));
+        assert!(preview.links.iter().any(|l| l.contains("example.com/book.pdf")));
+        assert!(preview.access_codes.iter().any(|c| c == "ab12"));
     }
 }
