@@ -67,11 +67,13 @@ npm run tauri dev      # 首次会编译 Rust 依赖，约 3–5 分钟
 | `yt-dlp` | B 站 / YouTube / OCW 视频下载 |
 | `mlx-whisper`（Python venv） | 本地语音转写；见 `scripts/transcribe_dir.py` |
 
+Python 依赖见 [`requirements.txt`](requirements.txt)，完整版本矩阵见 [`DEPENDENCIES.md`](DEPENDENCIES.md)。
+
 自建转写环境：
 
 ```bash
 python3 -m venv ~/.venvs/whisper
-~/.venvs/whisper/bin/pip install mlx-whisper
+~/.venvs/whisper/bin/pip install -r requirements.txt
 ~/.venvs/whisper/bin/python scripts/transcribe_dir.py "/path/to/course" --language ""
 ```
 

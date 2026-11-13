@@ -1,0 +1,17 @@
+# Optional Python pipeline for MatrixStudy.
+#
+# The desktop app (Rust + Vue) does not need Python at all. These packages are
+# only used by the offline data pipeline in scripts/:
+#   - transcribe_dir.py / batch_transcribe*.py : local Whisper transcription
+#   - PDF handout merging (docs/course-package.md, OCW import tooling)
+#
+# Tested with Python 3.12 on macOS 14 (Apple Silicon).
+# Install into an isolated env, e.g.:
+#   python3 -m venv ~/.venvs/whisper
+#   ~/.venvs/whisper/bin/pip install -r requirements.txt
+
+# Local speech-to-text (Apple Silicon / Metal). Requires macOS on arm64.
+mlx-whisper==0.4.3
+
+# Merge handout PDFs into a single textbook.pdf.
+pypdf==7.0.1
