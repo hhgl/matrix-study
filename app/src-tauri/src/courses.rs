@@ -310,6 +310,7 @@ pub fn write_placeholder_index(
             pdf_file: pdf.unwrap_or_default(),
             page_offset: 0,
         },
+        textbooks: Vec::new(),
         chapters: vec![Chapter {
             number: "0".to_string(),
             title: "全部视频".to_string(),

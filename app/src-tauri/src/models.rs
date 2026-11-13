@@ -58,6 +58,10 @@ pub struct Episode {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Index {
     pub textbook: TextbookInfo,
+    /// Extra volumes a course may ship (lecture notes + reference book...).
+    /// The first entry of `textbook` stays the primary one for retrieval.
+    #[serde(default)]
+    pub textbooks: Vec<TextbookInfo>,
     pub chapters: Vec<Chapter>,
     pub episodes: Vec<Episode>,
 }

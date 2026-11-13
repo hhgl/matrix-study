@@ -38,13 +38,17 @@ export interface Chapter {
   sections: Section[];
 }
 
+export interface TextbookInfo {
+  title: string;
+  author: string;
+  pdfFile: string;
+  pageOffset: number;
+}
+
 export interface Index {
-  textbook: {
-    title: string;
-    author: string;
-    pdfFile: string;
-    pageOffset: number;
-  };
+  textbook: TextbookInfo;
+  /** Extra volumes (lecture notes + reference book). Optional for old courses. */
+  textbooks?: TextbookInfo[];
   chapters: Chapter[];
   episodes: Episode[];
 }

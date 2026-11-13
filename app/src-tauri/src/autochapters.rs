@@ -444,6 +444,7 @@ pub fn build_index(textbook: TextbookInfo, drafts: &[EpisodeDraft], episodes: &[
 
     Index {
         textbook,
+        textbooks: Vec::new(),
         chapters,
         episodes: out_episodes,
     }

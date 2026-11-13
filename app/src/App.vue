@@ -27,6 +27,7 @@ import { subtitleRowHeight } from "./lib/subtitles";
 import type { SectionLocation } from "./lib/segmentQuery";
 import { nearestVideoLocation } from "./lib/segmentQuery";
 import { resolveAsset, onAutoChapters, autoChapters, type AutoChaptersEvent } from "./api";
+import { textbookLabel, textbookList } from "./lib/textbooks";
 import { useLlmConfig } from "./composables/useLlmConfig";
 import { trace, reportError } from "./lib/frontendLog";
 import { cssSelectionToCropRect, type Rect } from "./lib/pdfCoords";
@@ -110,6 +111,8 @@ chat.setPlayback(() => ({
 
 const pdfSrc = ref("");
 const pdfMissing = ref(false);
+const textbookIndex = ref(0);
+const textbookPages = new Map<string, number>();
 const videoSrc = ref("");
 const videoElKey = ref(0); // forces the <video> element to reload on episode change
 const settingsOpen = ref(false);
@@ -497,6 +500,33 @@ onMounted(async () => {
   await loadCourseContent();
 });
 
+const textbooks = computed(() => textbookList(indexStore.index));
+const currentTextbook = computed(() => textbooks.value[textbookIndex.value] ?? textbooks.value[0]);
+
+/** Resolves the PDF of the currently selected volume. */
+async function loadTextbook() {
+  const book = currentTextbook.value;
+  pdfMissing.value = !book;
+  if (!book) {
+    pdfSrc.value = "";
+    return;
+  }
+  trace(`resolving PDF asset: ${book.pdfFile}`);
+  pdfSrc.value = await resolveAsset("pdf", book.pdfFile);
+  trace(`PDF asset URL: ${pdfSrc.value}`);
+}
+
+/** Switches volume, remembering where each book was left. */
+async function chooseTextbook(next: number) {
+  const previous = currentTextbook.value;
+  if (previous) textbookPages.set(previous.pdfFile, Math.max(1, linkage.pdfPage));
+  textbookIndex.value = next;
+  const book = currentTextbook.value;
+  // Set the page before the source changes so the new document opens there.
+  linkage.pdfPage = book ? Math.max(1, textbookPages.get(book.pdfFile) ?? 1) : 1;
+  await loadTextbook();
+}
+
 /** Loads everything that belongs to the active course package. */
 async function loadCourseContent() {
   loadError.value = "";
@@ -509,13 +539,8 @@ async function loadCourseContent() {
     if (indexStore.index) {
       trace(`index loaded: ${indexStore.index.episodes.length} episodes`);
       linkage.bindIndex(indexStore.index);
-      const pdfFile = indexStore.index.textbook.pdfFile;
-      pdfMissing.value = !pdfFile;
-      if (pdfFile) {
-        trace(`resolving PDF asset: ${pdfFile}`);
-        pdfSrc.value = await resolveAsset("pdf", pdfFile);
-        trace(`PDF asset URL: ${pdfSrc.value}`);
-      }
+      textbookIndex.value = 0;
+      await loadTextbook();
     }
   } catch (e) {
     loadError.value = e instanceof Error ? e.message : String(e);
@@ -799,6 +824,17 @@ async function reloadLlm() {
           </div>
           <div v-show="centerTab === 'pdf'" class="center-surface">
           <div class="pdf-toolbar">
+            <select
+              v-if="textbooks.length > 1"
+              class="textbook-picker"
+              data-role="textbook-picker"
+              :value="textbookIndex"
+              @change="chooseTextbook(Number(($event.target as HTMLSelectElement).value))"
+            >
+              <option v-for="(book, i) in textbooks" :key="book.pdfFile" :value="i">
+                {{ textbookLabel(book) }}
+              </option>
+            </select>
             <button
               type="button"
               data-action="pdf-prev"
@@ -1217,6 +1253,15 @@ body,
   background: #3d4147;
   color: #eee;
   flex-shrink: 0;
+}
+.textbook-picker {
+  background: #4f555c;
+  color: #eee;
+  border: none;
+  border-radius: 4px;
+  padding: 4px 8px;
+  max-width: 220px;
+  cursor: pointer;
 }
 .pdf-toolbar button {
   background: #4f555c;

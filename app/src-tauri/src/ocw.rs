@@ -365,6 +365,7 @@ pub fn build_index(course: &OcwCourse, spans: &[usize]) -> Index {
             pdf_file: "textbook.pdf".to_string(),
             page_offset: 0,
         },
+        textbooks: Vec::new(),
         chapters: vec![Chapter {
             number: String::new(),
             title: "課程講義".to_string(),

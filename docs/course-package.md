@@ -117,7 +117,24 @@
 
 要点：
 
-- `textbook.pdfFile` 是相对课程根目录的文件名；页面跳转用 `pdfPage`。
+- `textbook` 是**主教材**（检索、问答引用都用它）；`textbook.pdfFile` 是相对课程根目录的文件名，页面跳转用 `pdfPage`。
+- 可选 `textbooks` 数组用于放**多本可切换的读物**（例如讲义 + 参考书）。第一本仍是 `textbook`，
+  前端在 PDF 工具栏显示下拉框，切换时各自记住页码；不写这个字段的旧课程行为不变。示例：
+
+```json
+{
+  "textbook": {
+    "title": "EE4-65/EE9-SO27 Wireless Communications — Lecture Notes",
+    "author": "Bruno Clerckx (Imperial College London)",
+    "pdfFile": "EE4-65-lecture-notes.pdf",
+    "pageOffset": 0
+  },
+  "textbooks": [
+    { "title": "…Lecture Notes", "author": "…", "pdfFile": "EE4-65-lecture-notes.pdf", "pageOffset": 0 },
+    { "title": "Fundamentals of Wireless Communication (Tse & Viswanath)", "author": "…", "pdfFile": "reference-tse-viswanath.pdf", "pageOffset": 0 }
+  ]
+}
+```
 - `chapters[].number` 可以为空字符串：左侧树只显示章节标题，不显示「第 0 章」。
   OCW 导入生成的就是单章「課程講義」。
 - `sections[].number` 必须在 `episodes[].segments[].section` 里被引用，
