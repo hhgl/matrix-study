@@ -124,6 +124,9 @@ pub fn guess_vision(model: &str) -> bool {
         "claude-5", "opus", "sonnet", "haiku", "doubao-seed-1-6",
         "doubao-seed-1.6", "doubao-seed-2", "qwen2-vl", "qwen2.5-vl",
         "glm-4v",
+        // Ark's coding-plan alias routes to a multimodal model: verified by
+        // posting a 720p blackboard frame and getting a correct transcription.
+        "ark-code",
     ];
     markers.iter().any(|s| m.contains(s))
 }
@@ -307,11 +310,11 @@ mod tests {
         assert!(guess_vision("doubao-seed-2.0-lite"));
         assert!(guess_vision("doubao-seed-2.0-pro"));
         assert!(guess_vision("doubao-seed-2.0-mini"));
+        assert!(guess_vision("ark-code-latest"));
     }
 
     #[test]
     fn does_not_guess_vision_for_text_only_models() {
-        assert!(!guess_vision("ark-code-latest"));
         assert!(!guess_vision("deepseek-chat"));
         assert!(!guess_vision("gpt-3.5-turbo"));
         assert!(!guess_vision("kimi-k2"));
@@ -321,8 +324,8 @@ mod tests {
     fn manual_vision_override_overrides_heuristic() {
         let tmp = setup_home("abc", "prov", "ark-code-latest");
         let p = load_active_provider(tmp.path()).unwrap();
-        // heuristic says false
-        assert_eq!(p.to_public(None).vision, false);
+        // heuristic already says true for the ark coding alias
+        assert_eq!(p.to_public(None).vision, true);
         // manual override forces true
         assert_eq!(p.to_public(Some(true)).vision, true);
     }

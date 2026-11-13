@@ -1862,7 +1862,7 @@ mod tests {
         assert_eq!(cfg.provider_name, "ccswitch-provider");
         assert_eq!(cfg.model, "ark-code-latest");
         assert_eq!(cfg.has_token, true);
-        assert_eq!(cfg.vision, false);
+        assert_eq!(cfg.vision, true);
     }
 
     #[test]
