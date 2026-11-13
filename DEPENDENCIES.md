@@ -50,7 +50,6 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 | `yt-dlp` | 2026.08.19 | B 站 / YouTube / OCW 视频下载 | `brew install yt-dlp` |
 | Python | 3.12.13 | 离线数据管线 | `brew install python` |
 | `mlx-whisper` | 0.4.3 | 本地语音转写（Apple Silicon） | `pip install -r requirements.txt` |
-| `pypdf` | 7.0.1 | 讲义 PDF 合并 | 同上 |
 
 Python 环境建议独立：
 
