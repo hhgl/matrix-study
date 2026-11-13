@@ -10,8 +10,8 @@ use crate::transcript::Transcript;
 /// Window handed to the model in one request. Ten minutes keeps the call count
 /// sane (a two-hour lecture is ~12 calls) while leaving enough context to see
 /// where a new topic starts.
-pub const WINDOW_SECS: f64 = 600.0;
-pub const WINDOW_MAX_CHARS: usize = 3000;
+pub const WINDOW_SECS: f64 = 1800.0;
+pub const WINDOW_MAX_CHARS: usize = 12000;
 /// Sections closer together than this are merged: teachers often say a heading
 /// twice and we do not want duplicate tree entries.
 pub const MIN_SECTION_SECS: f64 = 40.0;
@@ -20,7 +20,7 @@ pub const FALLBACK_CHAPTER: &str = "未分章";
 
 /// Response budget for one window: ten minutes rarely holds more than a few
 /// sections, but a verbose model still needs room to close the array.
-pub const MAX_TOKENS: u32 = 900;
+pub const MAX_TOKENS: u32 = 1600;
 
 pub const SYSTEM_PROMPT: &str = "你在为课程视频生成章节目录。只输出 JSON 数组，不要解释、不要 Markdown。";
 
@@ -541,14 +541,13 @@ mod tests {
 
     #[test]
     fn windows_split_by_time_and_cover_the_transcript() {
-        let t = transcript(&[(0.0, "a"), (300.0, "b"), (700.0, "c"), (1300.0, "d")]);
+        let t = transcript(&[(0.0, "a"), (300.0, "b"), (900.0, "c"), (2100.0, "d")]);
         let ws = windows(&t);
-        assert_eq!(ws.len(), 3);
+        assert_eq!(ws.len(), 2);
         assert_eq!(ws[0].start, 0.0);
         assert!(ws[0].end > 300.0);
         assert!(ws[1].start > ws[0].start);
-        assert!(ws[1].text.contains('c'));
-        assert!(ws[2].text.contains('d'));
+        assert!(ws[1].text.contains('d'));
         // Windows must not lose text.
         let all: String = ws.iter().map(|w| w.text.clone()).collect();
         assert!(all.contains('a') && all.contains('b') && all.contains('c') && all.contains('d'));
@@ -556,7 +555,7 @@ mod tests {
 
     #[test]
     fn windows_respect_the_character_budget() {
-        let long = "字".repeat(2000);
+        let long = "字".repeat(7000);
         let t = transcript(&[(0.0, &long), (10.0, &long)]);
         let ws = windows(&t);
         assert!(ws.len() >= 2);

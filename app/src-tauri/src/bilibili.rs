@@ -240,8 +240,12 @@ pub fn srt_to_segments(srt: &str) -> Vec<Segment> {
     let mut start: Option<f64> = None;
     let mut end = 0.0;
     let mut body: Vec<String> = Vec::new();
+    // YouTube auto captions are rolling: every cue repeats the running line and
+    // appends the new words. Remembering the full previous line lets us keep
+    // only the new words instead of showing each sentence twice.
+    let mut last_full = String::new();
 
-    let flush = |start: Option<f64>, end: f64, body: &mut Vec<String>, out: &mut Vec<Segment>| {
+    let flush = |start: Option<f64>, end: f64, body: &mut Vec<String>, out: &mut Vec<Segment>, last_full: &mut String| {
         let text = body
             .iter()
             .map(|line| strip_tags(line))
@@ -251,6 +255,20 @@ pub fn srt_to_segments(srt: &str) -> Vec<Segment> {
         body.clear();
         let Some(start) = start else { return };
         if text.is_empty() {
+            return;
+        }
+        let full = text;
+        let mut text = full.clone();
+        if !last_full.is_empty() {
+            if let Some(rest) = full.strip_prefix(last_full.as_str()) {
+                text = rest.trim().to_string();
+            }
+        }
+        *last_full = full;
+        if text.is_empty() {
+            if let Some(last) = out.last_mut() {
+                last.end = end.max(last.end);
+            }
             return;
         }
         if let Some(last) = out.last_mut() {
@@ -265,12 +283,12 @@ pub fn srt_to_segments(srt: &str) -> Vec<Segment> {
     for line in srt.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
-            flush(start, end, &mut body, &mut segments);
+            flush(start, end, &mut body, &mut segments, &mut last_full);
             start = None;
             continue;
         }
         if let Some((left, right)) = trimmed.split_once("-->") {
-            flush(start, end, &mut body, &mut segments);
+            flush(start, end, &mut body, &mut segments, &mut last_full);
             let from = srt_time(left).unwrap_or(0.0);
             let to = right
                 .split_whitespace()
@@ -285,7 +303,7 @@ pub fn srt_to_segments(srt: &str) -> Vec<Segment> {
             body.push(trimmed.to_string());
         }
     }
-    flush(start, end, &mut body, &mut segments);
+    flush(start, end, &mut body, &mut segments, &mut last_full);
     segments
 }
 
@@ -863,5 +881,18 @@ mod tests {
         assert!(preview.textbook_hints.iter().any(|h| h.contains("无线通信基础")));
         assert!(preview.links.iter().any(|l| l.contains("example.com/book.pdf")));
         assert!(preview.access_codes.iter().any(|c| c == "ab12"));
+    }
+
+    #[test]
+    fn rolling_auto_captions_do_not_repeat_the_previous_sentence() {
+        let srt = "1\n00:00:00,080 --> 00:00:02,000\nright okay good so um\n\n\
+2\n00:00:02,000 --> 00:00:04,000\nright okay good so um so the third part\n\n\
+3\n00:00:04,000 --> 00:00:06,000\nright okay good so um so the third part of the module\n";
+        let segments = srt_to_segments(srt);
+        assert_eq!(segments.len(), 3);
+        assert_eq!(segments[0].text, "right okay good so um");
+        assert_eq!(segments[1].text, "so the third part");
+        assert_eq!(segments[2].text, "of the module");
+        assert_eq!(segments[2].end, 6.0);
     }
 }

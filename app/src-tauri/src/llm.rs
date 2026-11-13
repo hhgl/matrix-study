@@ -390,7 +390,7 @@ async fn post_messages(
         "messages": [ { "role": "user", "content": content } ],
     });
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(90))
+        .timeout(std::time::Duration::from_secs(45))
         .build()
         .map_err(|e| format!("client: {e}"))?;
     let resp = client

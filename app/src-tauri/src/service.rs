@@ -731,14 +731,39 @@ impl AppState {
             let mut sections = Vec::new();
             for window in crate::autochapters::windows(&transcript) {
                 let prompt = crate::autochapters::prompt_for(&window);
-                let answer = match crate::llm::complete(
+                let started = std::time::Instant::now();
+                let mut answer = crate::llm::complete(
                     endpoint,
                     crate::autochapters::SYSTEM_PROMPT,
                     &prompt,
                     crate::autochapters::MAX_TOKENS,
                 )
-                .await
-                {
+                .await;
+                if answer.is_err() {
+                    // A stalled provider call should not abort the whole course.
+                    eprintln!(
+                        "[autochapters] {} window {:.0}: retrying after {:?}",
+                        episode.id,
+                        window.start,
+                        answer.as_ref().err()
+                    );
+                    answer = crate::llm::complete(
+                        endpoint,
+                        crate::autochapters::SYSTEM_PROMPT,
+                        &prompt,
+                        crate::autochapters::MAX_TOKENS,
+                    )
+                    .await;
+                }
+                if std::env::var("MATRIXSTUDY_CHAPTER_DEBUG").is_ok() {
+                    eprintln!(
+                        "[autochapters] {} window {:.0} took {:.1}s",
+                        episode.id,
+                        window.start,
+                        started.elapsed().as_secs_f64()
+                    );
+                }
+                let answer = match answer {
                     Ok(answer) => answer,
                     Err(e) => {
                         eprintln!(
@@ -762,6 +787,11 @@ impl AppState {
                 }
             }
             if !sections.is_empty() {
+                // One chapter per lecture keeps the tree predictable: the model
+                // invents a different chapter label for every window otherwise.
+                for section in sections.iter_mut() {
+                    section.chapter = episode.title.clone();
+                }
                 drafts.push(crate::autochapters::EpisodeDraft {
                     episode_id: episode.id.clone(),
                     duration_sec: duration,
@@ -2423,7 +2453,8 @@ mod tests {
 
         let saved = state.load_index_at(&data_dir).unwrap();
         assert_eq!(saved.chapters[0].number, "1");
-        assert_eq!(saved.chapters[0].title, "线性空间");
+        // One chapter per lecture, named after the episode.
+        assert_eq!(saved.chapters[0].title, "p01 线性空间");
         assert_eq!(saved.chapters[0].sections[0].number, "1.1");
         assert_eq!(saved.episodes[0].segments[0].video_start, 0.0);
         assert_eq!(saved.episodes[0].segments[0].video_end, 120.0);
@@ -2570,6 +2601,7 @@ mod tests {
         assert_eq!(chapters, 1);
         let saved = state.load_index_at(&data_dir).unwrap();
         assert_eq!(saved.chapters[0].number, "1");
+        // Frame fallback keeps the chapter label the vision model reported.
         assert_eq!(saved.chapters[0].title, "线性空间");
         assert_eq!(saved.episodes[0].segments[0].video_start, 0.0);
     }
