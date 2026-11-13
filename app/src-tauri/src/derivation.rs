@@ -21,6 +21,8 @@ pub const DERIVATION_PROMPT: &str = r#"你是一名数学课程助教。用户�
 5. title 用一句话概括这一帧在讲什么（不超过 30 字）。
 6. confidence 取 high / medium / low：清晰印刷体为 high，手写或模糊为 medium，大片不清为 low。
 
+7. 画面通常是教室：老师、课桌、走动的人都不是教学内容，**只关注黑板或投影区域**上的公式与文字。
+
 只输出一个 JSON 对象，不要代码块、不要任何解释文字：
 {"title":"...","summary":"...","steps":[{"text":"...","latex":"..."}],"symbols":[{"name":"\\mu","meaning":"X 的期望"}],"result":"...","confidence":"high"}"#;
 
@@ -142,6 +144,36 @@ pub fn fingerprint(bytes: &[u8]) -> String {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     format!("{hash:016x}")
+}
+
+/// Fingerprint of a capture *set*: merged captures must not share their cache
+/// key with either frame sent on its own.
+pub fn fingerprint_of_frames(frames: &[&[u8]]) -> String {
+    let mut joined = Vec::new();
+    for frame in frames {
+        joined.extend_from_slice(&(frame.len() as u64).to_le_bytes());
+        joined.extend_from_slice(frame);
+    }
+    fingerprint(&joined)
+}
+
+/// Prompt accompanying the frames. `count` > 1 means the user captured the same
+/// board twice and wants the missing steps stitched together.
+pub fn frames_prompt(count: usize, cropped: bool) -> String {
+    let area = if cropped {
+        "这是课程视频中黑板/投影区域的截图（已裁掉教室环境）。"
+    } else {
+        "这是课程视频的一帧截图。"
+    };
+    if count <= 1 {
+        format!("{area}请按要求输出 JSON。")
+    } else {
+        format!(
+            "{area}前后共 {count} 帧，按时间先后排列：第一帧最早，最后一帧最晚；\n\
+             同一块板书在后一帧里补全了被擦掉的内容，答案以最后一帧的完整板书为准。\n\
+             请合并这些帧的信息，输出一条完整、不重复的推导。"
+        )
+    }
 }
 
 /// Decodes standard base64 (padding optional). The app only ever receives

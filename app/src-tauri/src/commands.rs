@@ -114,10 +114,23 @@ pub async fn analyze_frame(
     episode_id: String,
     video_time: f64,
     image_base64: String,
+    previous_image_base64: Option<String>,
+    cropped: Option<bool>,
 ) -> Result<crate::derivation::Derivation, String> {
     let png = crate::derivation::decode_base64(&image_base64)?;
+    let previous = match previous_image_base64 {
+        Some(encoded) if !encoded.is_empty() => Some(crate::derivation::decode_base64(&encoded)?),
+        _ => None,
+    };
     state
-        .analyze_frame(&course_id, &episode_id, video_time, &png)
+        .analyze_frame(
+            &course_id,
+            &episode_id,
+            video_time,
+            &png,
+            previous.as_deref(),
+            cropped.unwrap_or(false),
+        )
         .await
 }
 

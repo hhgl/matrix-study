@@ -431,6 +431,13 @@ export interface AnalyzeFrameInput {
   videoTime: number;
   /** PNG bytes as base64 (no data: prefix). */
   imageBase64: string;
+  /**
+   * Earlier capture of the same board. When present the model merges both
+   * frames into one derivation (later frame wins where they disagree).
+   */
+  previousImageBase64?: string;
+  /** True when the PNG is a crop of the blackboard/slide area only. */
+  cropped?: boolean;
 }
 
 export function analyzeFrame(input: AnalyzeFrameInput): Promise<Derivation> {

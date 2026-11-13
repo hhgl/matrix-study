@@ -102,4 +102,20 @@ describe("derivations store", () => {
     expect(store.items).toHaveLength(0);
     expect(store.courseId).toBe("");
   });
+
+  it("forwards merged/cropped capture options to the backend", async () => {
+    const store = useDerivationsStore();
+    const backend = fakeBackend();
+    store.bindBackend(backend);
+    await store.analyze({
+      ...input,
+      previousImageBase64: "b2xk",
+      cropped: true,
+    });
+    expect(backend.analyzeFrame).toHaveBeenCalledWith({
+      ...input,
+      previousImageBase64: "b2xk",
+      cropped: true,
+    });
+  });
 });

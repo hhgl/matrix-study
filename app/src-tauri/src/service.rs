@@ -186,6 +186,8 @@ impl AppState {
         episode_id: &str,
         video_time: f64,
         png: &[u8],
+        previous: Option<&[u8]>,
+        cropped: bool,
     ) -> Result<Derivation, String> {
         let course = self.course();
         if course.id != course_id {
@@ -199,8 +201,16 @@ impl AppState {
         }
         let result = async {
             let endpoint = self.chat_endpoint()?;
-            self.analyze_frame_with(&endpoint, &course, episode_id, video_time, png)
-                .await
+            self.analyze_frame_with(
+                &endpoint,
+                &course,
+                episode_id,
+                video_time,
+                png,
+                previous,
+                cropped,
+            )
+            .await
         }
         .await;
         self.analysis_busy.store(false, Ordering::SeqCst);
@@ -216,6 +226,8 @@ impl AppState {
         episode_id: &str,
         video_time: f64,
         png: &[u8],
+        previous: Option<&[u8]>,
+        cropped: bool,
     ) -> Result<Derivation, String> {
         let index = self.load_index_at(&course.data_dir())?;
         let episode = index
@@ -230,7 +242,10 @@ impl AppState {
             .filter(|s| !s.is_empty());
         let pdf_page = segment.map(|s| s.pdf_page).filter(|p| *p > 0);
 
-        let image_fingerprint = derivation::fingerprint(png);
+        // A merged capture is a different input from either frame alone, so the
+        // cache key hashes the whole set instead of just the newest frame.
+        let frames: Vec<&[u8]> = previous.into_iter().chain(std::iter::once(png)).collect();
+        let image_fingerprint = derivation::fingerprint_of_frames(&frames);
         let mut store = self.open_store()?;
         if let Some(existing) = store.find_derivation_by_fingerprint(&course.id, &image_fingerprint)? {
             return Ok(existing);
@@ -246,15 +261,19 @@ impl AppState {
         std::fs::write(&absolute, png)
             .map_err(|e| format!("cannot write {}: {e}", absolute.display()))?;
 
-        let image = crate::llm::Image {
-            media_type: "image/png".to_string(),
-            data_base64: crate::autochapters::base64_encode(png),
-        };
+        let images: Vec<crate::llm::Image> = frames
+            .iter()
+            .map(|frame| crate::llm::Image {
+                media_type: "image/png".to_string(),
+                data_base64: crate::autochapters::base64_encode(frame),
+            })
+            .collect();
+        let prompt = derivation::frames_prompt(images.len(), cropped);
         let raw = match crate::llm::complete_with_images(
             endpoint,
             derivation::DERIVATION_PROMPT,
-            "这是课程视频的一帧截图，请按要求输出 JSON。",
-            &[image],
+            &prompt,
+            &images,
             1200,
         )
         .await
@@ -2266,6 +2285,46 @@ mod tests {
         format!("http://{addr}")
     }
 
+    /// Like [`spawn_mock_json_server`] but keeps the request body so tests can
+    /// assert on what was actually sent (e.g. how many image blocks).
+    async fn spawn_recording_mock_server(body: String) -> (String, std::sync::Arc<Mutex<String>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = std::sync::Arc::new(Mutex::new(String::new()));
+        let sink = seen.clone();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+            let mut reader = tokio::io::BufReader::new(&mut socket);
+            let mut content_length = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    break;
+                }
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    content_length = value.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut payload = vec![0u8; content_length];
+            if content_length > 0 {
+                reader.read_exact(&mut payload).await.unwrap();
+            }
+            *sink.lock().unwrap() = String::from_utf8_lossy(&payload).to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            let _ = socket.shutdown().await;
+        });
+        (format!("http://{addr}"), seen)
+    }
+
     async fn spawn_mock_json_server(body: String) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -2568,7 +2627,7 @@ mod tests {
         let png = b"\x89PNG fake bytes".to_vec();
 
         let first = state
-            .analyze_frame_with(&endpoint, &course, "p01", 12.5, &png)
+            .analyze_frame_with(&endpoint, &course, "p01", 12.5, &png, None, false)
             .await
             .unwrap();
         assert_eq!(first.title, "切比雪夫不等式");
@@ -2588,7 +2647,7 @@ mod tests {
 
         // Same bytes again: cached, no second row, no second HTTP call.
         let second = state
-            .analyze_frame_with(&endpoint, &course, "p01", 99.0, &png)
+            .analyze_frame_with(&endpoint, &course, "p01", 99.0, &png, None, false)
             .await
             .unwrap();
         assert_eq!(second.id, first.id);
@@ -2598,6 +2657,56 @@ mod tests {
             .list_derivations("demo", 10)
             .unwrap();
         assert_eq!(stored.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn analyze_frame_merges_two_captures_of_the_same_board() {
+        let (_dir, state) = derivation_state();
+        let (base_url, seen) = spawn_recording_mock_server(derivation_body()).await;
+        let endpoint = ChatEndpoint {
+            base_url,
+            auth_token: "token".into(),
+            model: "vision-model".into(),
+            system: "system".into(),
+            vision: true,
+        };
+        let course = state.course();
+        let earlier = b"\x89PNG earlier frame".to_vec();
+        let later = b"\x89PNG later frame".to_vec();
+
+        let merged = state
+            .analyze_frame_with(
+                &endpoint,
+                &course,
+                "p01",
+                20.0,
+                &later,
+                Some(&earlier),
+                true,
+            )
+            .await
+            .unwrap();
+
+        let sent = seen.lock().unwrap().clone();
+        assert_eq!(sent.matches("\"type\":\"image\"").count(), 2, "{sent}");
+        assert!(sent.contains("前后共 2 帧"), "{sent}");
+        assert!(sent.contains("已裁掉教室环境"), "{sent}");
+        assert_eq!(merged.section.as_deref(), Some("0.2"));
+
+        // The merged pair is cached as one capture, not as the later frame alone.
+        let again = state
+            .analyze_frame_with(
+                &endpoint,
+                &course,
+                "p01",
+                20.0,
+                &later,
+                Some(&earlier),
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(again.id, merged.id);
     }
 
     #[tokio::test]
@@ -2616,7 +2725,7 @@ mod tests {
             vision: false,
         };
         let error = state
-            .analyze_frame_with(&endpoint, &state.course(), "p01", 1.0, b"png")
+            .analyze_frame_with(&endpoint, &state.course(), "p01", 1.0, b"png", None, false)
             .await
             .unwrap_err();
         assert!(error.contains("不支持图片识别"), "{error}");
@@ -2626,7 +2735,7 @@ mod tests {
     async fn analyze_frame_rejects_another_course() {
         let (_dir, state) = derivation_state();
         let error = state
-            .analyze_frame("other-course", "p01", 1.0, b"png")
+            .analyze_frame("other-course", "p01", 1.0, b"png", None, false)
             .await
             .unwrap_err();
         assert!(error.contains("只能识别当前课程"), "{error}");

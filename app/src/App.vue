@@ -31,6 +31,7 @@ import { useLlmConfig } from "./composables/useLlmConfig";
 import { trace, reportError } from "./lib/frontendLog";
 import { cssSelectionToCropRect, type Rect } from "./lib/pdfCoords";
 import { cropCanvasToPng, blobToBase64 } from "./lib/cropCanvas";
+import { cropVideoFrame, type CropRect } from "./lib/cropFrame";
 
 const indexStore = useIndexStore();
 const linkage = useLinkageStore();
@@ -274,7 +275,12 @@ const lastCapture = ref<{
   imageBase64: string;
 } | null>(null);
 
-async function analyzeCapturedFrame(episodeId: string, videoTime: number, imageBase64: string) {
+async function analyzeCapturedFrame(
+  episodeId: string,
+  videoTime: number,
+  imageBase64: string,
+  options: { previousImageBase64?: string; cropped?: boolean } = {},
+) {
   if (!episodeId) {
     centerTab.value = "derivations";
     derivations.setError("先播放一节再截帧，截图才对应得上讲义。");
@@ -282,12 +288,18 @@ async function analyzeCapturedFrame(episodeId: string, videoTime: number, imageB
   }
   lastCapture.value = { episodeId, videoTime, imageBase64 };
   centerTab.value = "derivations";
-  trace(`analyzing frame: ${episodeId} @ ${videoTime.toFixed(1)}s`);
+  const mode = [
+    options.cropped ? "cropped" : "full",
+    options.previousImageBase64 ? "merged" : "single",
+  ].join("+");
+  trace(`analyzing frame (${mode}): ${episodeId} @ ${videoTime.toFixed(1)}s`);
   const record = await derivations.analyze({
     courseId: courses.active?.id ?? "",
     episodeId,
     videoTime,
     imageBase64,
+    previousImageBase64: options.previousImageBase64,
+    cropped: options.cropped,
   });
   if (!record) {
     trace(`frame analysis failed: ${derivations.error}`);
@@ -299,6 +311,121 @@ function retryDerivation() {
   const capture = lastCapture.value;
   if (!capture) return;
   void analyzeCapturedFrame(capture.episodeId, capture.videoTime, capture.imageBase64);
+}
+
+
+// --- Blackboard crop + merged captures -------------------------------
+// Only the blackboard/slide area is worth sending: the classroom around it
+// costs tokens and invites hallucinated formulas.
+const cropMode = ref(false);
+const cropBoxRef = ref<HTMLElement | null>(null);
+const cropStart = ref<{ x: number; y: number } | null>(null);
+const cropEnd = ref<{ x: number; y: number } | null>(null);
+
+const cropSelection = computed<CropRect | null>(() => {
+  const start = cropStart.value;
+  const end = cropEnd.value;
+  if (!start || !end) return null;
+  return {
+    x: Math.min(start.x, end.x),
+    y: Math.min(start.y, end.y),
+    w: Math.abs(end.x - start.x),
+    h: Math.abs(end.y - start.y),
+  };
+});
+
+const cropRectStyle = computed(() => {
+  const rect = cropSelection.value;
+  if (!rect) return {};
+  return {
+    left: `${rect.x}px`,
+    top: `${rect.y}px`,
+    width: `${rect.w}px`,
+    height: `${rect.h}px`,
+  };
+});
+
+function toggleCropMode() {
+  cropMode.value = !cropMode.value;
+  cropStart.value = null;
+  cropEnd.value = null;
+}
+
+function cropPoint(event: PointerEvent) {
+  const box = cropBoxRef.value?.getBoundingClientRect();
+  if (!box) return null;
+  return { x: event.clientX - box.left, y: event.clientY - box.top };
+}
+
+function onCropPointerDown(event: PointerEvent) {
+  const point = cropPoint(event);
+  if (!point) return;
+  cropStart.value = point;
+  cropEnd.value = point;
+  (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+}
+
+function onCropPointerMove(event: PointerEvent) {
+  if (!cropStart.value) return;
+  const point = cropPoint(event);
+  if (point) cropEnd.value = point;
+}
+
+function onCropPointerUp() {
+  const rect = cropSelection.value;
+  if (!rect || rect.w < 24 || rect.h < 24) {
+    cropStart.value = null;
+    cropEnd.value = null;
+    return;
+  }
+  cropStart.value = null;
+  cropEnd.value = null;
+  void captureCroppedBoard(rect);
+}
+
+async function captureCroppedBoard(rect: CropRect) {
+  cropError.value = "";
+  try {
+    const video = videoPlayerRef.value?.getVideo();
+    if (!video) throw new Error("视频未就绪");
+    const blob = await cropVideoFrame(video, rect);
+    const dataBase64 = await blobToBase64(blob);
+    cropMode.value = false;
+    chat.addPendingImage({ mediaType: "image/png", dataBase64 });
+    trace("cropped board captured");
+    void analyzeCapturedFrame(linkage.currentEpisodeId, linkage.currentTime, dataBase64, {
+      cropped: true,
+    });
+  } catch (e) {
+    cropError.value = `框选截图失败: ${e instanceof Error ? e.message : String(e)}`;
+    reportError("video", cropError.value);
+  }
+}
+
+/** Capture this moment and merge it with the previous capture of the same
+ *  board — the later frame usually reveals steps that were erased. */
+async function captureMergedFrame() {
+  cropError.value = "";
+  const previous = lastCapture.value;
+  const episodeId = linkage.currentEpisodeId;
+  if (!previous || !episodeId || previous.episodeId !== episodeId) {
+    derivations.setError("先截一帧，再翻到后面几秒点「合并上一帧」。");
+    return;
+  }
+  try {
+    const player = videoPlayerRef.value;
+    if (!player) throw new Error("视频未就绪");
+    const blob = await player.captureFrame();
+    const dataBase64 = await blobToBase64(blob);
+    chat.addPendingImage({ mediaType: "image/png", dataBase64 });
+    trace("second frame captured for merge");
+    void analyzeCapturedFrame(episodeId, linkage.currentTime, dataBase64, {
+      previousImageBase64: previous.imageBase64,
+    });
+  } catch (e) {
+    cropError.value = `连拍截图失败: ${e instanceof Error ? e.message : String(e)}`;
+    reportError("video", cropError.value);
+  }
 }
 
 function onDerivationJump(videoTime: number, pdfPage: number | null) {
@@ -401,6 +528,8 @@ async function loadCourseContent() {
 async function onCourseSwitched() {
   chat.clear();
   derivations.clear();
+  lastCapture.value = null;
+  cropMode.value = false;
   subtitleLines.value = [];
   centerTab.value = "pdf";
   await loadCourseContent();
@@ -754,6 +883,29 @@ async function reloadLlm() {
             >
               📷 截取当前帧
             </button>
+            <button
+              type="button"
+              data-action="toggle-crop-mode"
+              :class="{ on: cropMode }"
+              :disabled="!videoSrc"
+              title="只截黑板/投影区域：先框选再识别，公式更清楚"
+              @click="toggleCropMode"
+            >
+              ✂ 框选板书
+            </button>
+            <button
+              type="button"
+              data-action="capture-merged-frame"
+              :disabled="
+                !videoSrc ||
+                !lastCapture ||
+                lastCapture.episodeId !== currentEpisode?.id
+              "
+              title="把这帧和上一帧一起送模型，补全被擦掉的步骤"
+              @click="captureMergedFrame"
+            >
+              ⧉ 合并上一帧
+            </button>
           </div>
           <div v-if="videoSrc" ref="videoStageRef" class="video-stage">
             <div class="video-frame">
@@ -766,6 +918,18 @@ async function reloadLlm() {
                 @timeupdate="onTimeUpdate"
                 @metadata="onVideoMetadata"
               />
+              <div
+                v-if="cropMode"
+                ref="cropBoxRef"
+                class="crop-overlay"
+                data-role="crop-overlay"
+                @pointerdown="onCropPointerDown"
+                @pointermove="onCropPointerMove"
+                @pointerup="onCropPointerUp"
+              >
+                <div v-if="cropSelection" class="crop-rect" :style="cropRectStyle" />
+                <span class="crop-hint">拖动框选黑板/投影区域，松手即识别</span>
+              </div>
             </div>
             <SubtitlePanel
               :style="subtitleRowStyle"
@@ -1091,7 +1255,41 @@ body,
 }
 /* Video keeps the whole area it can get; the subtitle panel below is a sibling,
    so it never covers the picture. */
+.crop-overlay {
+  position: absolute;
+  inset: 0;
+  cursor: crosshair;
+  background: rgba(0, 0, 0, 0.18);
+  touch-action: none;
+}
+
+.crop-rect {
+  position: absolute;
+  border: 1px dashed #6aa6ff;
+  background: rgba(106, 166, 255, 0.16);
+  pointer-events: none;
+}
+
+.crop-hint {
+  position: absolute;
+  left: 50%;
+  top: 12px;
+  transform: translateX(-50%);
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #dbe7ff;
+  font-size: 12px;
+  pointer-events: none;
+}
+
+.video-toolbar button.on {
+  border: 1px solid #6aa6ff;
+  color: #cfe2ff;
+}
+
 .video-frame {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
