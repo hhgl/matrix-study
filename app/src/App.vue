@@ -269,14 +269,24 @@ const lastCapture = ref<{
 } | null>(null);
 
 async function analyzeCapturedFrame(episodeId: string, videoTime: number, imageBase64: string) {
+  if (!episodeId) {
+    centerTab.value = "derivations";
+    derivations.setError("先播放一节再截帧，截图才对应得上讲义。");
+    return;
+  }
   lastCapture.value = { episodeId, videoTime, imageBase64 };
   centerTab.value = "derivations";
-  await derivations.analyze({
+  trace(`analyzing frame: ${episodeId} @ ${videoTime.toFixed(1)}s`);
+  const record = await derivations.analyze({
     courseId: courses.active?.id ?? "",
     episodeId,
     videoTime,
     imageBase64,
   });
+  if (!record) {
+    trace(`frame analysis failed: ${derivations.error}`);
+    reportError("video", `frame analysis failed: ${derivations.error}`);
+  }
 }
 
 function retryDerivation() {

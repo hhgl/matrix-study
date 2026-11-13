@@ -103,6 +103,10 @@ export const useDerivationsStore = defineStore("derivations", {
       }
     },
 
+    /** Shows a local error (e.g. a capture with no episode loaded). */
+    setError(message: string) {
+      this.error = message;
+    },
     clear() {
       this.items = [];
       this.pending = null;
