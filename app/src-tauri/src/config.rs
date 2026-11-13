@@ -123,7 +123,7 @@ pub fn guess_vision(model: &str) -> bool {
         "vision", "-vl", "4o", "4o-mini", "gemini", "claude-3", "claude-4",
         "claude-5", "opus", "sonnet", "haiku", "doubao-seed-1-6",
         "doubao-seed-1.6", "doubao-seed-2", "qwen2-vl", "qwen2.5-vl",
-        "glm-4v",
+        "glm-4v", "glm-5", "glm-4.5", "glm-4.6",
         // Ark's coding-plan alias routes to a multimodal model: verified by
         // posting a 720p blackboard frame and getting a correct transcription.
         "ark-code",
@@ -311,6 +311,7 @@ mod tests {
         assert!(guess_vision("doubao-seed-2.0-pro"));
         assert!(guess_vision("doubao-seed-2.0-mini"));
         assert!(guess_vision("ark-code-latest"));
+        assert!(guess_vision("glm-5.3-Flash"));
     }
 
     #[test]

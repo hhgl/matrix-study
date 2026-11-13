@@ -199,11 +199,6 @@ impl AppState {
         }
         let result = async {
             let endpoint = self.chat_endpoint()?;
-            if !endpoint.vision {
-                return Err(
-                    "当前模型不支持图片识别：请在模型选择里换一个支持视觉的模型".to_string()
-                );
-            }
             self.analyze_frame_with(&endpoint, &course, episode_id, video_time, png)
                 .await
         }
@@ -222,11 +217,6 @@ impl AppState {
         video_time: f64,
         png: &[u8],
     ) -> Result<Derivation, String> {
-        if !endpoint.vision {
-            return Err(
-                "当前模型不支持图片识别：请在模型选择里换一个支持视觉的模型".to_string()
-            );
-        }
         let index = self.load_index_at(&course.data_dir())?;
         let episode = index
             .episode(episode_id)
@@ -272,7 +262,7 @@ impl AppState {
             Ok(raw) => raw,
             Err(error) => {
                 let _ = std::fs::remove_file(&absolute);
-                return Err(error);
+                return Err(explain_vision_error(error));
             }
         };
         let draft = match derivation::parse_derivation(&raw) {
@@ -696,6 +686,7 @@ impl AppState {
 
         let total = existing.episodes.len();
         let mut drafts: Vec<crate::autochapters::EpisodeDraft> = Vec::new();
+        let mut vision_error: Option<String> = None;
 
         for (done, episode) in existing.episodes.iter().enumerate() {
             progress(done, total);
@@ -771,16 +762,11 @@ impl AppState {
     where
         P: Fn(usize, usize),
     {
-        if !endpoint.vision {
-            return Err(
-                "没有找到转写稿，且当前模型不支持图片：请换一个支持视觉的模型，或先做语音转写"
-                    .to_string(),
-            );
-        }
         let total = existing.episodes.len();
         let work_root =
             std::env::temp_dir().join(format!("matrixstudy-frames-{}", std::process::id()));
         let mut drafts: Vec<crate::autochapters::EpisodeDraft> = Vec::new();
+        let mut vision_error: Option<String> = None;
 
         for (done, episode) in existing.episodes.iter().enumerate() {
             progress(done, total);
@@ -831,7 +817,12 @@ impl AppState {
                         Ok(items) => sections.extend(items),
                         Err(e) => eprintln!("[autochapters] {} frames: {e}", episode.id),
                     },
-                    Err(e) => eprintln!("[autochapters] {} frames: {e}", episode.id),
+                    Err(e) => {
+                        eprintln!("[autochapters] {} frames: {e}", episode.id);
+                        if vision_error.is_none() {
+                            vision_error = Some(e);
+                        }
+                    }
                 }
             }
             let _ = std::fs::remove_dir_all(&out_dir);
@@ -860,7 +851,10 @@ impl AppState {
         let _ = std::fs::remove_dir_all(&work_root);
         progress(total, total);
         if drafts.is_empty() {
-            return Err("画面识别没有产生可用的章节".to_string());
+            return match vision_error {
+                Some(error) => Err(explain_vision_error(error)),
+                None => Err("画面识别没有产生可用的章节".to_string()),
+            };
         }
         self.write_generated_index(course, existing, &drafts)
     }
@@ -2244,6 +2238,34 @@ mod tests {
 
     /// Spawns a minimal HTTP server that answers one request with a canned JSON
     /// body (non-streaming `complete` response shape).
+    /// Serves one HTTP response with an arbitrary status line and body.
+    async fn spawn_mock_status_server(status: &'static str, body: String) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            use tokio::io::AsyncBufReadExt;
+            let mut reader = tokio::io::BufReader::new(&mut socket);
+            let mut lines = reader.lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if line.is_empty() {
+                    break;
+                }
+            }
+            drop(lines);
+            let response = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            use tokio::io::AsyncWriteExt;
+            socket.write_all(response.as_bytes()).await.unwrap();
+            socket.flush().await.unwrap();
+            let _ = socket.shutdown().await;
+        });
+        format!("http://{addr}")
+    }
+
     async fn spawn_mock_json_server(body: String) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -2364,18 +2386,48 @@ mod tests {
         assert!(error.contains("已经有章节目录"), "{error}");
     }
 
+    /// A provider that refuses images gets a message the user can act on,
+    /// instead of a bare 400. Skipped without ffmpeg (needs a real video).
     #[tokio::test]
-    async fn auto_chapters_without_transcripts_needs_a_vision_model() {
+    async fn auto_chapters_explains_a_vision_rejection() {
+        let available = std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+        if !available {
+            eprintln!("ffmpeg not installed; skipping the vision-rejection test");
+            return;
+        }
+
         let (_dir, state, data_dir) = chapter_state();
-        // Drop the transcript so only the frame path is left.
-        let transcript = data_dir
-            .parent()
-            .unwrap()
-            .join("transcripts")
-            .join("p01_result.json");
-        fs::remove_file(transcript).unwrap();
+        let course_dir = data_dir.parent().unwrap().to_path_buf();
+        let video = course_dir.join("p01 线性空间.mp4");
+        let encoded = std::process::Command::new("ffmpeg")
+            .args([
+                "-v", "error", "-y", "-f", "lavfi", "-i",
+                "color=c=gray:s=320x240:d=2", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            ])
+            .arg(&video)
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+        if !encoded {
+            eprintln!("libx264 unavailable; skipping the vision-rejection test");
+            return;
+        }
+        fs::remove_file(course_dir.join("transcripts").join("p01_result.json")).unwrap();
+
+        let body = serde_json::json!({
+            "type": "error",
+            "error": {"type": "invalid_request_error", "message": "model does not support image input"}
+        })
+        .to_string();
+        let base_url = spawn_mock_status_server("400 Bad Request", body).await;
         let endpoint = ChatEndpoint {
-            base_url: "http://127.0.0.1:1".into(),
+            base_url,
             auth_token: "token".into(),
             model: "text-only".into(),
             system: "system".into(),
@@ -2549,10 +2601,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn analyze_frame_rejects_text_only_models() {
+    async fn analyze_frame_explains_a_vision_rejection() {
         let (_dir, state) = derivation_state();
+        let body = serde_json::json!({
+            "type": "error",
+            "error": {"type": "invalid_request_error", "message": "this model does not support image input"}
+        })
+        .to_string();
         let endpoint = ChatEndpoint {
-            base_url: "http://127.0.0.1:1".into(),
+            base_url: spawn_mock_status_server("400 Bad Request", body).await,
             auth_token: "token".into(),
             model: "text-model".into(),
             system: "system".into(),
@@ -2581,6 +2638,22 @@ mod tests {
         assert!(crate::derivation::DERIVATION_PROMPT.contains("不要代码块"));
     }
 
+}
+
+/// Turns a provider-side "this model cannot read images" rejection into an
+/// actionable message. Model-name heuristics proved unreliable (both Ark's
+/// coding alias and GLM-Flash accept images without matching any marker), so
+/// the request is attempted and only the provider's own refusal is explained.
+fn explain_vision_error(error: String) -> String {
+    let lower = error.to_lowercase();
+    let about_images = ["image", "vision", "图片", "视觉", "多模态", "modality", "media"]
+        .iter()
+        .any(|needle| lower.contains(needle));
+    if about_images {
+        format!("当前模型不支持图片识别：请在模型选择里换一个支持视觉的模型（{error}）")
+    } else {
+        error
+    }
 }
 
 fn now_millis() -> i64 {
