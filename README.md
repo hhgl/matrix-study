@@ -104,3 +104,5 @@ cd app/src-tauri && cargo test  # 后端 301 项 + 集成 4 项
 - 仓库不含任何教材扫描件、课程视频或个人配置；`book/`、`work_dir/` 已在 `.gitignore` 中
 - 课程内容版权归原作者/出版方，本工具只做本地学习用途
 - 环境变量：`MATRIX_STUDY_MEDIA_DIR`（默认课程目录）、`MATRIX_STUDY_DATA_DIR`（索引目录）、`MATRIXSTUDY_PYTHON`（whisper 解释器）
+
+> 转写：选中 DeepSeek 模型时导入无字幕课程会调用 DeepSeek ASR（$0.116/小时，限时半价）；其它模型回退到本地 `mlx-whisper`。

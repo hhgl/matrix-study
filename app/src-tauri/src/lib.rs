@@ -1,3 +1,4 @@
+mod asr;
 mod autochapters;
 mod bilibili;
 mod textbook;

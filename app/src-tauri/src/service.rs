@@ -715,7 +715,6 @@ impl AppState {
 
         let total = existing.episodes.len();
         let mut drafts: Vec<crate::autochapters::EpisodeDraft> = Vec::new();
-        let mut vision_error: Option<String> = None;
 
         for (done, episode) in existing.episodes.iter().enumerate() {
             progress(done, total);

@@ -1294,7 +1294,70 @@ pub async fn import_ocw(
                 .map(|(index, _)| format!("p{:02}", index + 1))
                 .collect();
             if !missing.is_empty() {
-                if let Some(python) = crate::ocw::whisper_python() {
+                // DeepSeek accounts get the hosted ASR API (fast, ~$0.06/hour);
+                // everybody else keeps the local Whisper fallback.
+                let mut asr_done = false;
+                if let Ok(endpoint) = state.chat_endpoint() {
+                    if crate::asr::supports(&endpoint.base_url) && !endpoint.auth_token.is_empty() {
+                        let total = missing.len();
+                        let _ = app.emit(
+                            "ocw-progress",
+                            serde_json::json!({
+                                "stage": "transcribe",
+                                "done": 0,
+                                "total": total,
+                                "detail": "没有字幕，改用 DeepSeek ASR 识别",
+                            }),
+                        );
+                        let client = reqwest::Client::builder()
+                            .build()
+                            .map_err(|e| format!("无法创建 HTTP 客户端：{e}"))?;
+                        let url = crate::asr::endpoint(&endpoint.base_url);
+                        let transcript_dir = dir.join("transcripts");
+                        let mut finished = 0usize;
+                        for (index, video) in videos.iter().enumerate() {
+                            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                                return Err("已取消：已下载的视频与字幕会保留".to_string());
+                            }
+                            let target = transcript_dir.join(format!("p{:02}_result.json", index + 1));
+                            if target.is_file() {
+                                continue;
+                            }
+                            let source = dir.join(&video.file);
+                            let count = crate::asr::transcribe_video(
+                                &client,
+                                &url,
+                                &endpoint.auth_token,
+                                &source,
+                                &target,
+                                &cancel,
+                            )
+                            .await?;
+                            finished += 1;
+                            let _ = app.emit(
+                                "ocw-progress",
+                                serde_json::json!({
+                                    "stage": "transcribe",
+                                    "done": finished,
+                                    "total": total,
+                                    "detail": format!("第 {} 讲 · {} 句", index + 1, count),
+                                }),
+                            );
+                        }
+                        let _ = app.emit(
+                            "ocw-progress",
+                            serde_json::json!({
+                                "stage": "transcribe",
+                                "done": finished,
+                                "total": total,
+                                "detail": "ASR 完成",
+                            }),
+                        );
+                        asr_done = true;
+                    }
+                }
+                if !asr_done {
+                    if let Some(python) = crate::ocw::whisper_python() {
                     let transcript_dir = dir.clone();
                     let handle = app.clone();
                     let total = missing.len();
@@ -1340,6 +1403,7 @@ pub async fn import_ocw(
                         )
                     })
                     .await;
+                    }
                 }
             }
         }
