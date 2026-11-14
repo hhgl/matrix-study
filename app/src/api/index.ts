@@ -484,3 +484,32 @@ export function courseStatus(courseId?: string | null): Promise<CourseStatus> {
 export function courseStatuses(): Promise<CourseStatusRow[]> {
   return invoke<CourseStatusRow[]>("course_statuses");
 }
+
+export interface DubProgress {
+  courseId: string;
+  episodeId: string;
+  state?: "running" | "done" | "failed";
+  done?: number;
+  total?: number;
+  file?: string;
+  detail?: string;
+}
+
+/** 生成一讲的中文配音版（DeepSeek TTS 翻译 + 合成），返回课程内相对路径。 */
+export function dubEpisode(
+  courseId: string,
+  episodeId: string,
+  voice?: string,
+): Promise<string> {
+  return invoke<string>("dub_episode", {
+    courseId,
+    episodeId,
+    voice: voice ?? null,
+  });
+}
+
+export async function onDubProgress(
+  handler: (event: DubProgress) => void,
+): Promise<UnlistenFn> {
+  return listen<DubProgress>("dub-progress", (event) => handler(event.payload));
+}

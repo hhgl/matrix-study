@@ -7,6 +7,7 @@ mod ccs;
 mod corrections;
 pub mod courses;
 mod derivation;
+mod dub;
 mod compaction;
 mod history;
 mod commands;
@@ -79,6 +80,7 @@ pub fn run() {
             commands::switch_course,
             commands::remove_course,
             commands::auto_chapters,
+            commands::dub_episode,
             commands::analyze_frame,
             commands::list_derivations,
             commands::delete_derivation,

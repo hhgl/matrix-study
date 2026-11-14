@@ -14,6 +14,7 @@ use crate::paths::{AssetKind, MediaRoots};
 use crate::settings::{ManualOverride, ModelSelection};
 use crate::transcript::Transcript;
 use std::path::{Path, PathBuf};
+use futures_util::StreamExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -930,6 +931,142 @@ impl AppState {
         std::fs::write(course.data_dir().join("index.json"), json)
             .map_err(|e| format!("写入 index.json 失败: {e}"))?;
         Ok(index.chapters.len())
+    }
+
+    /// 生成一讲的中文配音版 mp4：英文转写 → 逐块翻译 → DeepSeek TTS →
+    /// 按时间槽贴到音轨 → 与视频合并。返回课程目录内的相对路径
+    /// （`dubbed/<episode>_zh.mp4`），同时写出中文字幕
+    /// `transcripts/<episode>_zh_result.json`。
+    pub async fn dub_episode(
+        &self,
+        course_id: &str,
+        episode_id: &str,
+        voice: &str,
+        progress: Option<std::sync::Arc<dyn Fn(usize, usize) + Send + Sync>>,
+    ) -> Result<String, String> {
+        let progress = progress.as_deref();
+        let course = self.course_by_id(course_id)?;
+        let index = crate::courses::load_index(&course)?;
+        let episode = index
+            .episodes
+            .iter()
+            .find(|e| e.id == episode_id)
+            .ok_or_else(|| format!("课程里没有 {episode_id} 这一讲"))?;
+        let transcript_path = crate::transcript::find_file(&course.transcript_dir(), episode_id)
+            .ok_or_else(|| "这一讲还没有转写稿，无法生成配音".to_string())?;
+        let raw = std::fs::read_to_string(&transcript_path)
+            .map_err(|e| format!("读取转写稿失败：{e}"))?;
+        let transcript = Transcript::from_json(&raw).map_err(|e| format!("解析转写稿失败：{e}"))?;
+        if transcript.segments.is_empty() {
+            return Err("转写稿里没有句子".to_string());
+        }
+
+        let endpoint = self.chat_endpoint()?;
+        if !crate::asr::supports(&endpoint.base_url) {
+            return Err(
+                "中文配音目前只支持 DeepSeek 的 TTS：请在模型选择里切换到 DeepSeek".to_string(),
+            );
+        }
+        let tts_url = crate::dub::tts_url(&endpoint.base_url)
+            .ok_or_else(|| "无法从当前端点推导出 TTS 地址".to_string())?;
+
+        let segments = transcript.segments;
+        let blocks = crate::dub::plan_blocks(
+            &segments,
+            crate::dub::MAX_BLOCK_CHARS,
+            crate::dub::MAX_BLOCK_SECS,
+        );
+        if blocks.is_empty() {
+            return Err("转写稿里没有可朗读的句子".to_string());
+        }
+        let total_secs = segments.last().map(|s| s.end).unwrap_or(0.0);
+        let total_blocks = blocks.len();
+        // 翻译与 TTS 都是网络请求，按 6 路并发跑，最后再按块顺序拼接。
+        let done = std::sync::atomic::AtomicUsize::new(0);
+        let segments = &segments;
+        let endpoint_ref = &endpoint;
+        let progress_ref = progress;
+        let done_ref = &done;
+        let segments_ref = &segments;
+        let url_ref = &tts_url;
+        let blocks_for_tts = blocks.clone();
+        let results = futures_util::stream::iter(blocks_for_tts.into_iter().enumerate())
+            .map(|(n, block)| {
+                let endpoint = endpoint_ref;
+                let progress = progress_ref;
+                let done = done_ref;
+                let segments = segments_ref;
+                let tts_url = url_ref;
+                async move {
+                    let block = &block;
+                    let zh = crate::dub::translate_block(endpoint, block, segments)
+                        .await
+                        .map_err(|e| format!("第 {} 块翻译失败：{e}", n + 1))?;
+                    let joined = zh
+                        .iter()
+                        .map(|line| line.trim())
+                        .filter(|line| !line.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let pcm = crate::dub::tts_block(&endpoint.auth_token, tts_url, &joined, voice)
+                        .await
+                        .map_err(|e| format!("第 {} 块合成失败：{e}", n + 1))?;
+                    let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
+                    if let Some(progress) = progress {
+                        progress(finished, total_blocks);
+                    }
+                    Ok::<(usize, Vec<String>, Vec<u8>), String>((n, zh, pcm))
+                }
+            })
+            .buffer_unordered(6)
+            .collect::<Vec<Result<(usize, Vec<String>, Vec<u8>), String>>>()
+            .await;
+
+        let mut ordered = Vec::with_capacity(results.len());
+        for result in results {
+            ordered.push(result?);
+        }
+        ordered.sort_by_key(|(n, _, _)| *n);
+
+        let mut track = crate::dub::silence(total_secs + 1.0);
+        let mut zh_lines = Vec::new();
+        for (n, zh, pcm) in ordered {
+            let block = &blocks[n];
+            let slot = (block.end - block.start).max(0.1);
+            let actual = crate::dub::pcm_duration(pcm.len());
+            let tempo = crate::dub::tempo_for(actual, slot);
+            let pcm = if (tempo - 1.0).abs() < 0.02 {
+                pcm
+            } else {
+                crate::dub::stretch_pcm(pcm, tempo)?
+            };
+            crate::dub::paste(&mut track, block.start, &pcm);
+            zh_lines.extend(crate::dub::zh_segments(block, &zh));
+        }
+        if let Some(progress) = progress {
+            progress(total_blocks, total_blocks);
+        }
+
+        let dubbed_dir = course.path.join("dubbed");
+        std::fs::create_dir_all(&dubbed_dir).map_err(|e| format!("创建 dubbed 目录失败：{e}"))?;
+        let audio_path = dubbed_dir.join(format!("{episode_id}_zh.wav"));
+        std::fs::write(&audio_path, crate::dub::wav(&track))
+            .map_err(|e| format!("写入中文音轨失败：{e}"))?;
+        let subtitle_json = format!(
+            "{{\"segments\":{}}}",
+            serde_json::to_string(&zh_lines).map_err(|e| e.to_string())?
+        );
+        let _ = std::fs::create_dir_all(course.transcript_dir());
+        std::fs::write(
+            course.transcript_dir().join(format!("{episode_id}_zh_result.json")),
+            subtitle_json,
+        )
+        .map_err(|e| format!("写入中文字幕失败：{e}"))?;
+
+        let video = self.resolve_asset(&episode.video_file, AssetKind::Video)?;
+        let relative = format!("dubbed/{episode_id}_zh.mp4");
+        crate::dub::mux(&video, &audio_path, &course.path.join(&relative))?;
+        Ok(relative)
     }
 
     /// All retrievable passages of one course package (transcripts + courseware).

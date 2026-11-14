@@ -239,3 +239,13 @@
   `/Users/hangl/Videos/MatrixTheory-Bilibili` 包成 `matrix-theory` 课程。
 - `chunks` 表有 `course_id` 列（schema v4）：不同课程的检索结果互不串味；
   会话也有 `course_id`，切换课程后不会看到另一门课的聊天记录。
+
+## `dubbed/`
+
+中文配音产物，可整目录删除（重新点「中文配音」即可再生成）：
+
+- `pNN_zh.wav`：24 kHz 单声道 16 bit 中文音轨（按原视频时间轴对齐）
+- `pNN_zh.mp4`：配音版视频（视频流直接复制，音轨换成 AAC）
+
+中文字幕写在 `transcripts/pNN_zh_result.json`，格式与英文转写稿相同。
+生成命令：`cargo run --bin dub_lecture -- <course-id> <episode-id> stella`。

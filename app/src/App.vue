@@ -26,7 +26,7 @@ import { loadTranscriptLines, type SubtitleLine } from "./api";
 import { subtitleRowHeight } from "./lib/subtitles";
 import type { SectionLocation } from "./lib/segmentQuery";
 import { nearestVideoLocation } from "./lib/segmentQuery";
-import { resolveAsset, onAutoChapters, autoChapters, type AutoChaptersEvent } from "./api";
+import { resolveAsset, onAutoChapters, autoChapters, dubEpisode, onDubProgress, type AutoChaptersEvent, type DubProgress } from "./api";
 import { textbookLabel, textbookList } from "./lib/textbooks";
 import { useLlmConfig } from "./composables/useLlmConfig";
 import { trace, reportError } from "./lib/frontendLog";
@@ -90,6 +90,51 @@ async function handleAutoChapters(event: AutoChaptersEvent) {
   if (event.state !== "running") {
     window.setTimeout(() => {
       if (chapterJob.value === event) chapterJob.value = null;
+    }, 6000);
+  }
+}
+
+// 中文配音：把当前这一讲的英文讲稿翻成中文，用 DeepSeek TTS 合成音轨后
+// 与视频合并。完成后直接把视频源切换成配音版。
+const dubJob = ref<DubProgress | null>(null);
+const dubbedEpisode = ref("");
+let stopDubProgress: (() => void) | undefined;
+const dubLabel = computed(() => {
+  const job = dubJob.value;
+  if (!job) return dubbedEpisode.value ? "中文配音版" : "";
+  if (job.state === "failed") return "配音失败";
+  if (job.state === "done") return "配音完成";
+  return job.total ? `配音 ${job.done ?? 0}/${job.total}` : "配音准备中…";
+});
+
+async function dubCurrentEpisode() {
+  const courseId = courses.active?.id;
+  const episodeId = linkage.currentEpisodeId;
+  if (!courseId || !episodeId) return;
+  dubJob.value = { courseId, episodeId, state: "running" };
+  try {
+    const file = await dubEpisode(courseId, episodeId);
+    dubbedEpisode.value = episodeId;
+    trace(`dubbed audio ready: ${file}`);
+    if (linkage.currentEpisodeId === episodeId) {
+      videoSrc.value = await resolveAsset("video", file);
+      videoElKey.value++;
+    }
+  } catch (e) {
+    dubJob.value = null;
+    reportError("video", `dub failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+function handleDubProgress(event: DubProgress) {
+  if (event.courseId !== courses.active?.id) return;
+  dubJob.value = event;
+  if (event.state === "failed") {
+    reportError("video", `dub failed: ${event.detail ?? ""}`);
+  }
+  if (event.state !== "running") {
+    window.setTimeout(() => {
+      if (dubJob.value === event) dubJob.value = null;
     }, 6000);
   }
 }
@@ -493,6 +538,7 @@ onMounted(async () => {
   if (panesRef.value) resizeObserver.observe(panesRef.value);
 
   stopChapterJob = await onAutoChapters(handleAutoChapters).catch(() => undefined);
+  stopDubProgress = await onDubProgress(handleDubProgress).catch(() => undefined);
   await courses.load().catch((e) => {
     loadError.value = e instanceof Error ? e.message : String(e);
     reportError("app", `course library failed: ${loadError.value}`);
@@ -609,6 +655,7 @@ function onEscape(event: KeyboardEvent) {
 
 onBeforeUnmount(() => {
   stopChapterJob?.();
+  stopDubProgress?.();
   resizeObserver?.disconnect();
   stageObserver?.disconnect();
   window.removeEventListener("resize", refreshSubtitleRow);
@@ -921,6 +968,16 @@ async function reloadLlm() {
         >
           <div class="video-toolbar">
             <span class="toolbar-spacer" />
+            <button
+              type="button"
+              data-action="dub-episode"
+              :class="{ on: dubJob?.state === 'running' }"
+              :disabled="!videoSrc || dubJob?.state === 'running'"
+              title="把这一讲翻成中文并用 DeepSeek TTS 生成中文配音（首次约 10–20 分钟）"
+              @click="dubCurrentEpisode"
+            >
+              🗣 {{ dubLabel || "中文配音" }}
+            </button>
             <button
               type="button"
               class="subtitle-toggle"

@@ -1562,6 +1562,48 @@ pub async fn auto_chapters(
 }
 
 #[tauri::command]
+pub async fn dub_episode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    course_id: String,
+    episode_id: String,
+    voice: Option<String>,
+) -> Result<String, String> {
+    let voice = voice.unwrap_or_else(|| "stella".to_string());
+    let handle = app.clone();
+    let id = course_id.clone();
+    let episode = episode_id.clone();
+    let result = state
+        .dub_episode(&course_id, &episode_id, &voice, Some(std::sync::Arc::new(move |done, total| {
+            let _ = handle.emit(
+                "dub-progress",
+                serde_json::json!({
+                    "courseId": id,
+                    "episodeId": episode,
+                    "done": done,
+                    "total": total,
+                }),
+            );
+        })))
+        .await;
+    match &result {
+        Ok(path) => {
+            let _ = app.emit(
+                "dub-progress",
+                serde_json::json!({"courseId": course_id, "episodeId": episode_id, "state": "done", "file": path}),
+            );
+        }
+        Err(error) => {
+            let _ = app.emit(
+                "dub-progress",
+                serde_json::json!({"courseId": course_id, "episodeId": episode_id, "state": "failed", "detail": error}),
+            );
+        }
+    }
+    result
+}
+
+#[tauri::command]
 pub async fn switch_course(
     app: AppHandle,
     state: State<'_, AppState>,
