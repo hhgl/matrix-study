@@ -107,13 +107,14 @@ const dubLabel = computed(() => {
   return job.total ? `配音 ${job.done ?? 0}/${job.total}` : "配音准备中…";
 });
 
-async function dubCurrentEpisode() {
+async function dubCurrentEpisode(event?: MouseEvent) {
   const courseId = courses.active?.id;
   const episodeId = linkage.currentEpisodeId;
   if (!courseId || !episodeId) return;
+  const force = !!event?.shiftKey;
   dubJob.value = { courseId, episodeId, state: "running" };
   try {
-    const file = await dubEpisode(courseId, episodeId);
+    const file = await dubEpisode(courseId, episodeId, undefined, force);
     dubbedEpisode.value = episodeId;
     trace(`dubbed audio ready: ${file}`);
     if (linkage.currentEpisodeId === episodeId) {
@@ -967,17 +968,17 @@ async function reloadLlm() {
           :style="{ width: layout.rightWidth.value + 'px' }"
         >
           <div class="video-toolbar">
-            <span class="toolbar-spacer" />
             <button
               type="button"
               data-action="dub-episode"
               :class="{ on: dubJob?.state === 'running' }"
-              :disabled="!videoSrc || dubJob?.state === 'running'"
-              title="把这一讲翻成中文并用 DeepSeek TTS 生成中文配音（首次约 10–20 分钟）"
+              :disabled="!currentEpisode || dubJob?.state === 'running'"
+              title="把这一讲翻成中文并用 DeepSeek TTS 生成中文配音；已生成过会直接切换（Shift+点击重新生成）"
               @click="dubCurrentEpisode"
             >
               🗣 {{ dubLabel || "中文配音" }}
             </button>
+            <span class="toolbar-spacer" />
             <button
               type="button"
               class="subtitle-toggle"
@@ -1430,6 +1431,8 @@ body,
   color: #93c5fd;
 }
 .video-toolbar {
+  flex-wrap: wrap;
+  row-gap: 4px;
   display: flex;
   align-items: center;
   gap: 10px;

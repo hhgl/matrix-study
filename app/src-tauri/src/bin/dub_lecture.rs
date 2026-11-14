@@ -33,6 +33,7 @@ fn main() {
         &course.id,
         &requested_episode,
         &voice,
+        std::env::var("DUB_FORCE").is_ok(),
         Some(std::sync::Arc::new(|done, total| {
             eprintln!("[dub] 块 {done}/{total}");
         })),

@@ -500,11 +500,13 @@ export function dubEpisode(
   courseId: string,
   episodeId: string,
   voice?: string,
+  force?: boolean,
 ): Promise<string> {
   return invoke<string>("dub_episode", {
     courseId,
     episodeId,
     voice: voice ?? null,
+    force: force ?? null,
   });
 }
 

@@ -1568,13 +1568,14 @@ pub async fn dub_episode(
     course_id: String,
     episode_id: String,
     voice: Option<String>,
+    force: Option<bool>,
 ) -> Result<String, String> {
     let voice = voice.unwrap_or_else(|| "stella".to_string());
     let handle = app.clone();
     let id = course_id.clone();
     let episode = episode_id.clone();
     let result = state
-        .dub_episode(&course_id, &episode_id, &voice, Some(std::sync::Arc::new(move |done, total| {
+        .dub_episode(&course_id, &episode_id, &voice, force.unwrap_or(false), Some(std::sync::Arc::new(move |done, total| {
             let _ = handle.emit(
                 "dub-progress",
                 serde_json::json!({

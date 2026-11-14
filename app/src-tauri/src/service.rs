@@ -942,6 +942,7 @@ impl AppState {
         course_id: &str,
         episode_id: &str,
         voice: &str,
+        force: bool,
         progress: Option<std::sync::Arc<dyn Fn(usize, usize) + Send + Sync>>,
     ) -> Result<String, String> {
         let progress = progress.as_deref();
@@ -952,6 +953,12 @@ impl AppState {
             .iter()
             .find(|e| e.id == episode_id)
             .ok_or_else(|| format!("课程里没有 {episode_id} 这一讲"))?;
+        // 已经生成过就直接复用，重复点按钮不再花钱。
+        let relative = format!("dubbed/{episode_id}_zh.mp4");
+        let existing = course.path.join(&relative);
+        if !force && existing.is_file() && std::fs::metadata(&existing).map(|m| m.len()).unwrap_or(0) > 1_000_000 {
+            return Ok(relative);
+        }
         let transcript_path = crate::transcript::find_file(&course.transcript_dir(), episode_id)
             .ok_or_else(|| "这一讲还没有转写稿，无法生成配音".to_string())?;
         let raw = std::fs::read_to_string(&transcript_path)
@@ -1064,7 +1071,6 @@ impl AppState {
         .map_err(|e| format!("写入中文字幕失败：{e}"))?;
 
         let video = self.resolve_asset(&episode.video_file, AssetKind::Video)?;
-        let relative = format!("dubbed/{episode_id}_zh.mp4");
         crate::dub::mux(&video, &audio_path, &course.path.join(&relative))?;
         Ok(relative)
     }
