@@ -29,6 +29,16 @@ fn main() {
     let state = AppState::with_course(course.clone(), library_path, app_data, home)
         .expect("初始化失败");
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
+    if std::env::var("DUB_SUBS_ONLY").is_ok() {
+        match runtime.block_on(state.rebuild_dub_subtitles(&course.id, &requested_episode)) {
+            Ok(lines) => println!("{lines}"),
+            Err(error) => {
+                eprintln!("失败：{error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let result = runtime.block_on(state.dub_episode(
         &course.id,
         &requested_episode,

@@ -956,6 +956,47 @@ impl AppState {
         Ok(out)
     }
 
+    /// 只重建中文字幕（逐句翻译 + 沿用英文时间轴），不合成音频、不计 TTS 费用。
+    pub async fn rebuild_dub_subtitles(
+        &self,
+        course_id: &str,
+        episode_id: &str,
+    ) -> Result<usize, String> {
+        let course = self.course_by_id(course_id)?;
+        let transcript_path = crate::transcript::find_file(&course.transcript_dir(), episode_id)
+            .ok_or_else(|| "这一讲还没有转写稿".to_string())?;
+        let raw = std::fs::read_to_string(&transcript_path)
+            .map_err(|e| format!("读取转写稿失败：{e}"))?;
+        let transcript = Transcript::from_json(&raw).map_err(|e| format!("解析转写稿失败：{e}"))?;
+        let segments = transcript.segments;
+        if segments.is_empty() {
+            return Err("转写稿里没有句子".to_string());
+        }
+        let endpoint = self.chat_endpoint()?;
+        let blocks = crate::dub::plan_blocks(
+            &segments,
+            crate::dub::MAX_BLOCK_CHARS,
+            crate::dub::MAX_BLOCK_SECS,
+        );
+        let mut lines = Vec::new();
+        for block in &blocks {
+            let zh = crate::dub::translate_block(&endpoint, block, &segments).await?;
+            lines.extend(crate::dub::zh_lines(block, &segments, &zh));
+        }
+        let json = format!(
+            "{{\"segments\":{}}}",
+            serde_json::to_string(&lines).map_err(|e| e.to_string())?
+        );
+        std::fs::create_dir_all(course.transcript_dir())
+            .map_err(|e| format!("创建字幕目录失败：{e}"))?;
+        std::fs::write(
+            course.transcript_dir().join(format!("{episode_id}_zh_result.json")),
+            json,
+        )
+        .map_err(|e| format!("写入中文字幕失败：{e}"))?;
+        Ok(lines.len())
+    }
+
     /// 生成一讲的中文配音版 mp4：英文转写 → 逐块翻译 → DeepSeek TTS →
     /// 按时间槽贴到音轨 → 与视频合并。返回课程目录内的相对路径
     /// （`dubbed/<episode>_zh.mp4`），同时写出中文字幕
@@ -1071,7 +1112,7 @@ impl AppState {
                 crate::dub::stretch_pcm(pcm, tempo)?
             };
             crate::dub::paste(&mut track, block.start, &pcm);
-            zh_lines.extend(crate::dub::zh_segments(block, &zh));
+            zh_lines.extend(crate::dub::zh_lines(block, segments, &zh));
         }
         if let Some(progress) = progress {
             progress(total_blocks, total_blocks);
@@ -1378,10 +1419,14 @@ impl AppState {
     pub fn load_transcript_lines(
         &self,
         episode_id: &str,
+        lang: Option<&str>,
     ) -> Result<Vec<crate::transcript::Line>, String> {
         let dir = self.transcripts_dir();
-        let path = crate::transcript::find_file(&dir, episode_id)
-            .ok_or_else(|| format!("episode {episode_id} 没有转写稿"))?;
+        let path = match lang.filter(|l| !l.is_empty()) {
+            Some(lang) => crate::transcript::find_localized(&dir, episode_id, lang),
+            None => crate::transcript::find_file(&dir, episode_id),
+        }
+        .ok_or_else(|| format!("episode {episode_id} 没有转写稿"))?;
         let raw = std::fs::read_to_string(&path)
             .map_err(|e| format!("读取转写稿失败: {e}"))?;
         let transcript = Transcript::from_json(&raw).map_err(|e| format!("转写稿解析失败: {e}"))?;
@@ -1832,7 +1877,7 @@ mod tests {
                 {"start":5,"end":10,"text":"矩阵的满秩分解"}
             ]}"#,
         );
-        let lines = f.state.load_transcript_lines("p01").unwrap();
+        let lines = f.state.load_transcript_lines("p01", None).unwrap();
         assert_eq!(lines.len(), 1, "boilerplate must be dropped: {lines:?}");
         assert_eq!(lines[0].text, "矩阵的满秩分解");
     }
@@ -1840,7 +1885,7 @@ mod tests {
     #[test]
     fn missing_transcript_reports_an_error() {
         let f = setup();
-        let err = f.state.load_transcript_lines("p99").unwrap_err();
+        let err = f.state.load_transcript_lines("p99", None).unwrap_err();
         assert!(err.contains("p99"), "{err}");
     }
 

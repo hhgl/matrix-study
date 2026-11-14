@@ -335,8 +335,12 @@ export interface SubtitleLine {
 /** Reads an episode's transcript as subtitle lines (backend filters boilerplate). */
 export function loadTranscriptLines(
   episodeId: string,
+  lang?: string,
 ): Promise<SubtitleLine[]> {
-  return invoke<SubtitleLine[]>("load_transcript_lines", { episodeId });
+  return invoke<SubtitleLine[]>("load_transcript_lines", {
+    episodeId,
+    lang: lang ?? null,
+  });
 }
 
 /** Probes an override (or the active provider when null) with a tiny request. */

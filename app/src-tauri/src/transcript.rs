@@ -183,6 +183,29 @@ impl Transcript {
 
 /// Transcripts live next to the videos as `pNN_result.json` (preferred) or the
 /// long `pNN - 【…】 …_result.json` variant produced by the downloader.
+/// Looks up a localized transcript next to the original one
+/// (`<episode>_zh_result.json`, or `<episode> <title>_zh_result.json`).
+pub fn find_localized(
+    dir: &std::path::Path,
+    episode_id: &str,
+    lang: &str,
+) -> Option<std::path::PathBuf> {
+    let suffix = format!("_{lang}_result.json");
+    let short = dir.join(format!("{episode_id}{suffix}"));
+    if short.exists() {
+        return Some(short);
+    }
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = path.file_name()?.to_str()?;
+        if name.starts_with(&format!("{episode_id} ")) && name.ends_with(&suffix) {
+            return Some(path);
+        }
+    }
+    None
+}
+
 pub fn find_file(dir: &std::path::Path, episode_id: &str) -> Option<std::path::PathBuf> {
     let short = dir.join(format!("{episode_id}_result.json"));
     if short.exists() {

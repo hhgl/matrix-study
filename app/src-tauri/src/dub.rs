@@ -189,28 +189,28 @@ pub fn tempo_for(actual: f64, slot: f64) -> f64 {
     ratio.clamp(MIN_TEMPO, MAX_TEMPO)
 }
 
-/// 中文句子按字数比例分配到块内各句的时间槽，得到中文字幕。
-pub fn zh_segments(block: &Block, zh: &[String]) -> Vec<Segment> {
-    let joined: Vec<&String> = zh.iter().filter(|line| !line.trim().is_empty()).collect();
-    if joined.is_empty() {
-        return Vec::new();
-    }
-    let total: usize = joined.iter().map(|line| line.chars().count().max(1)).sum();
-    let span = (block.end - block.start).max(0.1);
-    let mut cursor = block.start;
-    let mut out = Vec::with_capacity(joined.len());
-    for line in joined {
-        let share = line.chars().count().max(1) as f64 / total as f64;
-        let end = (cursor + span * share).min(block.end);
+/// 中文字幕与英文原句一一对齐：每句沿用英文转写稿的时间轴，
+/// 这样切换字幕时中英文行号、时间点完全一致。
+pub fn zh_lines(block: &Block, segments: &[Segment], zh: &[String]) -> Vec<Segment> {
+    let mut out = Vec::new();
+    let mut n = 0usize;
+    for index in block.first..=block.last {
+        let Some(segment) = segments.get(index) else {
+            continue;
+        };
+        if segment.text.trim().is_empty() {
+            continue;
+        }
+        let translated = zh.get(n).map(|line| line.trim()).unwrap_or("");
+        n += 1;
+        if translated.is_empty() {
+            continue;
+        }
         out.push(Segment {
-            start: (cursor * 1000.0).round() / 1000.0,
-            end: (end * 1000.0).round() / 1000.0,
-            text: line.trim().to_string(),
+            start: segment.start,
+            end: segment.end,
+            text: translated.to_string(),
         });
-        cursor = end;
-    }
-    if let Some(last) = out.last_mut() {
-        last.end = (block.end * 1000.0).round() / 1000.0;
     }
     out
 }
@@ -387,19 +387,23 @@ mod tests {
     }
 
     #[test]
-    fn chinese_subtitles_follow_the_block_timeframe() {
+    fn chinese_subtitles_follow_the_english_timeline() {
+        let segments = sample();
         let block = Block {
-            start: 10.0,
-            end: 20.0,
+            start: 0.0,
+            end: 12.0,
             first: 0,
             last: 1,
-            text: "hi there".to_string(),
+            text: "hello there welcome".to_string(),
         };
-        let lines = zh_segments(&block, &["你好".to_string(), "这是一个测试句子".to_string()]);
+        let lines = zh_lines(
+            &block,
+            &segments,
+            &["你好".to_string(), "欢迎来到第三部分".to_string()],
+        );
         assert_eq!(lines.len(), 2);
-        assert!((lines[0].start - 10.0).abs() < 0.01);
-        assert!((lines[1].end - 20.0).abs() < 0.01);
-        assert!(lines[1].start > lines[0].start);
+        assert_eq!((lines[0].start, lines[0].end), (0.0, 5.0));
+        assert_eq!((lines[1].start, lines[1].end), (5.0, 12.0));
     }
 
     #[test]

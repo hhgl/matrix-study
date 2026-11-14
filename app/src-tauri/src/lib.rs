@@ -82,6 +82,7 @@ pub fn run() {
             commands::auto_chapters,
             commands::dub_episode,
             commands::list_dubbed,
+            commands::rebuild_dub_subtitles,
             commands::analyze_frame,
             commands::list_derivations,
             commands::delete_derivation,

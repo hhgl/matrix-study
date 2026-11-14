@@ -100,8 +100,9 @@ pub fn save_manual_override(
 pub fn load_transcript_lines(
     state: State<'_, AppState>,
     episode_id: String,
+    lang: Option<String>,
 ) -> Result<Vec<crate::transcript::Line>, String> {
-    state.load_transcript_lines(&episode_id)
+    state.load_transcript_lines(&episode_id, lang.as_deref())
 }
 
 /// Probes the given override (or the currently-resolved provider) with a tiny
@@ -1559,6 +1560,15 @@ pub async fn auto_chapters(
         serde_json::json!({"courseId": course_id, "state": "done", "chapters": chapters}),
     );
     Ok(chapters)
+}
+
+#[tauri::command]
+pub async fn rebuild_dub_subtitles(
+    state: State<'_, AppState>,
+    course_id: String,
+    episode_id: String,
+) -> Result<usize, String> {
+    state.rebuild_dub_subtitles(&course_id, &episode_id).await
 }
 
 #[tauri::command]

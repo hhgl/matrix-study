@@ -232,12 +232,16 @@ function toggleSubtitles() {
 }
 
 watch(
-  () => linkage.currentEpisodeId,
-  async (episodeId) => {
+  [() => linkage.currentEpisodeId, () => playingDub.value],
+  async ([episodeId]) => {
     subtitleLines.value = [];
     if (!episodeId) return;
     try {
-      subtitleLines.value = await loadTranscriptLines(episodeId);
+      // 播配音版时用中文字幕；字幕与英文原句同一时间轴。
+      subtitleLines.value = await loadTranscriptLines(
+        episodeId,
+        playingDub.value ? "zh" : undefined,
+      );
       trace(`subtitles: ${subtitleLines.value.length} lines for ${episodeId}`);
     } catch (e) {
       // A missing transcript must not break playback.
