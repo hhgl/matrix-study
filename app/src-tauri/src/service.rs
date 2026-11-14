@@ -933,6 +933,29 @@ impl AppState {
         Ok(index.chapters.len())
     }
 
+    /// 课程里已经生成过中文配音的讲次 id（读 `dubbed/<id>_zh.mp4`）。
+    /// 配音文件是持久化产物，界面据此直接切换，绝不重新合成。
+    pub fn dubbed_episodes(&self, course_id: &str) -> Result<Vec<String>, String> {
+        let course = self.course_by_id(course_id)?;
+        let dir = course.path.join("dubbed");
+        let mut out = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                    continue;
+                };
+                let Some(id) = name.strip_suffix("_zh.mp4") else {
+                    continue;
+                };
+                if entry.path().is_file() {
+                    out.push(id.to_string());
+                }
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
     /// 生成一讲的中文配音版 mp4：英文转写 → 逐块翻译 → DeepSeek TTS →
     /// 按时间槽贴到音轨 → 与视频合并。返回课程目录内的相对路径
     /// （`dubbed/<episode>_zh.mp4`），同时写出中文字幕

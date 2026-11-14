@@ -1562,6 +1562,15 @@ pub async fn auto_chapters(
 }
 
 #[tauri::command]
+pub fn list_dubbed(state: State<'_, AppState>, course_id: Option<String>) -> Result<Vec<String>, String> {
+    let id = match course_id.filter(|id| !id.trim().is_empty()) {
+        Some(id) => id,
+        None => state.course().id.clone(),
+    };
+    state.dubbed_episodes(&id)
+}
+
+#[tauri::command]
 pub async fn dub_episode(
     app: AppHandle,
     state: State<'_, AppState>,

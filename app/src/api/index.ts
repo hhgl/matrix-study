@@ -515,3 +515,8 @@ export async function onDubProgress(
 ): Promise<UnlistenFn> {
   return listen<DubProgress>("dub-progress", (event) => handler(event.payload));
 }
+
+/** 已经生成过中文配音的讲次（持久化在课程目录的 dubbed/ 里）。 */
+export function listDubbed(courseId?: string | null): Promise<string[]> {
+  return invoke<string[]>("list_dubbed", { courseId: courseId ?? null });
+}

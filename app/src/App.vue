@@ -26,7 +26,7 @@ import { loadTranscriptLines, type SubtitleLine } from "./api";
 import { subtitleRowHeight } from "./lib/subtitles";
 import type { SectionLocation } from "./lib/segmentQuery";
 import { nearestVideoLocation } from "./lib/segmentQuery";
-import { resolveAsset, onAutoChapters, autoChapters, dubEpisode, onDubProgress, type AutoChaptersEvent, type DubProgress } from "./api";
+import { resolveAsset, onAutoChapters, autoChapters, dubEpisode, listDubbed, onDubProgress, type AutoChaptersEvent, type DubProgress } from "./api";
 import { textbookLabel, textbookList } from "./lib/textbooks";
 import { useLlmConfig } from "./composables/useLlmConfig";
 import { trace, reportError } from "./lib/frontendLog";
@@ -97,11 +97,18 @@ async function handleAutoChapters(event: AutoChaptersEvent) {
 // 中文配音：把当前这一讲的英文讲稿翻成中文，用 DeepSeek TTS 合成音轨后
 // 与视频合并。完成后直接把视频源切换成配音版。
 const dubJob = ref<DubProgress | null>(null);
-const dubbedEpisode = ref("");
+/** 已经生成过配音的讲次；点开即用，绝不重新合成。 */
+const dubbedEpisodes = ref<string[]>([]);
+/** 当前是否播放配音版（用户可切回原声）。 */
+const preferDub = ref(true);
+const currentHasDub = computed(
+  () => !!currentEpisode.value && dubbedEpisodes.value.includes(currentEpisode.value.id),
+);
+const playingDub = computed(() => preferDub.value && currentHasDub.value);
 let stopDubProgress: (() => void) | undefined;
 const dubLabel = computed(() => {
   const job = dubJob.value;
-  if (!job) return dubbedEpisode.value ? "中文配音版" : "";
+  if (!job) return currentHasDub.value ? (playingDub.value ? "中文配音版" : "原声") : "";
   if (job.state === "failed") return "配音失败";
   if (job.state === "done") return "配音完成";
   return job.total ? `配音 ${job.done ?? 0}/${job.total}` : "配音准备中…";
@@ -112,11 +119,20 @@ async function dubCurrentEpisode(event?: MouseEvent) {
   const episodeId = linkage.currentEpisodeId;
   if (!courseId || !episodeId) return;
   const force = !!event?.shiftKey;
+  // 已经生成过：只在原声 / 配音之间切换，不花一分钱。
+  if (!force && dubbedEpisodes.value.includes(episodeId)) {
+    preferDub.value = !preferDub.value;
+    await applyCurrentEpisodeSource();
+    return;
+  }
   dubJob.value = { courseId, episodeId, state: "running" };
   try {
     const file = await dubEpisode(courseId, episodeId, undefined, force);
-    dubbedEpisode.value = episodeId;
     trace(`dubbed audio ready: ${file}`);
+    if (!dubbedEpisodes.value.includes(episodeId)) {
+      dubbedEpisodes.value = [...dubbedEpisodes.value, episodeId].sort();
+    }
+    preferDub.value = true;
     if (linkage.currentEpisodeId === episodeId) {
       videoSrc.value = await resolveAsset("video", file);
       videoElKey.value++;
@@ -125,6 +141,16 @@ async function dubCurrentEpisode(event?: MouseEvent) {
     dubJob.value = null;
     reportError("video", `dub failed: ${e instanceof Error ? e.message : String(e)}`);
   }
+}
+
+/** 按「是否已有配音 + 用户选择」决定当前讲的视频源（原声或配音版）。 */
+async function applyCurrentEpisodeSource() {
+  const ep = currentEpisode.value;
+  if (!ep) return;
+  const useDub = preferDub.value && dubbedEpisodes.value.includes(ep.id);
+  const file = useDub ? `dubbed/${ep.id}_zh.mp4` : ep.videoFile;
+  videoSrc.value = await resolveAsset("video", file);
+  videoElKey.value++;
 }
 
 function handleDubProgress(event: DubProgress) {
@@ -607,6 +633,11 @@ async function loadCourseContent() {
     reportError("app", `startup failed: ${loadError.value}`);
   }
   await derivations.load(courses.active?.id ?? "");
+  try {
+    dubbedEpisodes.value = await listDubbed(courses.active?.id ?? "");
+  } catch {
+    dubbedEpisodes.value = [];
+  }
 }
 
 /** Switching course: forget the previous course's conversation and content. */
@@ -723,7 +754,10 @@ async function jumpToLocation(loc: SectionLocation) {
   if (!videoSrc.value || linkage.currentEpisodeId !== loc.episodeId) {
     const ep = indexStore.episode(loc.episodeId);
     if (ep) {
-      videoSrc.value = await resolveAsset("video", ep.videoFile);
+      // 有配音版且用户偏好在配音，就直接播配音版（持久化文件，不重新合成）。
+      const useDub = preferDub.value && dubbedEpisodes.value.includes(ep.id);
+      const file = useDub ? `dubbed/${ep.id}_zh.mp4` : ep.videoFile;
+      videoSrc.value = await resolveAsset("video", file);
       trace(`video asset URL: ${videoSrc.value}`);
       videoElKey.value++;
     }
@@ -971,12 +1005,12 @@ async function reloadLlm() {
             <button
               type="button"
               data-action="dub-episode"
-              :class="{ on: dubJob?.state === 'running' }"
+              :class="{ on: playingDub }"
               :disabled="!currentEpisode || dubJob?.state === 'running'"
-              title="把这一讲翻成中文并用 DeepSeek TTS 生成中文配音；已生成过会直接切换（Shift+点击重新生成）"
+              :title="currentHasDub ? '这一讲已有中文配音：点击在原声 / 配音版之间切换（Shift+点击重新生成）' : '把这一讲翻成中文并用 DeepSeek TTS 生成中文配音（生成后保存到课程目录，不会重复计费）'"
               @click="dubCurrentEpisode"
             >
-              🗣 {{ dubLabel || "中文配音" }}
+              🗣 {{ dubLabel || "中文配音" }}{{ currentHasDub && !dubJob ? "（切换）" : "" }}
             </button>
             <span class="toolbar-spacer" />
             <button

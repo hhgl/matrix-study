@@ -81,6 +81,7 @@ pub fn run() {
             commands::remove_course,
             commands::auto_chapters,
             commands::dub_episode,
+            commands::list_dubbed,
             commands::analyze_frame,
             commands::list_derivations,
             commands::delete_derivation,
