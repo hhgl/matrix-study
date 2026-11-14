@@ -94,78 +94,6 @@ async function handleAutoChapters(event: AutoChaptersEvent) {
   }
 }
 
-// 中文配音：把当前这一讲的英文讲稿翻成中文，用 DeepSeek TTS 合成音轨后
-// 与视频合并。完成后直接把视频源切换成配音版。
-const dubJob = ref<DubProgress | null>(null);
-/** 已经生成过配音的讲次；点开即用，绝不重新合成。 */
-const dubbedEpisodes = ref<string[]>([]);
-/** 当前是否播放配音版（用户可切回原声）。 */
-const preferDub = ref(true);
-const currentHasDub = computed(
-  () => !!currentEpisode.value && dubbedEpisodes.value.includes(currentEpisode.value.id),
-);
-const playingDub = computed(() => preferDub.value && currentHasDub.value);
-let stopDubProgress: (() => void) | undefined;
-const dubLabel = computed(() => {
-  const job = dubJob.value;
-  if (!job) return currentHasDub.value ? (playingDub.value ? "中文配音版" : "原声") : "";
-  if (job.state === "failed") return "配音失败";
-  if (job.state === "done") return "配音完成";
-  return job.total ? `配音 ${job.done ?? 0}/${job.total}` : "配音准备中…";
-});
-
-async function dubCurrentEpisode(event?: MouseEvent) {
-  const courseId = courses.active?.id;
-  const episodeId = linkage.currentEpisodeId;
-  if (!courseId || !episodeId) return;
-  const force = !!event?.shiftKey;
-  // 已经生成过：只在原声 / 配音之间切换，不花一分钱。
-  if (!force && dubbedEpisodes.value.includes(episodeId)) {
-    preferDub.value = !preferDub.value;
-    await applyCurrentEpisodeSource();
-    return;
-  }
-  dubJob.value = { courseId, episodeId, state: "running" };
-  try {
-    const file = await dubEpisode(courseId, episodeId, undefined, force);
-    trace(`dubbed audio ready: ${file}`);
-    if (!dubbedEpisodes.value.includes(episodeId)) {
-      dubbedEpisodes.value = [...dubbedEpisodes.value, episodeId].sort();
-    }
-    preferDub.value = true;
-    if (linkage.currentEpisodeId === episodeId) {
-      videoSrc.value = await resolveAsset("video", file);
-      videoElKey.value++;
-    }
-  } catch (e) {
-    dubJob.value = null;
-    reportError("video", `dub failed: ${e instanceof Error ? e.message : String(e)}`);
-  }
-}
-
-/** 按「是否已有配音 + 用户选择」决定当前讲的视频源（原声或配音版）。 */
-async function applyCurrentEpisodeSource() {
-  const ep = currentEpisode.value;
-  if (!ep) return;
-  const useDub = preferDub.value && dubbedEpisodes.value.includes(ep.id);
-  const file = useDub ? `dubbed/${ep.id}_zh.mp4` : ep.videoFile;
-  videoSrc.value = await resolveAsset("video", file);
-  videoElKey.value++;
-}
-
-function handleDubProgress(event: DubProgress) {
-  if (event.courseId !== courses.active?.id) return;
-  dubJob.value = event;
-  if (event.state === "failed") {
-    reportError("video", `dub failed: ${event.detail ?? ""}`);
-  }
-  if (event.state !== "running") {
-    window.setTimeout(() => {
-      if (dubJob.value === event) dubJob.value = null;
-    }, 6000);
-  }
-}
-
 // The workspace wraps (top row + bottom divider + chat pane). Its height is
 // fixed during a chat-pane drag, so the chat pane can grow up to nearly the
 // whole workspace without the top row's shrinking re-clamping it. Width is
@@ -231,25 +159,6 @@ function toggleSubtitles() {
   }
 }
 
-watch(
-  [() => linkage.currentEpisodeId, () => playingDub.value],
-  async ([episodeId]) => {
-    subtitleLines.value = [];
-    if (!episodeId) return;
-    try {
-      // 播配音版时用中文字幕；字幕与英文原句同一时间轴。
-      subtitleLines.value = await loadTranscriptLines(
-        episodeId,
-        playingDub.value ? "zh" : undefined,
-      );
-      trace(`subtitles: ${subtitleLines.value.length} lines for ${episodeId}`);
-    } catch (e) {
-      // A missing transcript must not break playback.
-      trace(`subtitles unavailable for ${episodeId}: ${e}`);
-    }
-  },
-  { immediate: true },
-);
 const loadError = ref("");
 const startupError = ref("");
 
@@ -544,6 +453,99 @@ const currentEpisode = computed(() =>
     ? indexStore.episode(linkage.currentEpisodeId)
     : undefined,
 );
+
+// 中文配音：把当前这一讲的英文讲稿翻成中文，用 DeepSeek TTS 合成音轨后
+// 与视频合并。完成后直接把视频源切换成配音版。
+const dubJob = ref<DubProgress | null>(null);
+/** 已经生成过配音的讲次；点开即用，绝不重新合成。 */
+const dubbedEpisodes = ref<string[]>([]);
+/** 当前是否播放配音版（用户可切回原声）。 */
+const preferDub = ref(true);
+const currentHasDub = computed(
+  () => !!currentEpisode.value && dubbedEpisodes.value.includes(currentEpisode.value.id),
+);
+const playingDub = computed(() => preferDub.value && currentHasDub.value);
+let stopDubProgress: (() => void) | undefined;
+const dubLabel = computed(() => {
+  const job = dubJob.value;
+  if (!job) return currentHasDub.value ? (playingDub.value ? "中文配音版" : "原声") : "";
+  if (job.state === "failed") return "配音失败";
+  if (job.state === "done") return "配音完成";
+  return job.total ? `配音 ${job.done ?? 0}/${job.total}` : "配音准备中…";
+});
+
+async function dubCurrentEpisode(event?: MouseEvent) {
+  const courseId = courses.active?.id;
+  const episodeId = linkage.currentEpisodeId;
+  if (!courseId || !episodeId) return;
+  const force = !!event?.shiftKey;
+  // 已经生成过：只在原声 / 配音之间切换，不花一分钱。
+  if (!force && dubbedEpisodes.value.includes(episodeId)) {
+    preferDub.value = !preferDub.value;
+    await applyCurrentEpisodeSource();
+    return;
+  }
+  dubJob.value = { courseId, episodeId, state: "running" };
+  try {
+    const file = await dubEpisode(courseId, episodeId, undefined, force);
+    trace(`dubbed audio ready: ${file}`);
+    if (!dubbedEpisodes.value.includes(episodeId)) {
+      dubbedEpisodes.value = [...dubbedEpisodes.value, episodeId].sort();
+    }
+    preferDub.value = true;
+    if (linkage.currentEpisodeId === episodeId) {
+      videoSrc.value = await resolveAsset("video", file);
+      videoElKey.value++;
+    }
+  } catch (e) {
+    dubJob.value = null;
+    reportError("video", `dub failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+/** 按「是否已有配音 + 用户选择」决定当前讲的视频源（原声或配音版）。 */
+async function applyCurrentEpisodeSource() {
+  const ep = currentEpisode.value;
+  if (!ep) return;
+  const useDub = preferDub.value && dubbedEpisodes.value.includes(ep.id);
+  const file = useDub ? `dubbed/${ep.id}_zh.mp4` : ep.videoFile;
+  videoSrc.value = await resolveAsset("video", file);
+  videoElKey.value++;
+}
+
+function handleDubProgress(event: DubProgress) {
+  if (event.courseId !== courses.active?.id) return;
+  dubJob.value = event;
+  if (event.state === "failed") {
+    reportError("video", `dub failed: ${event.detail ?? ""}`);
+  }
+  if (event.state !== "running") {
+    window.setTimeout(() => {
+      if (dubJob.value === event) dubJob.value = null;
+    }, 6000);
+  }
+}
+
+watch(
+  [() => linkage.currentEpisodeId, () => playingDub.value],
+  async ([episodeId]) => {
+    subtitleLines.value = [];
+    if (!episodeId) return;
+    try {
+      // 播配音版时用中文字幕；字幕与英文原句同一时间轴。
+      subtitleLines.value = await loadTranscriptLines(
+        episodeId,
+        playingDub.value ? "zh" : undefined,
+      );
+      trace(`subtitles: ${subtitleLines.value.length} lines for ${episodeId}`);
+    } catch (e) {
+      // A missing transcript must not break playback.
+      trace(`subtitles unavailable for ${episodeId}: ${e}`);
+    }
+  },
+  { immediate: true },
+);
+
 
 onMounted(async () => {
   // Observe both the workspace (height is constant during a chat-pane drag)
