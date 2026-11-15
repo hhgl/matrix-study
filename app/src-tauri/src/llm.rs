@@ -368,6 +368,19 @@ pub async fn complete_with_images(
     post_messages(ep, system, Value::Array(content), max_tokens).await
 }
 
+/// Whether a provider accepts `thinking.type = "disabled"`.
+///
+/// Enabled for the providers verified to accept it; unknown/newer models are
+/// left alone because some (e.g. MiniMax) return HTTP 400 for it.
+pub fn allows_disabled_thinking(model: &str) -> bool {
+    let m = model.to_lowercase();
+    m.contains("deepseek")
+        || m.contains("glm")
+        || m.contains("ark-code")
+        || m.contains("claude")
+        || m.contains("doubao")
+}
+
 /// Shared non-streaming POST: `content` is either a plain string or a list of
 /// content blocks.
 async fn post_messages(
@@ -377,15 +390,19 @@ async fn post_messages(
     max_tokens: u32,
 ) -> Result<String, String> {
     let url = format!("{}/v1/messages", ep.base_url.trim_end_matches('/'));
-    let body = json!({
+    let mut body = json!({
         "model": ep.model,
         "max_tokens": max_tokens,
         "system": system,
-        // One-shot helpers (summaries, frame analysis) want the answer, not a
-        // reasoning trace: measured 69s -> 8s on a 720p board photo.
-        "thinking": { "type": "disabled" },
         "messages": [ { "role": "user", "content": content } ],
     });
+    // One-shot helpers (summaries, frame analysis) want the answer, not a
+    // reasoning trace: measured 69s -> 8s on a 720p board photo. Only ask for
+    // that where it is allowed — MiniMax rejects `disabled` outright and
+    // requires adaptive thinking, so the field is omitted there.
+    if allows_disabled_thinking(&ep.model) {
+        body["thinking"] = json!({ "type": "disabled" });
+    }
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(45))
         .build()
@@ -566,6 +583,38 @@ mod tests {
         assert_eq!(sent["thinking"]["type"], "disabled");
         assert_eq!(sent["messages"][0]["content"][0]["type"], "image");
         assert_eq!(sent["messages"][0]["content"][1]["type"], "text");
+    }
+
+    #[test]
+    fn providers_that_forbid_disabled_thinking_are_not_sent_the_field() {
+        assert!(allows_disabled_thinking("ark-code-latest"));
+        assert!(allows_disabled_thinking("glm-5.3-Flash"));
+        assert!(allows_disabled_thinking("deepseek-flash"));
+        assert!(!allows_disabled_thinking("MiniMax-M3.1-Flash"));
+    }
+
+    #[tokio::test]
+    async fn minimax_requests_omit_the_thinking_field() {
+        let reply = serde_json::json!({
+            "content": [{ "type": "text", "text": "{\"title\":\"t\",\"summary\":\"\",\"steps\":[],\"symbols\":[],\"result\":\"\",\"confidence\":\"high\"}" }]
+        })
+        .to_string();
+        let (base_url, captured) = spawn_capturing_server(reply).await;
+        let ep = ChatEndpoint {
+            base_url,
+            auth_token: "token".into(),
+            model: "MiniMax-M3.1-Flash".into(),
+            system: String::new(),
+            vision: true,
+        };
+        let image = Image {
+            media_type: "image/png".into(),
+            data_base64: "aGVsbG8=".into(),
+        };
+        complete_with_images(&ep, "system", "look", &[image], 100).await.unwrap();
+
+        let sent = captured.await.unwrap();
+        assert!(sent.get("thinking").is_none(), "sent: {sent}");
     }
 
     #[test]
