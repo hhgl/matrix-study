@@ -404,40 +404,68 @@ async fn post_messages(
         body["thinking"] = json!({ "type": "disabled" });
     }
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(45))
+        .timeout(std::time::Duration::from_secs(120))
         .build()
         .map_err(|e| format!("client: {e}"))?;
-    let resp = client
-        .post(&url)
-        .header("content-type", "application/json")
-        .header("x-api-key", &ep.auth_token)
-        .header("authorization", format!("Bearer {}", ep.auth_token))
-        .header("anthropic-version", "2023-06-01")
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("摘要请求失败: {e}"))?;
-    if !resp.status().is_success() {
-        let status = resp.status().as_u16();
-        let text = resp.text().await.unwrap_or_default();
-        return Err(format!("HTTP {status}: {}", text.trim()));
+
+    // Reasoning models (MiniMax in particular) can burn the whole budget on the
+    // thinking block and return no text at all. Retry once with a larger budget
+    // instead of surfacing a bare "empty" error.
+    let mut budget = max_tokens;
+    for attempt in 0..2 {
+        body["max_tokens"] = json!(budget);
+        let resp = client
+            .post(&url)
+            .header("content-type", "application/json")
+            .header("x-api-key", &ep.auth_token)
+            .header("authorization", format!("Bearer {}", ep.auth_token))
+            .header("anthropic-version", "2023-06-01")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("摘要请求失败: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("HTTP {status}: {}", text.trim()));
+        }
+        let value: Value = resp.json().await.map_err(|e| format!("摘要解析失败: {e}"))?;
+        let text: String = value["content"]
+            .as_array()
+            .map(|blocks| {
+                blocks
+                    .iter()
+                    .filter(|b| b["type"] == "text")
+                    .filter_map(|b| b["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("")
+            })
+            .unwrap_or_default();
+        if !text.trim().is_empty() {
+            return Ok(text);
+        }
+        let truncated = value["stop_reason"].as_str() == Some("max_tokens");
+        if truncated && attempt == 0 {
+            budget = (budget * 3).min(4096);
+            continue;
+        }
+        let only_thinking = value["content"]
+            .as_array()
+            .map(|b| b.iter().any(|x| x["type"] == "thinking"))
+            .unwrap_or(false);
+        let hint = if only_thinking {
+            "：模型的输出额度全部用在了思考上（请换非思考模型，或提高 max_tokens）"
+        } else {
+            ""
+        };
+        return Err(format!(
+            "模型没有返回正文（stop_reason={}，max_tokens={}）{}",
+            value["stop_reason"].as_str().unwrap_or("?"),
+            budget,
+            hint
+        ));
     }
-    let value: Value = resp.json().await.map_err(|e| format!("摘要解析失败: {e}"))?;
-    let text: String = value["content"]
-        .as_array()
-        .map(|blocks| {
-            blocks
-                .iter()
-                .filter(|b| b["type"] == "text")
-                .filter_map(|b| b["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("")
-        })
-        .unwrap_or_default();
-    if text.trim().is_empty() {
-        return Err("摘要为空".to_string());
-    }
-    Ok(text)
+    Err("模型没有返回正文".to_string())
 }
 
 /// POSTs to `{base_url}/v1/messages` and returns a stream of parsed SSE events.
@@ -556,6 +584,84 @@ mod tests {
             let _ = socket.shutdown().await;
         });
         (format!("http://{addr}"), rx)
+    }
+
+
+    /// Server that answers two requests in order and records both bodies.
+    async fn spawn_two_reply_server(
+        first: String,
+        second: String,
+    ) -> (String, tokio::sync::oneshot::Receiver<Vec<Value>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+            let replies = [first, second];
+            let mut bodies = Vec::new();
+            for reply in replies {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut reader = tokio::io::BufReader::new(&mut socket);
+                let mut content_length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        break;
+                    }
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(rest) =
+                        line.to_ascii_lowercase().strip_prefix("content-length:")
+                    {
+                        content_length = rest.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; content_length];
+                reader.read_exact(&mut body).await.unwrap();
+                bodies.push(serde_json::from_slice(&body).unwrap_or(Value::Null));
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    reply.len(),
+                    reply
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+                socket.flush().await.unwrap();
+                let _ = socket.shutdown().await;
+            }
+            let _ = tx.send(bodies);
+        });
+        (format!("http://{addr}"), rx)
+    }
+
+    #[tokio::test]
+    async fn retries_with_a_bigger_budget_when_the_model_only_thinks() {
+        let thinking_only = serde_json::json!({
+            "stop_reason": "max_tokens",
+            "content": [{ "type": "thinking", "thinking": "…", "signature": "s" }]
+        })
+        .to_string();
+        let good = serde_json::json!({
+            "stop_reason": "end_turn",
+            "content": [{ "type": "text", "text": "{\"title\":\"t\"}" }]
+        })
+        .to_string();
+        let (base_url, captured) = spawn_two_reply_server(thinking_only, good).await;
+        let ep = ChatEndpoint {
+            base_url,
+            auth_token: "token".into(),
+            model: "MiniMax-M3.1-Flash".into(),
+            system: String::new(),
+            vision: true,
+        };
+        let out = complete_with_images(&ep, "system", "look", &[], 1200)
+            .await
+            .unwrap();
+        assert!(out.contains("title"), "out: {out}");
+        let bodies = captured.await.unwrap();
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0]["max_tokens"], 1200);
+        assert_eq!(bodies[1]["max_tokens"], 3600);
     }
 
     #[tokio::test]

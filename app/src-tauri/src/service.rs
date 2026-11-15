@@ -285,7 +285,7 @@ impl AppState {
             derivation::DERIVATION_PROMPT,
             &prompt,
             &images,
-            1200,
+            2000,
         )
         .await
         {
