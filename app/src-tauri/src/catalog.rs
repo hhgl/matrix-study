@@ -226,6 +226,8 @@ mod tests {
         assert_eq!(normalize_model(" glm-5.3-Flash[1M] "), "glm-5.3-Flash");
         assert_eq!(normalize_model("ark-code-latest"), "ark-code-latest");
         assert_eq!(normalize_model("glm-4v"), "glm-4v");
+        assert_eq!(normalize_model("deepseek-v4-flash"), "deepseek-flash");
+        assert_eq!(normalize_model("deepseek-v4-flash[1M]"), "deepseek-flash");
     }
 
     #[test]

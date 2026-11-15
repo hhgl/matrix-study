@@ -111,7 +111,13 @@ pub fn normalize_model(model: &str) -> String {
         Some(i) if trimmed.ends_with(']') => &trimmed[..i],
         _ => trimmed,
     };
-    base.trim().to_string()
+    let base = base.trim();
+    // Legacy DeepSeek ids (retired but still routed by the API). Canonicalising
+    // here keeps one name in the catalog, the request body and the logs.
+    match base {
+        "deepseek-v4-flash" | "deepseek-v4-flash-vision-exp" => "deepseek-flash".to_string(),
+        other => other.to_string(),
+    }
 }
 
 /// Best-effort guess at whether a model id supports image input. Conservative:
@@ -124,6 +130,7 @@ pub fn guess_vision(model: &str) -> bool {
         "claude-5", "opus", "sonnet", "haiku", "doubao-seed-1-6",
         "doubao-seed-1.6", "doubao-seed-2", "qwen2-vl", "qwen2.5-vl",
         "glm-4v", "glm-5", "glm-4.5", "glm-4.6",
+        "deepseek-flash", "deepseek-vl",
         // Ark's coding-plan alias routes to a multimodal model: verified by
         // posting a 720p blackboard frame and getting a correct transcription.
         "ark-code",

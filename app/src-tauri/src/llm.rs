@@ -51,13 +51,10 @@ pub fn build_request_body(
     input: &ChatInput,
     vision: bool,
 ) -> Result<Value, String> {
-    if !vision && !input.images.is_empty() {
-        return Err(
-            "vision is disabled but images are attached; switch to a vision-capable model"
-                .to_string(),
-        );
-    }
-
+    // Model names are a poor signal for image support (names like
+    // "deepseek-v4-flash" look text-only but accept images), so images are
+    // always sent; providers that reject them explain it themselves.
+    let _ = vision;
     // Replay finished turns first so the model continues the conversation.
     // Only user/assistant are legal here (system goes in `system`); unknown
     // roles are dropped rather than rejected so a bad stored row cannot break
@@ -784,9 +781,9 @@ mod tests {
     }
 
     #[test]
-    fn rejects_images_when_vision_disabled() {
-        let err = build_request_body(
-            "m",
+    fn sends_images_even_when_the_model_name_looks_text_only() {
+        let body = build_request_body(
+            "deepseek-v4-flash",
             "s",
             &ChatInput {
                 question: "q".into(),
@@ -798,8 +795,11 @@ mod tests {
             },
             false,
         )
-        .unwrap_err();
-        assert!(err.to_lowercase().contains("vision"), "error was: {err}");
+        .expect("images must not be blocked by a name heuristic");
+        let content = body["messages"].as_array().unwrap()[0]["content"]
+            .as_array()
+            .unwrap();
+        assert_eq!(content[0]["type"], "image");
     }
 
     #[test]
