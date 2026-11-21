@@ -437,6 +437,7 @@ impl SessionStore {
     /// far cheaper than a second FTS index, and recall is best-effort anyway.
     pub fn search_message_history(
         &self,
+        course_id: &str,
         terms: &[String],
         exclude_session: Option<&str>,
         limit: usize,
@@ -450,12 +451,13 @@ impl SessionStore {
             .prepare(
                 "SELECT m.session_id, COALESCE(s.title, ''), m.role, m.content, m.created_at, m.seq
                    FROM messages m LEFT JOIN sessions s ON s.id = m.session_id
+                  WHERE COALESCE(s.course_id, '') = ?1
                   ORDER BY m.created_at DESC
                   LIMIT 2000",
             )
             .map_err(e)?;
         let rows = stmt
-            .query_map([], |row| {
+            .query_map(params![course_id], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
@@ -777,7 +779,7 @@ mod tests {
         s.append_message(&other, "user", "矩阵范数怎么算", None, None).unwrap();
 
         let hits = s
-            .search_message_history(&["若当".into(), "标准".into(), "准形".into()], None, 5)
+            .search_message_history("matrix-theory", &["若当".into(), "标准".into(), "准形".into()], None, 5)
             .unwrap();
         assert!(!hits.is_empty(), "should recall the older session");
         assert_eq!(hits[0].session_id, old);
@@ -786,9 +788,29 @@ mod tests {
 
         // the current session is excluded
         let hits = s
-            .search_message_history(&["若当".into(), "标准".into()], Some(&old), 5)
+            .search_message_history("matrix-theory", &["若当".into(), "标准".into()], Some(&old), 5)
             .unwrap();
         assert!(hits.iter().all(|h| h.session_id != old));
+    }
+
+    #[test]
+    fn recall_is_scoped_to_the_current_course() {
+        let (_d, mut s) = store();
+        let math = s.create_session("matrix-theory", "矩阵").unwrap();
+        s.append_message(&math, "user", "矩阵的秩怎么算", None, None).unwrap();
+        let signals = s.create_session("signals", "信号").unwrap();
+        s.append_message(&signals, "user", "矩阵的秩在信号里有什么用", None, None).unwrap();
+
+        let hits = s
+            .search_message_history("signals", &["矩阵".into(), "的秩".into()], None, 5)
+            .unwrap();
+        assert!(!hits.is_empty());
+        assert!(hits.iter().all(|h| h.session_id == signals));
+
+        let hits = s
+            .search_message_history("matrix-theory", &["矩阵".into(), "的秩".into()], None, 5)
+            .unwrap();
+        assert!(hits.iter().all(|h| h.session_id == math));
     }
 
     #[test]
@@ -796,7 +818,10 @@ mod tests {
         let (_d, mut s) = store();
         let id = s.create_session("matrix-theory", "s").unwrap();
         s.append_message(&id, "user", "矩阵的分块", None, None).unwrap();
-        assert!(s.search_message_history(&["范数".into(), "相容".into()], None, 5).unwrap().is_empty());
+        assert!(s
+            .search_message_history("matrix-theory", &["范数".into(), "相容".into()], None, 5)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

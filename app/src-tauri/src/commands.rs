@@ -394,7 +394,7 @@ fn prepare_turn(state: &AppState, request: ChatRequest) -> Result<(String, ChatI
     // Cross-session recall: earlier exchanges that share terms with the question.
     let recall_terms = crate::retrieval::query_terms(&request.question);
     let past_qa = store
-        .search_message_history(&recall_terms, Some(&session_id), 3)
+        .search_message_history(&state.course().id, &recall_terms, Some(&session_id), 3)
         .unwrap_or_default();
 
     let mut input = ChatInput {

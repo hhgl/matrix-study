@@ -220,6 +220,8 @@ export const useChatStore = defineStore("chat", {
       this.messages = [];
       this.sessionId = null;
       this.error = "";
+      // Forgetting the flag lets the next course restore its own last session.
+      this.restored = false;
     },
   },
 });

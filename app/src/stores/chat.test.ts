@@ -302,6 +302,21 @@ describe("conversation persistence (P1)", () => {
     expect(store.messages).toEqual([]);
     expect(store.sessionId).toBeNull();
   });
+
+  it("restores again after clear so a switched course gets its own conversation", async () => {
+    const store = makeStore();
+    loadSessionMock.mockResolvedValue({
+      sessionId: "s-course-b",
+      title: "另一门课",
+      messages: [{ seq: 0, role: "user", content: "这门课的问题" }],
+    });
+    await store.restore();
+    store.clear();
+    await store.restore();
+    expect(loadSessionMock).toHaveBeenCalledTimes(2);
+    expect(store.sessionId).toBe("s-course-b");
+    expect(store.messages).toEqual([{ role: "user", text: "这门课的问题" }]);
+  });
 });
 
 describe("course citations (P2)", () => {

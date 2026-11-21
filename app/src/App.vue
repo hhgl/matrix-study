@@ -655,6 +655,8 @@ async function onCourseSwitched() {
   subtitleLines.value = [];
   centerTab.value = "pdf";
   await loadCourseContent();
+  // Each course keeps its own conversation: bring back this course's last one.
+  await chat.restore();
 }
 
 async function onCourseAdded(course: { id: string }) {
