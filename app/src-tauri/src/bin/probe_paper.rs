@@ -57,6 +57,11 @@ fn main() {
             }
         }
         std::fs::create_dir_all(out.join("data")).expect("data dir");
+        std::fs::write(
+            out.join("data").join("index.json"),
+            serde_json::to_string_pretty(&index).expect("index json"),
+        )
+        .expect("write index");
         app_lib::paper::write_meta(&out.join("data"), &meta).expect("write meta");
         app_lib::paper::write_text(&out.join("data"), &sections).expect("write text");
         println!(

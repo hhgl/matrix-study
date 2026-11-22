@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Version of the course-index content pipeline (bump to force a rebuild).
-const COURSE_INDEX_VERSION: u64 = 7;
+const COURSE_INDEX_VERSION: u64 = 8;
 
 /// Id used by the single-course installs that predate course packages.
 pub const DEFAULT_COURSE_ID: &str = "matrix-theory";

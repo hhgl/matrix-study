@@ -651,6 +651,10 @@ pub fn chunks_from_sections(sections: &[SectionText]) -> Vec<Chunk> {
             format!("{} {}", section.number, section.title)
         };
         for part in split_text(text, CHUNK_MAX_CHARS, CHUNK_MIN_CHARS) {
+            // The section body usually starts with its own heading again; keep
+            // the label once, it is what the model quotes back as the anchor.
+            let part = part.trim_start();
+            let body = part.strip_prefix(&label).unwrap_or(part).trim_start().to_string();
             out.push(Chunk {
                 episode_id: String::new(),
                 t_start: 0.0,
@@ -661,7 +665,7 @@ pub fn chunks_from_sections(sections: &[SectionText]) -> Vec<Chunk> {
                     Some(section.number.clone())
                 },
                 pdf_page: Some(section.page.max(1)),
-                text: format!("{label}\n{part}"),
+                text: format!("{label}\n{body}"),
             });
         }
     }
