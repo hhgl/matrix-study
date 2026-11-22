@@ -3,15 +3,24 @@
 // the leader line drawn by PdfViewer so the note can float in the blank margin.
 import { ref } from "vue";
 
-const props = defineProps<{
-  status: "idle" | "loading" | "ready" | "error";
-  translation: string;
-  explanation: string;
-}>();
+const props = withDefaults(
+  defineProps<{
+    status: "idle" | "loading" | "ready" | "error";
+    translation: string;
+    explanation: string;
+    pinned?: boolean;
+  }>(),
+  { pinned: false },
+);
 
-const emit = defineEmits<{ (e: "close"): void }>();
+const emit = defineEmits<{ (e: "close"): void; (e: "pin"): void; (e: "unpin"): void }>();
 
 const copied = ref(false);
+
+function togglePin() {
+  if (props.pinned) emit("unpin");
+  else emit("pin");
+}
 
 async function copy() {
   const text = [props.translation, props.explanation].filter(Boolean).join("\n\n");
@@ -30,7 +39,18 @@ async function copy() {
   <aside class="margin-note" data-role="margin-note">
     <header>
       <span class="tag">{{ status === "loading" ? "标注中…" : status === "error" ? "标注失败" : "划词标注" }}</span>
-      <button type="button" class="close" data-action="close-note" @mousedown.prevent @click="emit('close')">✕</button>
+      <span class="actions">
+        <button
+          type="button"
+          class="pin"
+          :class="{ on: pinned }"
+          data-action="pin-note"
+          :aria-pressed="pinned ? 'true' : 'false'"
+          @mousedown.prevent
+          @click="togglePin"
+        >{{ pinned ? "已钉住" : "钉住" }}</button>
+        <button type="button" class="close" data-action="close-note" @mousedown.prevent @click="emit('close')">✕</button>
+      </span>
     </header>
 
     <p v-if="status === 'loading'" class="state" data-role="annotation-loading">正在生成译文与解释…</p>

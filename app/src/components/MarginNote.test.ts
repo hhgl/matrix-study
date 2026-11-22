@@ -32,6 +32,18 @@ describe("MarginNote", () => {
     expect(writeText).toHaveBeenCalledWith("译文\n\n解释");
   });
 
+  it("pins and unpins through the header button", async () => {
+    const w = mount(MarginNote, {
+      props: { status: "ready", translation: "译文", explanation: "解释" },
+    });
+    await w.find('[data-action="pin-note"]').trigger("click");
+    expect(w.emitted("pin")).toHaveLength(1);
+    await w.setProps({ pinned: true });
+    expect(w.find('[data-action="pin-note"]').text()).toBe("已钉住");
+    await w.find('[data-action="pin-note"]').trigger("click");
+    expect(w.emitted("unpin")).toHaveLength(1);
+  });
+
   it("surfaces errors and can be closed", async () => {
     const w = mount(MarginNote, {
       props: { status: "error", translation: "连接超时", explanation: "" },

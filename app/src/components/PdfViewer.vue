@@ -185,56 +185,99 @@ function textAction(action: "explain" | "translate" | "ask") {
 }
 
 const pageWidth = computed(() => parseFloat(pageStyle.value.width || "0") || 0);
-const pageHeight = computed(() => parseFloat(pageStyle.value.height || "0") || 0);
-const MARGIN_CARD_WIDTH = 280;
-const MARGIN_GAP = 14;
 
-/** Space between the page right edge and the pane edge. */
-const marginSpace = computed(() => wrapSize.value.width - pageWidth.value - 24);
+const bodyRef = ref<HTMLDivElement | null>(null);
+const pageRef = ref<HTMLElement | null>(null);
 
-/** True when the pane is wide enough to put the note in the blank margin. */
-const marginMode = computed(
-  () =>
-    marginSpace.value >= 180 &&
-    !!textSel.value &&
-    !!props.annotation &&
-    props.annotation.status !== "idle",
+/** Page origin inside the pdf-body box (accounts for scrolling). */
+const pageOffset = ref({ left: 0, top: 0 });
+const layerSize = ref({ width: 0, height: 0 });
+
+const DOCK_MARGIN = 12;
+const CARD_WIDTH = 288;
+
+type NoteSource = { status: "idle" | "loading" | "ready" | "error"; translation: string; explanation: string };
+
+/** A pinned note keeps its wording and anchor even after the selection goes away. */
+const pinned = ref<{ page: number; box: { left: number; top: number; width: number; height: number }; note: NoteSource } | null>(null);
+
+const isPinned = computed(() => !!pinned.value);
+const liveNote = computed<NoteSource | null>(() => (props.annotation ? props.annotation : null));
+const noteSource = computed<NoteSource>(() => {
+  if (pinned.value && pinned.value.page === props.page) return pinned.value.note;
+  return liveNote.value ?? { status: "idle", translation: "", explanation: "" };
+});
+const activeBox = computed(() => {
+  if (pinned.value && pinned.value.page === props.page) return pinned.value.box;
+  return textSel.value?.box ?? null;
+});
+const noteVisible = computed(
+  () => !!noteSource.value && noteSource.value.status !== "idle" && !!activeBox.value,
 );
 
-/** Card box in page-local coordinates (to the right of the page). */
-const marginCardStyle = computed(() => {
-  const sel = textSel.value;
-  if (!sel) return {};
-  const width = Math.min(MARGIN_CARD_WIDTH, Math.max(180, marginSpace.value - MARGIN_GAP));
-  const top = Math.min(Math.max(0, sel.box.top - 20), Math.max(0, pageHeight.value - 160));
+const dockStyle = computed(() => {
+  const box = activeBox.value;
+  if (!box) return {};
+  const width = Math.min(CARD_WIDTH, Math.max(200, layerSize.value.width - DOCK_MARGIN * 2));
+  const anchorY = pageOffset.value.top + box.top + box.height / 2;
+  const top = Math.min(Math.max(DOCK_MARGIN, anchorY - 24), Math.max(DOCK_MARGIN, layerSize.value.height - 200));
+  return { width: `${width}px`, top: `${top}px` };
+});
+
+/** Point on the page where the leader starts (pdf-body coordinates). */
+const anchorPoint = computed(() => {
+  const box = activeBox.value;
+  if (!box) return null;
   return {
-    left: `${pageWidth.value + MARGIN_GAP}px`,
-    top: `${top}px`,
-    width: `${width}px`,
+    x: Math.min(pageOffset.value.left + box.left + box.width, pageOffset.value.left + pageWidth.value - 2) + 2,
+    y: pageOffset.value.top + box.top + box.height / 2,
   };
 });
 
-/** Elbow leader line from the selection to the margin card (page-local). */
+/** Elbow polyline from the highlight to the docked card on the right edge. */
 const leaderPath = computed(() => {
-  const sel = textSel.value;
-  if (!sel || !marginMode.value) return "";
-  const startX = Math.min(sel.box.left + sel.box.width, pageWidth.value - 2) + 2;
-  const startY = sel.box.top + sel.box.height / 2;
-  const cardLeft = pageWidth.value + MARGIN_GAP;
-  const cardTop = parseFloat(String(marginCardStyle.value.top)) || 0;
-  const endX = cardLeft;
-  const endY = cardTop + 14;
-  const elbowX = pageWidth.value + 6;
-  return `M ${startX} ${startY} L ${elbowX} ${startY} L ${elbowX} ${endY} L ${endX} ${endY}`;
+  const anchor = anchorPoint.value;
+  if (!anchor) return "";
+  const cardLeft = layerSize.value.width - DOCK_MARGIN - (parseFloat(String(dockStyle.value.width)) || CARD_WIDTH);
+  const cardTop = parseFloat(String(dockStyle.value.top)) || DOCK_MARGIN;
+  const endY = cardTop + 18;
+  const elbowX = pageOffset.value.left + pageWidth.value + 8;
+  return `M ${anchor.x.toFixed(1)} ${anchor.y.toFixed(1)} L ${elbowX.toFixed(1)} ${anchor.y.toFixed(1)} L ${elbowX.toFixed(1)} ${endY.toFixed(1)} L ${cardLeft.toFixed(1)} ${endY.toFixed(1)}`;
 });
 
-/** Fallback position (narrow pane): float the note beside the selection. */
-const floatingCardStyle = computed(() => {
-  const sel = textSel.value;
-  if (!sel) return {};
-  const top = sel.flipped ? Math.max(0, sel.top - 170) : sel.top + 34;
-  return { left: `${sel.left}px`, top: `${top}px` };
-});
+function pinNote() {
+  const box = activeBox.value;
+  const note = noteSource.value;
+  if (!box || note.status === "idle") return;
+  pinned.value = { page: props.page, box: { ...box }, note: { ...note } };
+}
+
+function unpinNote() {
+  pinned.value = null;
+}
+
+function closeNote() {
+  pinned.value = null;
+  textSel.value = null;
+}
+
+/** Keep the leader anchored while the user scrolls the page. */
+function measurePage() {
+  const wrap = canvasWrapRef.value;
+  const page = pageRef.value;
+  const body = bodyRef.value;
+  if (!wrap || !body) return;
+  layerSize.value = { width: body.clientWidth, height: body.clientHeight };
+  if (!page) return;
+  const wrapRect = wrap.getBoundingClientRect();
+  const bodyRect = body.getBoundingClientRect();
+  const pageRect = page.getBoundingClientRect();
+  pageOffset.value = {
+    left: pageRect.left - bodyRect.left,
+    top: pageRect.top - bodyRect.top,
+  };
+  void wrapRect;
+}
 
 async function renderPage(pageNum: number) {
   if (!doc || !canvasRef.value) return;
@@ -270,6 +313,7 @@ async function renderPage(pageNum: number) {
       "--scale-round-y": "1px",
     };
     await renderTextLayer(pdfPage, baseScale);
+    measurePage();
     if (myToken !== renderToken) return;
 
     const renderTask = pdfPage.render({ canvasContext: ctx, viewport, canvas });
@@ -417,9 +461,14 @@ function measureWrap() {
 
 onMounted(() => {
   void loadDoc();
-  wrapObserver = new ResizeObserver(measureWrap);
+  wrapObserver = new ResizeObserver(() => {
+    measureWrap();
+    measurePage();
+  });
   if (canvasWrapRef.value) wrapObserver.observe(canvasWrapRef.value);
+  if (bodyRef.value) wrapObserver.observe(bodyRef.value);
   measureWrap();
+  measurePage();
 });
 watch(() => props.src, loadDoc);
 watch(
@@ -436,58 +485,81 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="pdf-viewer">
-    <div ref="canvasWrapRef" class="canvas-wrap">
-      <div class="page" :style="pageStyle">
-        <canvas ref="canvasRef" />
-        <div
-          v-for="h in highlights ?? []"
-          :key="h.id"
-          class="hl"
-          :class="`hl-${h.color}`"
-          :data-highlight-id="h.id"
-          :style="{
-            left: `${h.rect.x * 100}%`,
-            top: `${h.rect.y * 100}%`,
-            width: `${h.rect.width * 100}%`,
-            height: `${h.rect.height * 100}%`,
-          }"
-        />
-        <div
-          ref="textLayerRef"
-          class="text-layer"
-          data-test="text-layer"
-          @mouseup="onTextMouseUp"
-          @keyup="onTextMouseUp"
-        />
-        <div
-          v-if="textSel"
-          class="text-actions"
-          data-test="text-actions"
-          :style="{ left: `${textSel.left}px`, top: `${textSel.top}px` }"
-        >
-          <button data-action="text-explain" @mousedown.prevent @click="textAction('explain')">解释</button>
-          <button data-action="text-translate" @mousedown.prevent @click="textAction('translate')">翻译</button>
-          <button data-action="text-ask" @mousedown.prevent @click="textAction('ask')">追问</button>
-          <button data-action="text-highlight" @mousedown.prevent @click="saveHighlightFromSelection">高亮</button>
-          <button data-action="text-clear" @mousedown.prevent @click="textSel = null">✕</button>
-        </div>
-        <div
-          v-if="textSel && annotation && annotation.status !== 'idle' && !marginMode"
-          class="translation-anchor"
-          :style="floatingCardStyle"
-        >
-          <MarginNote
-            :status="annotation.status"
-            :translation="annotation.translation"
-            :explanation="annotation.explanation"
-            @close="textSel = null"
+    <div ref="bodyRef" class="pdf-body">
+      <div ref="canvasWrapRef" class="canvas-wrap" @scroll="measurePage">
+        <div ref="pageRef" class="page" :style="pageStyle">
+          <canvas ref="canvasRef" />
+          <div
+            v-for="h in highlights ?? []"
+            :key="h.id"
+            class="hl"
+            :class="`hl-${h.color}`"
+            :data-highlight-id="h.id"
+            :style="{
+              left: `${h.rect.x * 100}%`,
+              top: `${h.rect.y * 100}%`,
+              width: `${h.rect.width * 100}%`,
+              height: `${h.rect.height * 100}%`,
+            }"
           />
+          <div
+            ref="textLayerRef"
+            class="textLayer"
+            data-test="text-layer"
+            @mouseup="onTextMouseUp"
+            @keyup="onTextMouseUp"
+          />
+          <div
+            v-if="textSel"
+            class="text-actions"
+            data-test="text-actions"
+            :style="{ left: `${textSel.left}px`, top: `${textSel.top}px` }"
+          >
+            <button data-action="text-explain" @mousedown.prevent @click="textAction('explain')">解释</button>
+            <button data-action="text-translate" @mousedown.prevent @click="textAction('translate')">翻译</button>
+            <button data-action="text-ask" @mousedown.prevent @click="textAction('ask')">追问</button>
+            <button data-action="text-highlight" @mousedown.prevent @click="saveHighlightFromSelection">高亮</button>
+            <button data-action="text-clear" @mousedown.prevent @click="textSel = null">✕</button>
+          </div>
+          <div
+            v-if="selectionMode"
+            ref="selectOverlayRef"
+            class="select-layer"
+            data-test="select-layer"
+            @pointerdown="onPointerDown"
+            @pointermove="onPointerMove"
+            @pointerup="onPointerUp"
+            @mousedown="onPointerDown"
+            @mousemove="onPointerMove"
+            @mouseup="onPointerUp"
+          >
+            <div v-if="overlayStyle" class="select-rect" data-test="select-rect" :style="overlayStyle" />
+            <div
+              v-if="showConfirmBar && dragRect"
+              class="select-confirm-bar"
+              data-test="confirm-bar"
+              :style="{
+                left: `${dragRect.left}px`,
+                top: `${dragRect.top + dragRect.height + 4}px`,
+              }"
+              @pointerdown.stop
+              @mousedown.stop
+              @pointerup.stop
+              @mouseup.stop
+            >
+              <button data-action="confirm-select" class="primary" @click.stop="confirmSelection">确认截图</button>
+              <button data-action="cancel-select" @click.stop="cancelSelection">取消</button>
+            </div>
+          </div>
         </div>
+        <div v-if="loading" class="overlay">加载中…</div>
+        <div v-if="error" class="overlay error">{{ error }}</div>
+      </div>
+      <div v-if="noteVisible" class="annotation-layer" data-role="annotation-layer">
         <svg
-          v-if="marginMode && textSel"
-          class="leader-layer"
-          :width="pageWidth"
-          :height="pageHeight"
+          class="leader-overlay"
+          :width="layerSize.width"
+          :height="layerSize.height"
           data-role="annotation-leader"
         >
           <defs>
@@ -496,72 +568,27 @@ onBeforeUnmount(() => {
             </marker>
           </defs>
           <path
+            v-if="leaderPath"
             :d="leaderPath"
             fill="none"
             stroke="var(--accent)"
             stroke-width="1.4"
             marker-end="url(#leader-arrow)"
           />
-          <circle
-            :cx="Math.min(textSel.box.left + textSel.box.width, pageWidth - 2) + 2"
-            :cy="textSel.box.top + textSel.box.height / 2"
-            r="3"
-            fill="var(--accent)"
-          />
+          <circle v-if="anchorPoint" :cx="anchorPoint.x" :cy="anchorPoint.y" r="3" fill="var(--accent)" />
         </svg>
-        <div v-if="marginMode" class="margin-anchor" :style="marginCardStyle">
+        <div class="docked-note" :style="dockStyle" data-role="docked-note">
           <MarginNote
-            :status="annotation!.status"
-            :translation="annotation!.translation"
-            :explanation="annotation!.explanation"
-            @close="textSel = null"
+            :status="noteSource.status"
+            :translation="noteSource.translation"
+            :explanation="noteSource.explanation"
+            :pinned="isPinned"
+            @pin="pinNote"
+            @unpin="unpinNote"
+            @close="closeNote"
           />
-        </div>
-      <div
-        v-if="selectionMode"
-        ref="selectOverlayRef"
-        class="select-layer"
-        data-test="select-layer"
-        @pointerdown="onPointerDown"
-        @pointermove="onPointerMove"
-        @pointerup="onPointerUp"
-        @mousedown="onPointerDown"
-        @mousemove="onPointerMove"
-        @mouseup="onPointerUp"
-      >
-        <div
-          v-if="overlayStyle"
-          class="select-rect"
-          data-test="select-rect"
-          :style="overlayStyle"
-        />
-        <div
-          v-if="showConfirmBar && dragRect"
-          class="select-confirm-bar"
-          data-test="confirm-bar"
-          :style="{
-            left: `${dragRect.left}px`,
-            top: `${dragRect.top + dragRect.height + 4}px`,
-          }"
-          @pointerdown.stop
-          @mousedown.stop
-          @pointerup.stop
-          @mouseup.stop
-        >
-          <button
-            data-action="confirm-select"
-            class="primary"
-            @click.stop="confirmSelection"
-          >确认截图</button>
-          <button
-            data-action="cancel-select"
-            @click.stop="cancelSelection"
-          >取消</button>
-        </div>
         </div>
       </div>
-      <div v-if="loading" class="overlay">加载中…</div>
-      <div v-if="error" class="overlay error">{{ error }}</div>
     </div>
   </div>
 </template>
@@ -639,49 +666,34 @@ canvas {
 .hl-pink {
   background: rgba(255, 160, 200, 0.4);
 }
-.text-layer {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  line-height: 1;
+.textLayer {
   z-index: 2;
-  opacity: 1;
 }
-.text-layer :deep(span),
-.text-layer :deep(br) {
-  color: transparent;
-  position: absolute;
-  white-space: pre;
-  transform-origin: 0 0;
-  cursor: text;
-  font-size: calc(var(--total-scale-factor) * var(--font-height, 1px));
-}
-.text-layer :deep(.endOfContent) {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: 1px;
-  user-select: none;
-}
-.text-layer ::selection {
+.textLayer ::selection {
   background: rgba(106, 166, 255, 0.45);
 }
-.leader-layer {
+.pdf-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.annotation-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 6;
+}
+.leader-overlay {
   position: absolute;
   left: 0;
   top: 0;
   overflow: visible;
-  pointer-events: none;
-  z-index: 5;
 }
-.margin-anchor {
+.docked-note {
   position: absolute;
-  z-index: 6;
-}
-.translation-anchor {
-  position: absolute;
-  z-index: 4;
+  right: 12px;
+  pointer-events: auto;
 }
 
 .text-actions {
