@@ -17,6 +17,7 @@ import { createBoxSelectState } from "./PdfViewer.select";
 import type { Rect } from "../lib/pdfCoords";
 import type { Highlight } from "../api";
 import MarginNote from "./MarginNote.vue";
+import { expandToSentence } from "../lib/sentence";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -74,6 +75,7 @@ const pageStyle = ref<Record<string, string>>({ width: "0px", height: "0px" });
 const actionsVisible = ref(false);
 /** Page the current selection belongs to — the note only shows on that page. */
 const textSelPage = ref<number | null>(null);
+const pageText = ref("");
 const textSel = ref<{
   text: string;
   left: number;
@@ -122,8 +124,12 @@ async function renderTextLayer(pdfPage: pdfjsLib.PDFPageProxy, scale: number) {
     viewport,
   });
   await layer.render();
-  const items = (textContent as { items?: unknown[] }).items?.length ?? 0;
-  trace(`text layer page ${pdfPage.pageNumber}: ${items} spans, ${el.childElementCount} nodes`);
+  const rawItems = (textContent as { items?: Array<{ str?: string; hasEOL?: boolean }> }).items ?? [];
+  pageText.value = rawItems
+    .map((item) => `${item.str ?? ""}${item.hasEOL ? "\n" : " "}`)
+    .join("")
+    .replace(/\s+/g, " ");
+  trace(`text layer page ${pdfPage.pageNumber}: ${rawItems.length} spans, ${el.childElementCount} nodes`);
 }
 
 function onTextMouseUp() {
@@ -135,7 +141,10 @@ function onTextMouseUp() {
     if (!noteVisible.value) textSel.value = null;
     return;
   }
-  const text = sel.toString().replace(/\s+/g, " ").trim();
+  const picked = sel.toString().replace(/\s+/g, " ").trim();
+  // A single word carries too little context for translation: widen it to the
+  // sentence that contains it, and use that sentence for the annotation.
+  const text = expandToSentence(pageText.value, picked);
   if (text.length < 2) {
     actionsVisible.value = false;
     if (!noteVisible.value) textSel.value = null;

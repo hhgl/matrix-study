@@ -25,6 +25,12 @@ describe("margin annotation", () => {
     expect(src).toMatch(/closest\("button, textarea, input, select/);
   });
 
+  it("widens the selection to the surrounding sentence", () => {
+    const src = viewer();
+    expect(src).toContain('import { expandToSentence } from "../lib/sentence"');
+    expect(src).toMatch(/expandToSentence\(pageText\.value, picked\)/);
+  });
+
   it("ties the note to the page the words came from", () => {
     const src = viewer();
     expect(src).toContain("const textSelPage = ref");
