@@ -59,6 +59,7 @@ defineExpose({
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 const textLayerRef = ref<HTMLDivElement | null>(null);
 const pageStyle = ref<Record<string, string>>({ width: "0px", height: "0px" });
+const actionsVisible = ref(false);
 const textSel = ref<{
   text: string;
   left: number;
@@ -115,17 +116,21 @@ function onTextMouseUp() {
   const el = textLayerRef.value;
   const sel = window.getSelection();
   if (!el || !sel || sel.isCollapsed || sel.rangeCount === 0) {
-    textSel.value = null;
+    actionsVisible.value = false;
+    // Keep the anchor while a note is displayed so the mark does not blink out.
+    if (!noteVisible.value) textSel.value = null;
     return;
   }
   const text = sel.toString().replace(/\s+/g, " ").trim();
   if (text.length < 2) {
-    textSel.value = null;
+    actionsVisible.value = false;
+    if (!noteVisible.value) textSel.value = null;
     return;
   }
   const range = sel.getRangeAt(0);
   if (!el.contains(range.commonAncestorContainer)) {
-    textSel.value = null;
+    actionsVisible.value = false;
+    if (!noteVisible.value) textSel.value = null;
     return;
   }
   const rect = range.getBoundingClientRect();
@@ -162,6 +167,7 @@ function onTextMouseUp() {
   trace(
     `pdf text selection: ${textSel.value.text.length} chars, coverage ${(coverage * 100).toFixed(0)}%, ${textSel.value.flipped ? "flipped" : "below"}`,
   );
+  actionsVisible.value = true;
   if (coverage <= 0.5) {
     // Let the parent kick off the automatic translation next to the selection.
     emit("textSelect", { text: textSel.value.text, flipped });
@@ -173,6 +179,7 @@ function saveHighlightFromSelection() {
   if (!sel) return;
   emit("highlight", { text: sel.text, rect: sel.rect });
   textSel.value = null;
+  actionsVisible.value = false;
   window.getSelection()?.removeAllRanges();
 }
 
@@ -181,6 +188,7 @@ function textAction(action: "explain" | "translate" | "ask") {
   if (!sel) return;
   emit("textAction", { action, text: sel.text });
   textSel.value = null;
+  actionsVisible.value = false;
   window.getSelection()?.removeAllRanges();
 }
 
@@ -305,6 +313,7 @@ function unpinNote() {
 function closeNote() {
   pinned.value = null;
   textSel.value = null;
+  actionsVisible.value = false;
 }
 
 /** Keep the leader anchored while the user scrolls the page. */
@@ -576,7 +585,7 @@ onBeforeUnmount(() => {
             }"
           />
           <div
-            v-if="textSel"
+            v-if="textSel && actionsVisible"
             class="text-actions"
             data-test="text-actions"
             :style="{ left: `${textSel.left}px`, top: `${textSel.top}px` }"
