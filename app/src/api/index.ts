@@ -648,6 +648,16 @@ export function updateHighlightNote(id: string, note: string): Promise<boolean> 
  * Auto-translates a selected passage (划词). Cached on the backend by content
  * hash, so re-selecting the same sentence is free.
  */
+export interface TextAnnotation {
+  translation: string;
+  explanation: string;
+}
+
+/** 划词标注：一次调用拿到译文 + 解释（后端按内容指纹缓存）。 */
+export function annotateText(text: string): Promise<TextAnnotation> {
+  return invoke<TextAnnotation>("annotate_text", { text });
+}
+
 export function translateText(text: string): Promise<string> {
   return invoke<string>("translate_text", { text });
 }

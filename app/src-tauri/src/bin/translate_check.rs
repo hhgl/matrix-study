@@ -27,8 +27,21 @@ fn main() {
     .expect("app state");
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let started = std::time::Instant::now();
-    match runtime.block_on(state.translate_text(&text)) {
-        Ok(out) => println!("[{} ms] {out}", started.elapsed().as_millis()),
-        Err(err) => println!("[error] {err}"),
+    let annotate = std::env::var("ANNOTATE").map(|v| v == "1").unwrap_or(false);
+    if annotate {
+        match runtime.block_on(state.annotate_text(&text)) {
+            Ok(out) => println!(
+                "[{} ms] translation: {}\nexplanation: {}",
+                started.elapsed().as_millis(),
+                out.translation,
+                out.explanation
+            ),
+            Err(err) => println!("[error] {err}"),
+        }
+    } else {
+        match runtime.block_on(state.translate_text(&text)) {
+            Ok(out) => println!("[{} ms] {out}", started.elapsed().as_millis()),
+            Err(err) => println!("[error] {err}"),
+        }
     }
 }

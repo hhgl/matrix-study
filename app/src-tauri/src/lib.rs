@@ -1,3 +1,4 @@
+pub mod annotation;
 mod asr;
 mod autochapters;
 mod bilibili;
@@ -90,6 +91,7 @@ pub fn run() {
             commands::paper_insights,
             commands::list_highlights,
             commands::translate_text,
+            commands::annotate_text,
             commands::save_highlight,
             commands::update_highlight_note,
             commands::delete_highlight,

@@ -1,0 +1,123 @@
+<script setup lang="ts">
+// Margin note for the 划词 annotation: translation + a short explanation, with
+// the leader line drawn by PdfViewer so the note can float in the blank margin.
+import { ref } from "vue";
+
+const props = defineProps<{
+  status: "idle" | "loading" | "ready" | "error";
+  translation: string;
+  explanation: string;
+}>();
+
+const emit = defineEmits<{ (e: "close"): void }>();
+
+const copied = ref(false);
+
+async function copy() {
+  const text = [props.translation, props.explanation].filter(Boolean).join("\n\n");
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    copied.value = true;
+    window.setTimeout(() => (copied.value = false), 1200);
+  } catch {
+    /* clipboard unavailable in some webviews */
+  }
+}
+</script>
+
+<template>
+  <aside class="margin-note" data-role="margin-note">
+    <header>
+      <span class="tag">{{ status === "loading" ? "标注中…" : status === "error" ? "标注失败" : "划词标注" }}</span>
+      <button type="button" class="close" data-action="close-note" @mousedown.prevent @click="emit('close')">✕</button>
+    </header>
+
+    <p v-if="status === 'loading'" class="state" data-role="annotation-loading">正在生成译文与解释…</p>
+    <p v-else-if="status === 'error'" class="state error" data-role="annotation-error">
+      {{ translation || "标注失败" }}
+    </p>
+    <template v-else-if="status === 'ready'">
+      <section class="part">
+        <h4>译文</h4>
+        <p class="translation" data-role="annotation-translation">{{ translation }}</p>
+      </section>
+      <section v-if="explanation" class="part">
+        <h4>解释</h4>
+        <p class="explanation" data-role="annotation-explanation">{{ explanation }}</p>
+      </section>
+      <button type="button" class="copy" data-action="copy-annotation" @mousedown.prevent @click="copy">
+        {{ copied ? "已复制" : "复制" }}
+      </button>
+    </template>
+  </aside>
+</template>
+
+<style scoped>
+.margin-note {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 60vh;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--accent);
+  border-left: 3px solid var(--accent);
+  background: var(--bg-elev);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  color: var(--fg);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.tag {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+}
+.close {
+  background: transparent;
+  border: none;
+  color: var(--fg-dim);
+  cursor: pointer;
+  font-size: 12px;
+}
+.part h4 {
+  margin: 0 0 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fg-dim);
+}
+.part p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.translation {
+  color: var(--fg);
+}
+.explanation {
+  color: var(--fg-dim);
+}
+.state {
+  margin: 0;
+  color: var(--fg-dim);
+}
+.state.error {
+  color: var(--danger);
+}
+.copy {
+  align-self: flex-start;
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--fg-dim);
+  font-size: 11px;
+  padding: 1px 6px;
+  cursor: pointer;
+}
+</style>

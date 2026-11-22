@@ -1662,6 +1662,51 @@ impl AppState {
         Ok(translated)
     }
 
+    /// 划词标注：译文 + 解释一次调用完成，按内容指纹缓存。
+    pub async fn annotate_text(&self, text: &str) -> Result<crate::annotation::TextAnnotation, String> {
+        let endpoint = self.chat_endpoint()?;
+        self.annotate_text_with(&endpoint, text).await
+    }
+
+    pub async fn annotate_text_with(
+        &self,
+        endpoint: &ChatEndpoint,
+        text: &str,
+    ) -> Result<crate::annotation::TextAnnotation, String> {
+        let trimmed = text.trim();
+        let chars = trimmed.chars().count();
+        if chars < 2 {
+            return Err("没有选中文本".into());
+        }
+        if chars > crate::annotation::MAX_CHARS {
+            return Err("选中的内容太长，请分段标注".into());
+        }
+
+        let store = self.open_store()?;
+        let key = crate::derivation::fingerprint(trimmed.as_bytes());
+        if let Some((translation, explanation)) = store.cached_annotation(&key)? {
+            return Ok(crate::annotation::TextAnnotation { translation, explanation });
+        }
+
+        let budget = ((chars as u32) * 3 + 300).clamp(600, 3000);
+        let raw = crate::llm::complete(
+            endpoint,
+            crate::annotation::ANNOTATE_SYSTEM,
+            &crate::annotation::annotate_prompt(trimmed),
+            budget,
+        )
+        .await?;
+        let annotation = crate::annotation::parse_annotation(&raw)?;
+        store.store_annotation(
+            &key,
+            trimmed,
+            &annotation.translation,
+            &annotation.explanation,
+            &endpoint.model,
+        )?;
+        Ok(annotation)
+    }
+
     pub fn save_manual_override(&self, ov: &ManualOverride) -> Result<LlmConfig, String> {
         ov.validate_for_save()?;
         ov.save(&self.override_path())?;
@@ -3124,6 +3169,30 @@ mod tests {
         })
         .to_string();
         serde_json::json!({"content": [{"type": "text", "text": answer}]}).to_string()
+    }
+
+    #[tokio::test]
+    async fn annotate_text_caches_both_translation_and_explanation() {
+        let (_dir, state) = paper_state();
+        let endpoint = ChatEndpoint {
+            base_url: spawn_mock_json_server(
+                r#"{"content":[{"type":"text","text":"{\"translation\":\"滑动窗口注意力\",\"explanation\":\"降低 KV 缓存占用的注意力变体。\"}"}]}"#
+                    .to_string(),
+            )
+            .await,
+            auth_token: "token".into(),
+            model: "text-model".into(),
+            system: "system".into(),
+            vision: false,
+        };
+
+        let first = state.annotate_text_with(&endpoint, "Sliding window attention").await.unwrap();
+        assert_eq!(first.translation, "滑动窗口注意力");
+        assert!(first.explanation.contains("KV"));
+
+        // Cached: the mock server only answers once.
+        let second = state.annotate_text_with(&endpoint, "Sliding window attention").await.unwrap();
+        assert_eq!(second, first);
     }
 
     #[tokio::test]

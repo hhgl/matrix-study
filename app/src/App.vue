@@ -19,7 +19,7 @@ import PaperInsightsPanel from "./components/PaperInsightsPanel.vue";
 import NotesPanel from "./components/NotesPanel.vue";
 import Divider from "./components/Divider.vue";
 import EpisodePicker from "./components/EpisodePicker.vue";
-import { paperInsights, translateText } from "./api";
+import { paperInsights, annotateText } from "./api";
 import { looksChinese } from "./lib/textDetect";
 import type { Citation, Derivation, PaperSummary } from "./api";
 import ModelPicker from "./components/ModelPicker.vue";
@@ -289,8 +289,12 @@ async function loadPaperSummary(force = false) {
 }
 
 // ── Auto-translate the selected passage ───────────────────────────────────
-type TranslationState = { status: "idle" | "loading" | "ready" | "error"; text: string };
-const selectionTranslation = ref<TranslationState>({ status: "idle", text: "" });
+type AnnotationState = {
+  status: "idle" | "loading" | "ready" | "error";
+  translation: string;
+  explanation: string;
+};
+const selectionAnnotation = ref<AnnotationState>({ status: "idle", translation: "", explanation: "" });
 let translationSeq = 0;
 
 /** Fires on every pdf.js text selection; shows the translation beside it. */
@@ -298,18 +302,18 @@ async function onPdfTextSelect(payload: { text: string }) {
   const text = payload.text.trim();
   const seq = ++translationSeq;
   if (text.length < 2 || looksChinese(text)) {
-    selectionTranslation.value = { status: "idle", text: "" };
+    selectionAnnotation.value = { status: "idle", translation: "", explanation: "" };
     return;
   }
-  selectionTranslation.value = { status: "loading", text: "" };
+  selectionAnnotation.value = { status: "loading", translation: "", explanation: "" };
   try {
-    const translated = await translateText(text);
+    const annotation = await annotateText(text);
     if (seq !== translationSeq) return; // a newer selection won the race
-    selectionTranslation.value = { status: "ready", text: translated };
+    selectionAnnotation.value = { status: "ready", ...annotation };
   } catch (err) {
     if (seq !== translationSeq) return;
     const message = err instanceof Error ? err.message : String(err);
-    selectionTranslation.value = { status: "error", text: message };
+    selectionAnnotation.value = { status: "error", translation: message, explanation: "" };
   }
 }
 
@@ -1163,7 +1167,7 @@ async function reloadLlm() {
             @highlight="onPdfHighlight"
             @text-select="onPdfTextSelect"
             :highlights="pageHighlights"
-            :translation="selectionTranslation"
+            :annotation="selectionAnnotation"
           />
           <div v-else class="placeholder">
             {{ pdfMissing ? "该课程没有 PDF 教材" : "PDF 加载中…" }}

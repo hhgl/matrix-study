@@ -1872,6 +1872,15 @@ pub fn build_state(app: &AppHandle) -> Result<AppState, String> {
     AppState::with_course(course, library_path, app_data_dir, home)
 }
 
+/// 划词标注：一次调用返回译文 + 解释，按内容指纹缓存。
+#[tauri::command]
+pub async fn annotate_text(
+    state: tauri::State<'_, AppState>,
+    text: String,
+) -> Result<crate::annotation::TextAnnotation, String> {
+    state.annotate_text(&text).await
+}
+
 /// 划词自动翻译：同一段文本只调用一次模型，之后走本地缓存。
 #[tauri::command]
 pub async fn translate_text(state: tauri::State<'_, AppState>, text: String) -> Result<String, String> {

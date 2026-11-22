@@ -16,7 +16,7 @@ import { reportError, trace } from "../lib/frontendLog";
 import { createBoxSelectState } from "./PdfViewer.select";
 import type { Rect } from "../lib/pdfCoords";
 import type { Highlight } from "../api";
-import TranslationCard from "./TranslationCard.vue";
+import MarginNote from "./MarginNote.vue";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -28,8 +28,8 @@ const props = defineProps<{
   scale?: number;
   selectionMode?: boolean;
   highlights?: Highlight[];
-  /** Auto-translation of the current selection, rendered next to it. */
-  translation?: { status: "idle" | "loading" | "ready" | "error"; text: string };
+  /** Margin annotation (translation + explanation) for the current selection. */
+  annotation?: { status: "idle" | "loading" | "ready" | "error"; translation: string; explanation: string };
 }>();
 const emit = defineEmits<{
   (e: "update:page", page: number): void;
@@ -65,7 +65,11 @@ const textSel = ref<{
   top: number;
   flipped: boolean;
   rect: { x: number; y: number; width: number; height: number };
+  /** Selection box in page-local CSS pixels, used to anchor the margin leader. */
+  box: { left: number; top: number; width: number; height: number };
 } | null>(null);
+const canvasWrapRef = ref<HTMLDivElement | null>(null);
+const wrapSize = ref({ width: 0, height: 0 });
 const numPages = ref(0);
 const loading = ref(true);
 const error = ref("");
@@ -145,6 +149,12 @@ function onTextMouseUp() {
       width: rect.width / layerW,
       height: rect.height / layerH,
     },
+    box: {
+      left: rect.left - layerRect.left,
+      top: rect.top - layerRect.top,
+      width: rect.width,
+      height: rect.height,
+    },
   };
   // Guard against drag selections that cover most of the page: those usually
   // mean the user swept across the whole document and the text is unusable.
@@ -174,10 +184,54 @@ function textAction(action: "explain" | "translate" | "ask") {
   window.getSelection()?.removeAllRanges();
 }
 
-const translationCardStyle = computed(() => {
+const pageWidth = computed(() => parseFloat(pageStyle.value.width || "0") || 0);
+const pageHeight = computed(() => parseFloat(pageStyle.value.height || "0") || 0);
+const MARGIN_CARD_WIDTH = 280;
+const MARGIN_GAP = 14;
+
+/** Space between the page right edge and the pane edge. */
+const marginSpace = computed(() => wrapSize.value.width - pageWidth.value - 24);
+
+/** True when the pane is wide enough to put the note in the blank margin. */
+const marginMode = computed(
+  () =>
+    marginSpace.value >= 180 &&
+    !!textSel.value &&
+    !!props.annotation &&
+    props.annotation.status !== "idle",
+);
+
+/** Card box in page-local coordinates (to the right of the page). */
+const marginCardStyle = computed(() => {
   const sel = textSel.value;
   if (!sel) return {};
-  // Keep the card on the page: below the bar normally, above it near the bottom.
+  const width = Math.min(MARGIN_CARD_WIDTH, Math.max(180, marginSpace.value - MARGIN_GAP));
+  const top = Math.min(Math.max(0, sel.box.top - 20), Math.max(0, pageHeight.value - 160));
+  return {
+    left: `${pageWidth.value + MARGIN_GAP}px`,
+    top: `${top}px`,
+    width: `${width}px`,
+  };
+});
+
+/** Elbow leader line from the selection to the margin card (page-local). */
+const leaderPath = computed(() => {
+  const sel = textSel.value;
+  if (!sel || !marginMode.value) return "";
+  const startX = Math.min(sel.box.left + sel.box.width, pageWidth.value - 2) + 2;
+  const startY = sel.box.top + sel.box.height / 2;
+  const cardLeft = pageWidth.value + MARGIN_GAP;
+  const cardTop = parseFloat(String(marginCardStyle.value.top)) || 0;
+  const endX = cardLeft;
+  const endY = cardTop + 14;
+  const elbowX = pageWidth.value + 6;
+  return `M ${startX} ${startY} L ${elbowX} ${startY} L ${elbowX} ${endY} L ${endX} ${endY}`;
+});
+
+/** Fallback position (narrow pane): float the note beside the selection. */
+const floatingCardStyle = computed(() => {
+  const sel = textSel.value;
+  if (!sel) return {};
   const top = sel.flipped ? Math.max(0, sel.top - 170) : sel.top + 34;
   return { left: `${sel.left}px`, top: `${top}px` };
 });
@@ -353,7 +407,20 @@ watch(selectionMode, (on) => {
   if (!on) select.cancel();
 });
 
-onMounted(loadDoc);
+let wrapObserver: ResizeObserver | null = null;
+
+function measureWrap() {
+  const el = canvasWrapRef.value;
+  if (!el) return;
+  wrapSize.value = { width: el.clientWidth, height: el.clientHeight };
+}
+
+onMounted(() => {
+  void loadDoc();
+  wrapObserver = new ResizeObserver(measureWrap);
+  if (canvasWrapRef.value) wrapObserver.observe(canvasWrapRef.value);
+  measureWrap();
+});
 watch(() => props.src, loadDoc);
 watch(
   () => props.page,
@@ -361,6 +428,7 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  wrapObserver?.disconnect();
   const d = doc as unknown as { destroy?: () => void } | null;
   d?.destroy?.();
 });
@@ -368,7 +436,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="pdf-viewer">
-    <div class="canvas-wrap">
+    <div ref="canvasWrapRef" class="canvas-wrap">
       <div class="page" :style="pageStyle">
         <canvas ref="canvasRef" />
         <div
@@ -404,11 +472,50 @@ onBeforeUnmount(() => {
           <button data-action="text-clear" @mousedown.prevent @click="textSel = null">✕</button>
         </div>
         <div
-          v-if="textSel && translation && translation.status !== 'idle'"
+          v-if="textSel && annotation && annotation.status !== 'idle' && !marginMode"
           class="translation-anchor"
-          :style="translationCardStyle"
+          :style="floatingCardStyle"
         >
-          <TranslationCard :status="translation.status" :text="translation.text" />
+          <MarginNote
+            :status="annotation.status"
+            :translation="annotation.translation"
+            :explanation="annotation.explanation"
+            @close="textSel = null"
+          />
+        </div>
+        <svg
+          v-if="marginMode && textSel"
+          class="leader-layer"
+          :width="pageWidth"
+          :height="pageHeight"
+          data-role="annotation-leader"
+        >
+          <defs>
+            <marker id="leader-arrow" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto">
+              <path d="M0,0 L7,3 L0,6 Z" fill="var(--accent)" />
+            </marker>
+          </defs>
+          <path
+            :d="leaderPath"
+            fill="none"
+            stroke="var(--accent)"
+            stroke-width="1.4"
+            marker-end="url(#leader-arrow)"
+          />
+          <circle
+            :cx="Math.min(textSel.box.left + textSel.box.width, pageWidth - 2) + 2"
+            :cy="textSel.box.top + textSel.box.height / 2"
+            r="3"
+            fill="var(--accent)"
+          />
+        </svg>
+        <div v-if="marginMode" class="margin-anchor" :style="marginCardStyle">
+          <MarginNote
+            :status="annotation!.status"
+            :translation="annotation!.translation"
+            :explanation="annotation!.explanation"
+            @close="textSel = null"
+          />
         </div>
       <div
         v-if="selectionMode"
@@ -559,6 +666,18 @@ canvas {
 }
 .text-layer ::selection {
   background: rgba(106, 166, 255, 0.45);
+}
+.leader-layer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 5;
+}
+.margin-anchor {
+  position: absolute;
+  z-index: 6;
 }
 .translation-anchor {
   position: absolute;
