@@ -7,6 +7,7 @@ mod ccs;
 mod corrections;
 pub mod courses;
 mod derivation;
+pub mod highlight;
 mod dub;
 mod compaction;
 mod history;
@@ -87,6 +88,10 @@ pub fn run() {
             commands::analyze_frame,
             commands::analyze_figure,
             commands::paper_insights,
+            commands::list_highlights,
+            commands::save_highlight,
+            commands::update_highlight_note,
+            commands::delete_highlight,
             commands::list_derivations,
             commands::delete_derivation,
             commands::cancel_task,

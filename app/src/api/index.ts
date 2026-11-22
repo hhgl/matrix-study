@@ -590,3 +590,80 @@ export function onPaperProgress(
 ): Promise<UnlistenFn> {
   return listen<PaperProgress>("paper-progress", (event) => handler(event.payload));
 }
+
+// ── Highlights & notes ─────────────────────────────────────────────────────
+
+/** Normalized rectangle (0..1) inside the page box. */
+export interface HighlightRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface Highlight {
+  id: string;
+  courseId: string;
+  pdfPage: number;
+  section?: string | null;
+  text: string;
+  note: string;
+  color: string;
+  rect: HighlightRect;
+  createdAt: number;
+}
+
+export interface SaveHighlightInput {
+  courseId: string;
+  pdfPage: number;
+  text: string;
+  rect: HighlightRect;
+  section?: string | null;
+  color?: string;
+}
+
+export function listHighlights(courseId?: string, page?: number): Promise<Highlight[]> {
+  return invoke<Highlight[]>("list_highlights", {
+    courseId: courseId || null,
+    page: typeof page === "number" ? page : null,
+  });
+}
+
+export function saveHighlight(input: SaveHighlightInput): Promise<Highlight> {
+  return invoke<Highlight>("save_highlight", {
+    courseId: input.courseId,
+    pdfPage: input.pdfPage,
+    text: input.text,
+    rect: input.rect,
+    section: input.section ?? null,
+    color: input.color ?? "yellow",
+  });
+}
+
+export function updateHighlightNote(id: string, note: string): Promise<boolean> {
+  return invoke<boolean>("update_highlight_note", { id, note });
+}
+
+export function deleteHighlight(id: string): Promise<boolean> {
+  return invoke<boolean>("delete_highlight", { id });
+}
+
+/** Markdown of all highlights, grouped by page (client-side, no round trip). */
+export function highlightsToMarkdown(title: string, highlights: Highlight[]): string {
+  const lines: string[] = [`# ${title} · 高亮与笔记`, ""];
+  if (!highlights.length) {
+    lines.push("（还没有高亮）");
+    return lines.join("\n");
+  }
+  const pages = [...new Set(highlights.map((h) => h.pdfPage))].sort((a, b) => a - b);
+  for (const page of pages) {
+    lines.push(`## 第 ${page} 页`, "");
+    for (const h of highlights.filter((x) => x.pdfPage === page)) {
+      lines.push(`> ${h.text.replace(/\n/g, " ")}`, "");
+      if (h.section) lines.push(`- 位置：§${h.section} · p.${page}`);
+      if (h.note) lines.push(`- 笔记：${h.note.replace(/\n/g, " ")}`);
+      lines.push("");
+    }
+  }
+  return lines.join("\n");
+}

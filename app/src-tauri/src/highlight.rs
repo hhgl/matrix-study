@@ -1,0 +1,225 @@
+//! 论文/教材里的高亮与笔记。
+//!
+//! A highlight is a selected passage plus a normalized rectangle on the page, so
+//! it can be re-drawn at any zoom level. Notes are edited in place; the model is
+//! deliberately small — this is a reading aid, not an annotation system.
+
+use serde::{Deserialize, Serialize};
+
+pub const MAX_TEXT_CHARS: usize = 4000;
+pub const MAX_NOTE_CHARS: usize = 2000;
+pub const COLORS: [&str; 4] = ["yellow", "green", "blue", "pink"];
+
+/// Normalized rectangle: 0.0–1.0 relative to the page box.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HighlightRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Highlight {
+    pub id: String,
+    pub course_id: String,
+    pub pdf_page: i64,
+    #[serde(default)]
+    pub section: Option<String>,
+    pub text: String,
+    #[serde(default)]
+    pub note: String,
+    pub color: String,
+    pub rect: HighlightRect,
+    pub created_at: i64,
+}
+
+fn clamp01(value: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// Validate and normalize a new highlight. Unknown colors fall back to yellow and
+/// rectangles are clamped into the page, so bad input can never make the frontend
+/// draw outside the page.
+pub fn new_highlight(
+    course_id: &str,
+    pdf_page: i64,
+    section: Option<String>,
+    text: &str,
+    rect: HighlightRect,
+    color: &str,
+    created_at: i64,
+) -> Result<Highlight, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("高亮内容为空".to_string());
+    }
+    if text.chars().count() > MAX_TEXT_CHARS {
+        return Err(format!("高亮内容过长（上限 {MAX_TEXT_CHARS} 字）"));
+    }
+    if pdf_page < 1 {
+        return Err("页码必须从 1 开始".to_string());
+    }
+    if course_id.trim().is_empty() {
+        return Err("缺少课程".to_string());
+    }
+    let x = clamp01(rect.x);
+    let y = clamp01(rect.y);
+    let width = clamp01(rect.width).min(1.0 - x);
+    let height = clamp01(rect.height).min(1.0 - y);
+    if width <= 0.0 || height <= 0.0 {
+        return Err("高亮区域为空".to_string());
+    }
+    let color = if COLORS.contains(&color) { color } else { "yellow" };
+    Ok(Highlight {
+        id: format!("h-{created_at}"),
+        course_id: course_id.to_string(),
+        pdf_page,
+        section,
+        text: text.to_string(),
+        note: String::new(),
+        color: color.to_string(),
+        rect: HighlightRect {
+            x,
+            y,
+            width,
+            height,
+        },
+        created_at,
+    })
+}
+
+/// Notes are editable after the fact; keep them bounded.
+pub fn set_note(highlight: &mut Highlight, note: &str) -> Result<(), String> {
+    let note = note.trim();
+    if note.chars().count() > MAX_NOTE_CHARS {
+        return Err(format!("笔记过长（上限 {MAX_NOTE_CHARS} 字）"));
+    }
+    highlight.note = note.to_string();
+    Ok(())
+}
+
+/// Markdown export of a paper's highlights, grouped by page.
+pub fn to_markdown(title: &str, highlights: &[Highlight]) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("# {title} · 高亮与笔记\n\n"));
+    if highlights.is_empty() {
+        out.push_str("（还没有高亮）\n");
+        return out;
+    }
+    let mut pages: Vec<i64> = highlights.iter().map(|h| h.pdf_page).collect();
+    pages.sort_unstable();
+    pages.dedup();
+    for page in pages {
+        out.push_str(&format!("## 第 {page} 页\n\n"));
+        for h in highlights.iter().filter(|h| h.pdf_page == page) {
+            out.push_str(&format!("> {}\n\n", h.text.replace('\n', " ")));
+            if let Some(section) = &h.section {
+                out.push_str(&format!("- 位置：§{section} · p.{page}\n"));
+            }
+            if !h.note.is_empty() {
+                out.push_str(&format!("- 笔记：{}\n", h.note.replace('\n', " ")));
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> HighlightRect {
+        HighlightRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn keeps_the_selected_text_and_normalizes_the_rectangle() {
+        let h = new_highlight(
+            "demo",
+            3,
+            Some("2.1".into()),
+            "  Sliding Window Attention  ",
+            rect(-0.2, 0.5, 0.4, 0.3),
+            "green",
+            42,
+        )
+        .unwrap();
+        assert_eq!(h.text, "Sliding Window Attention");
+        assert_eq!(h.section.as_deref(), Some("2.1"));
+        assert_eq!(h.id, "h-42");
+        assert_eq!(h.color, "green");
+        assert_eq!(h.rect.x, 0.0);
+        assert!((h.rect.width - 0.4).abs() < 1e-9);
+    }
+
+    #[test]
+    fn clamps_a_rectangle_that_would_overflow_the_page() {
+        let h = new_highlight(
+            "demo",
+            1,
+            None,
+            "text",
+            rect(0.8, 0.9, 0.5, 0.5),
+            "yellow",
+            1,
+        )
+        .unwrap();
+        assert!((h.rect.width - 0.2).abs() < 1e-9);
+        assert!((h.rect.height - 0.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn falls_back_to_yellow_for_unknown_colors() {
+        let h = new_highlight("demo", 1, None, "x", rect(0.1, 0.1, 0.2, 0.1), "nope", 1)
+            .unwrap();
+        assert_eq!(h.color, "yellow");
+    }
+
+    #[test]
+    fn rejects_empty_text_and_bad_pages() {
+        assert!(new_highlight("demo", 1, None, "   ", rect(0.1, 0.1, 0.2, 0.2), "yellow", 1)
+            .is_err());
+        assert!(new_highlight("demo", 0, None, "x", rect(0.1, 0.1, 0.2, 0.2), "yellow", 1)
+            .is_err());
+        assert!(new_highlight("", 1, None, "x", rect(0.1, 0.1, 0.2, 0.2), "yellow", 1).is_err());
+    }
+
+    #[test]
+    fn notes_are_bounded() {
+        let mut h =
+            new_highlight("demo", 1, None, "x", rect(0.1, 0.1, 0.2, 0.2), "yellow", 1).unwrap();
+        set_note(&mut h, "  为什么这里要用 SWA？  ").unwrap();
+        assert_eq!(h.note, "为什么这里要用 SWA？");
+        assert!(set_note(&mut h, &"字".repeat(MAX_NOTE_CHARS + 1)).is_err());
+    }
+
+    #[test]
+    fn exports_markdown_grouped_by_page() {
+        let mut a =
+            new_highlight("demo", 2, Some("1.1".into()), "first", rect(0.1, 0.1, 0.2, 0.2), "yellow", 1)
+                .unwrap();
+        set_note(&mut a, "重点").unwrap();
+        let b = new_highlight("demo", 1, None, "second", rect(0.2, 0.2, 0.2, 0.2), "blue", 2)
+            .unwrap();
+        let md = to_markdown("Mistral 7B", &[a, b]);
+        assert!(md.starts_with("# Mistral 7B · 高亮与笔记"));
+        let first = md.find("## 第 1 页").unwrap();
+        let second = md.find("## 第 2 页").unwrap();
+        assert!(first < second);
+        assert!(md.contains("- 笔记：重点"));
+        assert!(md.contains("- 位置：§1.1 · p.2"));
+    }
+}

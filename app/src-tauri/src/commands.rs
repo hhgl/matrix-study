@@ -1871,3 +1871,63 @@ pub fn build_state(app: &AppHandle) -> Result<AppState, String> {
         .ok_or_else(|| "library has no active course".to_string())?;
     AppState::with_course(course, library_path, app_data_dir, home)
 }
+
+#[tauri::command]
+pub fn list_highlights(
+    state: tauri::State<'_, AppState>,
+    course_id: Option<String>,
+    page: Option<i64>,
+) -> Result<Vec<crate::highlight::Highlight>, String> {
+    let course_id = course_id
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| state.course().id);
+    state.open_store()?.list_highlights(&course_id, page)
+}
+
+#[tauri::command]
+pub fn save_highlight(
+    state: tauri::State<'_, AppState>,
+    course_id: String,
+    pdf_page: i64,
+    text: String,
+    rect: crate::highlight::HighlightRect,
+    section: Option<String>,
+    color: Option<String>,
+) -> Result<crate::highlight::Highlight, String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let highlight = crate::highlight::new_highlight(
+        &course_id,
+        pdf_page,
+        section.filter(|s| !s.is_empty()),
+        &text,
+        rect,
+        color.as_deref().unwrap_or("yellow"),
+        now,
+    )?;
+    state.open_store()?.insert_highlight(&highlight)?;
+    Ok(highlight)
+}
+
+#[tauri::command]
+pub fn update_highlight_note(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    note: String,
+) -> Result<bool, String> {
+    if note.chars().count() > crate::highlight::MAX_NOTE_CHARS {
+        return Err(format!(
+            "笔记过长（上限 {} 字）",
+            crate::highlight::MAX_NOTE_CHARS
+        ));
+    }
+    state.open_store()?.update_highlight_note(&id, note.trim())
+}
+
+#[tauri::command]
+pub fn delete_highlight(state: tauri::State<'_, AppState>, id: String) -> Result<bool, String> {
+    state.open_store()?.delete_highlight(&id)
+}
+

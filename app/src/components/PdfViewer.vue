@@ -15,6 +15,7 @@ import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { reportError, trace } from "../lib/frontendLog";
 import { createBoxSelectState } from "./PdfViewer.select";
 import type { Rect } from "../lib/pdfCoords";
+import type { Highlight } from "../api";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -25,12 +26,17 @@ const props = defineProps<{
   page: number;
   scale?: number;
   selectionMode?: boolean;
+  highlights?: Highlight[];
 }>();
 const emit = defineEmits<{
   (e: "update:page", page: number): void;
   (e: "select", rect: Rect): void;
   (e: "selectCancel"): void;
   (e: "textAction", payload: { action: "explain" | "translate" | "ask"; text: string }): void;
+  (
+    e: "highlight",
+    payload: { text: string; rect: { x: number; y: number; width: number; height: number } },
+  ): void;
 }>();
 
 // Expose the rendered canvas so the parent can crop pixel data from it when
@@ -49,7 +55,13 @@ defineExpose({
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 const textLayerRef = ref<HTMLDivElement | null>(null);
 const pageStyle = ref<{ width: string; height: string }>({ width: "0px", height: "0px" });
-const textSel = ref<{ text: string; left: number; top: number; flipped: boolean } | null>(null);
+const textSel = ref<{
+  text: string;
+  left: number;
+  top: number;
+  flipped: boolean;
+  rect: { x: number; y: number; width: number; height: number };
+} | null>(null);
 const numPages = ref(0);
 const loading = ref(true);
 const error = ref("");
@@ -114,6 +126,8 @@ function onTextMouseUp() {
   const below = rect.bottom - layerRect.top + BAR_HEIGHT;
   // Near the bottom of the page the bar would be clipped: put it above instead.
   const flipped = below > layerRect.height;
+  const layerW = layerRect.width || 1;
+  const layerH = layerRect.height || 1;
   textSel.value = {
     text: text.slice(0, 800),
     left: Math.max(0, rect.left - layerRect.left),
@@ -121,7 +135,21 @@ function onTextMouseUp() {
       ? Math.max(0, rect.top - layerRect.top - BAR_HEIGHT - 4)
       : Math.max(0, rect.bottom - layerRect.top + 4),
     flipped,
+    rect: {
+      x: (rect.left - layerRect.left) / layerW,
+      y: (rect.top - layerRect.top) / layerH,
+      width: rect.width / layerW,
+      height: rect.height / layerH,
+    },
   };
+}
+
+function saveHighlightFromSelection() {
+  const sel = textSel.value;
+  if (!sel) return;
+  emit("highlight", { text: sel.text, rect: sel.rect });
+  textSel.value = null;
+  window.getSelection()?.removeAllRanges();
 }
 
 function textAction(action: "explain" | "translate" | "ask") {
@@ -315,6 +343,19 @@ onBeforeUnmount(() => {
       <div class="page" :style="pageStyle">
         <canvas ref="canvasRef" />
         <div
+          v-for="h in highlights ?? []"
+          :key="h.id"
+          class="hl"
+          :class="`hl-${h.color}`"
+          :data-highlight-id="h.id"
+          :style="{
+            left: `${h.rect.x * 100}%`,
+            top: `${h.rect.y * 100}%`,
+            width: `${h.rect.width * 100}%`,
+            height: `${h.rect.height * 100}%`,
+          }"
+        />
+        <div
           ref="textLayerRef"
           class="text-layer"
           data-test="text-layer"
@@ -330,6 +371,7 @@ onBeforeUnmount(() => {
           <button data-action="text-explain" @mousedown.prevent @click="textAction('explain')">解释</button>
           <button data-action="text-translate" @mousedown.prevent @click="textAction('translate')">翻译</button>
           <button data-action="text-ask" @mousedown.prevent @click="textAction('ask')">追问</button>
+          <button data-action="text-highlight" @mousedown.prevent @click="saveHighlightFromSelection">高亮</button>
           <button data-action="text-clear" @mousedown.prevent @click="textSel = null">✕</button>
         </div>
       <div
@@ -434,6 +476,25 @@ canvas {
 .page {
   position: relative;
   align-self: center;
+}
+.hl {
+  position: absolute;
+  mix-blend-mode: multiply;
+  border-radius: 2px;
+  pointer-events: none;
+  z-index: 1;
+}
+.hl-yellow {
+  background: rgba(255, 214, 102, 0.45);
+}
+.hl-green {
+  background: rgba(140, 220, 150, 0.42);
+}
+.hl-blue {
+  background: rgba(130, 180, 255, 0.4);
+}
+.hl-pink {
+  background: rgba(255, 160, 200, 0.4);
 }
 .text-layer {
   position: absolute;

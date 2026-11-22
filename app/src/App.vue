@@ -8,6 +8,7 @@ import { useLinkageStore } from "./stores/linkage";
 import { useChatStore } from "./stores/chat";
 import { useCoursesStore } from "./stores/courses";
 import { useDerivationsStore } from "./stores/derivations";
+import { useHighlightsStore } from "./stores/highlights";
 import { useSplitLayout } from "./composables/useSplitLayout";
 import IndexTree from "./components/IndexTree.vue";
 import PdfViewer from "./components/PdfViewer.vue";
@@ -15,6 +16,7 @@ import VideoPlayer from "./components/VideoPlayer.vue";
 import ChatPanel from "./components/ChatPanel.vue";
 import DerivationPanel from "./components/DerivationPanel.vue";
 import PaperInsightsPanel from "./components/PaperInsightsPanel.vue";
+import NotesPanel from "./components/NotesPanel.vue";
 import Divider from "./components/Divider.vue";
 import EpisodePicker from "./components/EpisodePicker.vue";
 import { paperInsights } from "./api";
@@ -42,6 +44,7 @@ const linkage = useLinkageStore();
 const chat = useChatStore();
 const courses = useCoursesStore();
 const derivations = useDerivationsStore();
+const highlights = useHighlightsStore();
 const layout = useSplitLayout();
 
 // Background chapter generation for courses added without chapter data; the
@@ -260,7 +263,7 @@ async function captureVideoFrame() {
 // Middle-pane tabs: the textbook and the derivations read from captured
 // frames. Both stay mounted (v-show) so switching back does not reload the
 // PDF or lose scroll state.
-const centerTab = ref<"pdf" | "derivations" | "insights">("pdf");
+const centerTab = ref<"pdf" | "derivations" | "insights" | "notes">("pdf");
 
 /// Papers have no video pane: the center column takes the whole width.
 const isPaper = computed(() => (courses.active?.kind ?? "") === "paper");
@@ -282,6 +285,41 @@ async function loadPaperSummary(force = false) {
   } finally {
     paperSummaryLoading.value = false;
   }
+}
+
+// ── Highlights & notes ────────────────────────────────────────────────────
+const pageHighlights = computed(() => highlights.forPage(Math.max(1, linkage.pdfPage)));
+
+/** Section number covering the page on screen, for highlight metadata. */
+function sectionForPage(page: number): string | null {
+  const index = indexStore.index;
+  if (!index) return null;
+  let found: string | null = null;
+  for (const chapter of index.chapters ?? []) {
+    for (const section of chapter.sections ?? []) {
+      if (section.pdfPage && section.pdfPage <= page) found = section.number;
+    }
+  }
+  return found;
+}
+
+async function onPdfHighlight(payload: { text: string; rect: { x: number; y: number; width: number; height: number } }) {
+  const courseId = courses.active?.id;
+  if (!courseId) return;
+  const page = Math.max(1, linkage.pdfPage);
+  await highlights.add({
+    courseId,
+    pdfPage: page,
+    text: payload.text,
+    rect: payload.rect,
+    section: sectionForPage(page),
+    color: "yellow",
+  });
+}
+
+function onHighlightJump(page: number) {
+  linkage.setPdfPage(page);
+  centerTab.value = "pdf";
 }
 
 async function openInsightsTab() {
@@ -710,6 +748,7 @@ async function loadCourseContent() {
     reportError("app", `startup failed: ${loadError.value}`);
   }
   await derivations.load(courses.active?.id ?? "");
+  await highlights.load(courses.active?.id ?? "");
   try {
     dubbedEpisodes.value = await listDubbed(courses.active?.id ?? "");
   } catch {
@@ -1008,6 +1047,18 @@ async function reloadLlm() {
               速览
             </button>
             <button
+              v-if="isPaper"
+              type="button"
+              role="tab"
+              data-tab="notes"
+              :class="{ active: centerTab === 'notes' }"
+              :aria-selected="centerTab === 'notes'"
+              @click="centerTab = 'notes'"
+            >
+              笔记
+              <span v-if="highlights.items.length" class="tab-count">{{ highlights.items.length }}</span>
+            </button>
+            <button
               type="button"
               role="tab"
               data-tab="derivations"
@@ -1083,6 +1134,8 @@ async function reloadLlm() {
             @select="onPdfSelect"
             @select-cancel="onPdfSelectCancel"
             @text-action="onPdfTextAction"
+            @highlight="onPdfHighlight"
+            :highlights="pageHighlights"
           />
           <div v-else class="placeholder">
             {{ pdfMissing ? "该课程没有 PDF 教材" : "PDF 加载中…" }}
@@ -1094,6 +1147,7 @@ async function reloadLlm() {
             @ask="askAboutDerivation"
             @retry="retryDerivation"
           />
+          <NotesPanel v-if="isPaper" v-show="centerTab === 'notes'" @jump="onHighlightJump" />
           <PaperInsightsPanel
             v-if="isPaper"
             v-show="centerTab === 'insights'"

@@ -275,4 +275,31 @@ it("emits select(cssRect) when the user drags and confirms a region", async () =
     // button location (which would mean the layer saw the pointerdown).
     expect(emitted![0]).toEqual([{ left: 10, top: 10, width: 190, height: 90 }]);
   });
+
+  it("draws stored highlights for the page", async () => {
+    const doc = makeFakeDoc(3);
+    setDoc(doc);
+    const w = mount(PdfViewer, {
+      props: {
+        src: "asset://book.pdf",
+        page: 2,
+        highlights: [
+          {
+            id: "h-1",
+            courseId: "paper",
+            pdfPage: 2,
+            text: "x",
+            note: "",
+            color: "green",
+            rect: { x: 0.1, y: 0.2, width: 0.3, height: 0.05 },
+            createdAt: 1,
+          },
+        ],
+      },
+    });
+    await flushPromises();
+    const mark = w.find('[data-highlight-id="h-1"]');
+    expect(mark.exists()).toBe(true);
+    expect(mark.classes()).toContain("hl-green");
+  });
 });

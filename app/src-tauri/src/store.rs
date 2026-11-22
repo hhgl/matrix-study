@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -100,26 +100,34 @@ impl SessionStore {
             migrate_v4(&conn)?;
             migrate_v5(&conn)?;
             migrate_v6(&conn)?;
+            migrate_v7(&conn)?;
         } else if version == 1 {
             migrate_v2(&conn)?;
             migrate_v3(&conn)?;
             migrate_v4(&conn)?;
             migrate_v5(&conn)?;
             migrate_v6(&conn)?;
+            migrate_v7(&conn)?;
         } else if version == 2 {
             migrate_v3(&conn)?;
             migrate_v4(&conn)?;
             migrate_v5(&conn)?;
             migrate_v6(&conn)?;
+            migrate_v7(&conn)?;
         } else if version == 3 {
             migrate_v4(&conn)?;
             migrate_v5(&conn)?;
             migrate_v6(&conn)?;
+            migrate_v7(&conn)?;
         } else if version == 4 {
             migrate_v5(&conn)?;
             migrate_v6(&conn)?;
+            migrate_v7(&conn)?;
         } else if version == 5 {
             migrate_v6(&conn)?;
+            migrate_v7(&conn)?;
+        } else if version == 6 {
+            migrate_v7(&conn)?;
         } else if version != SCHEMA_VERSION {
             return Err(format!(
                 "unsupported schema version {version} (expected {SCHEMA_VERSION})"
@@ -568,6 +576,95 @@ impl SessionStore {
 
     /// Used by tests and the upcoming session-list UI.
     #[allow(dead_code)]
+    // ── Highlights ───────────────────────────────────────────────────────
+    pub fn insert_highlight(&self, highlight: &crate::highlight::Highlight) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO highlights
+                 (id, course_id, pdf_page, section, text, note, color,
+                  rect_x, rect_y, rect_width, rect_height, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                rusqlite::params![
+                    highlight.id,
+                    highlight.course_id,
+                    highlight.pdf_page,
+                    highlight.section,
+                    highlight.text,
+                    highlight.note,
+                    highlight.color,
+                    highlight.rect.x,
+                    highlight.rect.y,
+                    highlight.rect.width,
+                    highlight.rect.height,
+                    highlight.created_at,
+                ],
+            )
+            .map_err(e)?;
+        Ok(())
+    }
+
+    pub fn list_highlights(
+        &self,
+        course_id: &str,
+        page: Option<i64>,
+    ) -> Result<Vec<crate::highlight::Highlight>, String> {
+        let sql = match page {
+            Some(_) => {
+                "SELECT id, course_id, pdf_page, section, text, note, color,
+                        rect_x, rect_y, rect_width, rect_height, created_at
+                 FROM highlights WHERE course_id = ?1 AND pdf_page = ?2
+                 ORDER BY created_at ASC"
+            }
+            None => {
+                "SELECT id, course_id, pdf_page, section, text, note, color,
+                        rect_x, rect_y, rect_width, rect_height, created_at
+                 FROM highlights WHERE course_id = ?1
+                 ORDER BY pdf_page ASC, created_at ASC"
+            }
+        };
+        let mut stmt = self.conn.prepare(sql).map_err(e)?;
+        let map_row = |row: &rusqlite::Row<'_>| {
+            Ok(crate::highlight::Highlight {
+                id: row.get(0)?,
+                course_id: row.get(1)?,
+                pdf_page: row.get(2)?,
+                section: row.get(3)?,
+                text: row.get(4)?,
+                note: row.get(5)?,
+                color: row.get(6)?,
+                rect: crate::highlight::HighlightRect {
+                    x: row.get(7)?,
+                    y: row.get(8)?,
+                    width: row.get(9)?,
+                    height: row.get(10)?,
+                },
+                created_at: row.get(11)?,
+            })
+        };
+        let rows = match page {
+            Some(p) => stmt.query_map(rusqlite::params![course_id, p], map_row),
+            None => stmt.query_map(rusqlite::params![course_id], map_row),
+        }
+        .map_err(e)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(e)
+    }
+
+    pub fn update_highlight_note(&self, id: &str, note: &str) -> Result<bool, String> {
+        let changed = self
+            .conn
+            .execute("UPDATE highlights SET note = ?2 WHERE id = ?1", rusqlite::params![id, note])
+            .map_err(e)?;
+        Ok(changed > 0)
+    }
+
+    pub fn delete_highlight(&self, id: &str) -> Result<bool, String> {
+        let changed = self
+            .conn
+            .execute("DELETE FROM highlights WHERE id = ?1", rusqlite::params![id])
+            .map_err(e)?;
+        Ok(changed > 0)
+    }
+
     pub fn message_count(&self, session_id: &str) -> Result<i64, String> {
         self.conn
             .query_row(
@@ -597,6 +694,32 @@ fn next_stamp(conn: &Connection) -> Result<i64, String> {
 /// v5: captured video frames, analysed into structured derivations. Kept per
 /// course so switching packages does not mix them, and keyed by a content
 /// fingerprint so re-capturing the same frame reuses the previous answer.
+fn migrate_v7(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        r#"
+        BEGIN;
+        CREATE TABLE IF NOT EXISTS highlights (
+          id TEXT PRIMARY KEY,
+          course_id TEXT NOT NULL,
+          pdf_page INTEGER NOT NULL,
+          section TEXT,
+          text TEXT NOT NULL,
+          note TEXT NOT NULL DEFAULT '',
+          color TEXT NOT NULL DEFAULT 'yellow',
+          rect_x REAL NOT NULL,
+          rect_y REAL NOT NULL,
+          rect_width REAL NOT NULL,
+          rect_height REAL NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_highlights_course ON highlights(course_id, pdf_page);
+        PRAGMA user_version = 7;
+        COMMIT;
+        "#,
+    )
+    .map_err(e)
+}
+
 fn migrate_v6(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         r#"
@@ -927,6 +1050,71 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn stores_lists_and_updates_highlights_per_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = SessionStore::open(dir.path().join("study.db")).unwrap();
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+
+        let rect = crate::highlight::HighlightRect {
+            x: 0.1,
+            y: 0.2,
+            width: 0.3,
+            height: 0.05,
+        };
+        let first = crate::highlight::new_highlight(
+            "paper-a",
+            2,
+            Some("1.1".into()),
+            "first passage",
+            rect,
+            "yellow",
+            10,
+        )
+        .unwrap();
+        let second = crate::highlight::new_highlight(
+            "paper-a",
+            1,
+            None,
+            "second passage",
+            rect,
+            "blue",
+            11,
+        )
+        .unwrap();
+        let other = crate::highlight::new_highlight(
+            "paper-b",
+            1,
+            None,
+            "other paper",
+            rect,
+            "pink",
+            12,
+        )
+        .unwrap();
+        for h in [&first, &second, &other] {
+            store.insert_highlight(h).unwrap();
+        }
+
+        let all = store.list_highlights("paper-a", None).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].pdf_page, 1);
+        assert_eq!(all[1].text, "first passage");
+
+        let page_two = store.list_highlights("paper-a", Some(2)).unwrap();
+        assert_eq!(page_two.len(), 1);
+        assert_eq!(page_two[0].section.as_deref(), Some("1.1"));
+
+        assert!(store.update_highlight_note(&first.id, "重点").unwrap());
+        let reread = store.list_highlights("paper-a", Some(2)).unwrap();
+        assert_eq!(reread[0].note, "重点");
+
+        assert!(store.delete_highlight(&second.id).unwrap());
+        assert!(!store.delete_highlight("missing").unwrap());
+        assert_eq!(store.list_highlights("paper-a", None).unwrap().len(), 1);
+        assert_eq!(store.list_highlights("paper-b", None).unwrap().len(), 1);
+    }
+
     fn stores_and_lists_derivations_per_course() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = SessionStore::open(dir.path().join("study.db")).unwrap();
