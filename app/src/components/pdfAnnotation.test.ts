@@ -20,6 +20,13 @@ describe("margin annotation", () => {
     expect(src).toContain("function onCardPointerDown");
   });
 
+  it("ties the note to the page the words came from", () => {
+    const src = viewer();
+    expect(src).toContain("const textSelPage = ref");
+    expect(src).toContain("selectionOnThisPage");
+    expect(src).toMatch(/watch\(\s*\(\) => props\.page/);
+  });
+
   it("docks the card against the right edge so it cannot be clipped", () => {
     const src = viewer();
     expect(src).toMatch(/\.docked-note\s*\{[^}]*right:\s*12px/);

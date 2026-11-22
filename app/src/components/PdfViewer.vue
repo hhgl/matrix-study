@@ -60,6 +60,8 @@ const canvasRef = ref<HTMLCanvasElement | null>(null);
 const textLayerRef = ref<HTMLDivElement | null>(null);
 const pageStyle = ref<Record<string, string>>({ width: "0px", height: "0px" });
 const actionsVisible = ref(false);
+/** Page the current selection belongs to — the note only shows on that page. */
+const textSelPage = ref<number | null>(null);
 const textSel = ref<{
   text: string;
   left: number;
@@ -168,6 +170,7 @@ function onTextMouseUp() {
     `pdf text selection: ${textSel.value.text.length} chars, coverage ${(coverage * 100).toFixed(0)}%, ${textSel.value.flipped ? "flipped" : "below"}`,
   );
   actionsVisible.value = true;
+  textSelPage.value = props.page;
   if (coverage <= 0.5) {
     // Let the parent kick off the automatic translation next to the selection.
     emit("textSelect", { text: textSel.value.text, flipped });
@@ -179,6 +182,7 @@ function saveHighlightFromSelection() {
   if (!sel) return;
   emit("highlight", { text: sel.text, rect: sel.rect });
   textSel.value = null;
+  textSelPage.value = null;
   actionsVisible.value = false;
   window.getSelection()?.removeAllRanges();
 }
@@ -188,6 +192,7 @@ function textAction(action: "explain" | "translate" | "ask") {
   if (!sel) return;
   emit("textAction", { action, text: sel.text });
   textSel.value = null;
+  textSelPage.value = null;
   actionsVisible.value = false;
   window.getSelection()?.removeAllRanges();
 }
@@ -213,13 +218,17 @@ type NoteSource = { status: "idle" | "loading" | "ready" | "error"; translation:
 const pinned = ref<{ page: number; box: { left: number; top: number; width: number; height: number }; note: NoteSource } | null>(null);
 
 const isPinned = computed(() => !!pinned.value);
-const liveNote = computed<NoteSource | null>(() => (props.annotation ? props.annotation : null));
+const selectionOnThisPage = computed(() => textSelPage.value === props.page);
+const liveNote = computed<NoteSource | null>(() =>
+  props.annotation && selectionOnThisPage.value ? props.annotation : null,
+);
 const noteSource = computed<NoteSource>(() => {
   if (pinned.value && pinned.value.page === props.page) return pinned.value.note;
   return liveNote.value ?? { status: "idle", translation: "", explanation: "" };
 });
 const activeBox = computed(() => {
   if (pinned.value && pinned.value.page === props.page) return pinned.value.box;
+  if (!selectionOnThisPage.value) return null;
   return textSel.value?.box ?? null;
 });
 const noteVisible = computed(
@@ -514,6 +523,14 @@ function cancelSelection() {
 watch(selectionMode, (on) => {
   if (!on) select.cancel();
 });
+
+watch(
+  () => props.page,
+  () => {
+    actionsVisible.value = false;
+    cardPos.value = null;
+  },
+);
 
 // A fresh selection re-anchors the card next to it, unless the note was dragged
 // and pinned on purpose.
