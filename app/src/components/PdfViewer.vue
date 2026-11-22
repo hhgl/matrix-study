@@ -265,7 +265,8 @@ const dockStyle = computed(() => {
 
 function onCardPointerDown(event: PointerEvent) {
   const target = event.target as HTMLElement | null;
-  if (target?.closest("button")) return;
+  // Drag only from the card chrome: form controls must keep focus and caret.
+  if (target?.closest("button, textarea, input, select, a, [contenteditable='true']")) return;
   const el = dockedRef.value;
   const body = bodyRef.value;
   if (!el || !body) return;

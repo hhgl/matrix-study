@@ -20,6 +20,11 @@ describe("margin annotation", () => {
     expect(src).toContain("function onCardPointerDown");
   });
 
+  it("keeps form controls out of the drag handler", () => {
+    const src = viewer();
+    expect(src).toMatch(/closest\("button, textarea, input, select/);
+  });
+
   it("ties the note to the page the words came from", () => {
     const src = viewer();
     expect(src).toContain("const textSelPage = ref");
