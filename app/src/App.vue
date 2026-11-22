@@ -26,6 +26,7 @@ import SettingsPanel from "./components/SettingsPanel.vue";
 import SubtitlePanel from "./components/SubtitlePanel.vue";
 import { loadTranscriptLines, type SubtitleLine } from "./api";
 import { subtitleRowHeight } from "./lib/subtitles";
+import { textActionPrompt, type TextAction } from "./lib/paperPrompts";
 import type { SectionLocation } from "./lib/segmentQuery";
 import { nearestVideoLocation } from "./lib/segmentQuery";
 import { resolveAsset, onAutoChapters, autoChapters, dubEpisode, listDubbed, onDubProgress, type AutoChaptersEvent, type DubProgress } from "./api";
@@ -495,6 +496,14 @@ function askAboutDerivation(derivation: Derivation) {
   if (derivation.result) lines.push(`结论：$${derivation.result}$`);
   lines.push("", "请解释一下这一步为什么成立？");
   chat.setDraft(lines.join("\n"));
+}
+
+// Selecting text inside the PDF opens a small bar (解释/翻译/追问): we just
+// prefill the chat input, so the user can edit before sending.
+function onPdfTextAction(payload: { action: TextAction; text: string }) {
+  const prompt = textActionPrompt(payload.action, payload.text, Math.max(1, linkage.pdfPage));
+  if (!prompt) return;
+  chat.setDraft(prompt);
 }
 
 function toggleSelectionMode() {
@@ -1073,6 +1082,7 @@ async function reloadLlm() {
             @update:page="onPdfPageUpdate"
             @select="onPdfSelect"
             @select-cancel="onPdfSelectCancel"
+            @text-action="onPdfTextAction"
           />
           <div v-else class="placeholder">
             {{ pdfMissing ? "该课程没有 PDF 教材" : "PDF 加载中…" }}

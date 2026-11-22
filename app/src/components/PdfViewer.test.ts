@@ -14,6 +14,7 @@ function makeFakeDoc(numPages: number) {
         renders.push({ pageNum, viewport: opts.viewport });
         return { promise: Promise.resolve() };
       },
+      getTextContent: async () => ({ items: [], styles: {} }),
       // @see https://github.com/mozilla/pdf.js/issues/8305 for cleanup
       cleanup: () => {},
     };
@@ -30,6 +31,13 @@ const mockGetDocument = vi.fn();
 vi.mock("pdfjs-dist", () => ({
   getDocument: (...args: unknown[]) => mockGetDocument(...args),
   GlobalWorkerOptions: { workerSrc: "" },
+  // The component paints a selectable text layer on top of the canvas; the
+  // real implementation is DOM-heavy, so the test only needs it to resolve.
+  TextLayer: class {
+    async render() {
+      return undefined;
+    }
+  },
 }));
 
 function setDoc(doc: ReturnType<typeof makeFakeDoc>) {

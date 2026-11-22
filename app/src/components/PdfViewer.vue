@@ -30,6 +30,7 @@ const emit = defineEmits<{
   (e: "update:page", page: number): void;
   (e: "select", rect: Rect): void;
   (e: "selectCancel"): void;
+  (e: "textAction", payload: { action: "explain" | "translate" | "ask"; text: string }): void;
 }>();
 
 // Expose the rendered canvas so the parent can crop pixel data from it when
@@ -46,6 +47,9 @@ defineExpose({
 });
 
 const canvasRef = ref<HTMLCanvasElement | null>(null);
+const textLayerRef = ref<HTMLDivElement | null>(null);
+const pageStyle = ref<{ width: string; height: string }>({ width: "0px", height: "0px" });
+const textSel = ref<{ text: string; left: number; top: number } | null>(null);
 const numPages = ref(0);
 const loading = ref(true);
 const error = ref("");
@@ -67,6 +71,58 @@ async function loadDoc() {
   } finally {
     loading.value = false;
   }
+}
+
+// A transparent text layer sits on top of the canvas so the user can select
+// sentences with the mouse; pdf.js positions absolutely-placed spans.
+async function renderTextLayer(pdfPage: pdfjsLib.PDFPageProxy, scale: number) {
+  const el = textLayerRef.value;
+  if (!el) return;
+  const viewport = pdfPage.getViewport({ scale });
+  const textContent = await pdfPage.getTextContent();
+  el.innerHTML = "";
+  const layer = new pdfjsLib.TextLayer({
+    textContentSource: textContent,
+    container: el,
+    viewport,
+  });
+  await layer.render();
+  const items = (textContent as { items?: unknown[] }).items?.length ?? 0;
+  trace(`text layer page ${pdfPage.pageNumber}: ${items} spans, ${el.childElementCount} nodes`);
+}
+
+function onTextMouseUp() {
+  const el = textLayerRef.value;
+  const sel = window.getSelection();
+  if (!el || !sel || sel.isCollapsed || sel.rangeCount === 0) {
+    textSel.value = null;
+    return;
+  }
+  const text = sel.toString().replace(/\s+/g, " ").trim();
+  if (text.length < 2) {
+    textSel.value = null;
+    return;
+  }
+  const range = sel.getRangeAt(0);
+  if (!el.contains(range.commonAncestorContainer)) {
+    textSel.value = null;
+    return;
+  }
+  const rect = range.getBoundingClientRect();
+  const layerRect = el.getBoundingClientRect();
+  textSel.value = {
+    text: text.slice(0, 800),
+    left: Math.max(0, rect.left - layerRect.left),
+    top: Math.max(0, rect.bottom - layerRect.top + 6),
+  };
+}
+
+function textAction(action: "explain" | "translate" | "ask") {
+  const sel = textSel.value;
+  if (!sel) return;
+  emit("textAction", { action, text: sel.text });
+  textSel.value = null;
+  window.getSelection()?.removeAllRanges();
 }
 
 async function renderPage(pageNum: number) {
@@ -91,6 +147,12 @@ async function renderPage(pageNum: number) {
     canvas.height = Math.floor(viewport.height);
     canvas.style.width = `${Math.floor(viewport.width / dpr)}px`;
     canvas.style.height = `${Math.floor(viewport.height / dpr)}px`;
+    pageStyle.value = {
+      width: `${Math.floor(viewport.width / dpr)}px`,
+      height: `${Math.floor(viewport.height / dpr)}px`,
+    };
+    await renderTextLayer(pdfPage, baseScale);
+    if (myToken !== renderToken) return;
 
     const renderTask = pdfPage.render({ canvasContext: ctx, viewport, canvas });
     await renderTask.promise;
@@ -243,7 +305,26 @@ onBeforeUnmount(() => {
 <template>
   <div class="pdf-viewer">
     <div class="canvas-wrap">
-      <canvas ref="canvasRef" />
+      <div class="page" :style="pageStyle">
+        <canvas ref="canvasRef" />
+        <div
+          ref="textLayerRef"
+          class="text-layer"
+          data-test="text-layer"
+          @mouseup="onTextMouseUp"
+          @keyup="onTextMouseUp"
+        />
+        <div
+          v-if="textSel"
+          class="text-actions"
+          data-test="text-actions"
+          :style="{ left: `${textSel.left}px`, top: `${textSel.top}px` }"
+        >
+          <button data-action="text-explain" @mousedown.prevent @click="textAction('explain')">解释</button>
+          <button data-action="text-translate" @mousedown.prevent @click="textAction('translate')">翻译</button>
+          <button data-action="text-ask" @mousedown.prevent @click="textAction('ask')">追问</button>
+          <button data-action="text-clear" @mousedown.prevent @click="textSel = null">✕</button>
+        </div>
       <div
         v-if="selectionMode"
         ref="selectOverlayRef"
@@ -284,6 +365,7 @@ onBeforeUnmount(() => {
             data-action="cancel-select"
             @click.stop="cancelSelection"
           >取消</button>
+        </div>
         </div>
       </div>
       <div v-if="loading" class="overlay">加载中…</div>
@@ -342,9 +424,54 @@ canvas {
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.4);
   background: white;
 }
+.page {
+  position: relative;
+  align-self: center;
+}
+.text-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  line-height: 1;
+  z-index: 2;
+  opacity: 1;
+}
+.text-layer :deep(span) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  transform-origin: 0 0;
+  cursor: text;
+}
+.text-layer ::selection {
+  background: rgba(106, 166, 255, 0.45);
+}
+.text-actions {
+  position: absolute;
+  z-index: 8;
+  display: flex;
+  gap: 2px;
+  background: #2a2a30;
+  border: 1px solid #3a3a42;
+  border-radius: 6px;
+  padding: 2px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+.text-actions button {
+  background: transparent;
+  color: #e6e6e6;
+  border: none;
+  border-radius: 4px;
+  padding: 3px 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.text-actions button:hover {
+  background: #3b3b44;
+}
 .select-layer {
   position: absolute;
-  inset: 12px;
+  inset: 0;
   cursor: crosshair;
   z-index: 5;
 }
