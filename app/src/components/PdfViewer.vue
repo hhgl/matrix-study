@@ -49,7 +49,7 @@ defineExpose({
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 const textLayerRef = ref<HTMLDivElement | null>(null);
 const pageStyle = ref<{ width: string; height: string }>({ width: "0px", height: "0px" });
-const textSel = ref<{ text: string; left: number; top: number } | null>(null);
+const textSel = ref<{ text: string; left: number; top: number; flipped: boolean } | null>(null);
 const numPages = ref(0);
 const loading = ref(true);
 const error = ref("");
@@ -110,10 +110,17 @@ function onTextMouseUp() {
   }
   const rect = range.getBoundingClientRect();
   const layerRect = el.getBoundingClientRect();
+  const BAR_HEIGHT = 30;
+  const below = rect.bottom - layerRect.top + BAR_HEIGHT;
+  // Near the bottom of the page the bar would be clipped: put it above instead.
+  const flipped = below > layerRect.height;
   textSel.value = {
     text: text.slice(0, 800),
     left: Math.max(0, rect.left - layerRect.left),
-    top: Math.max(0, rect.bottom - layerRect.top + 6),
+    top: flipped
+      ? Math.max(0, rect.top - layerRect.top - BAR_HEIGHT - 4)
+      : Math.max(0, rect.bottom - layerRect.top + 4),
+    flipped,
   };
 }
 

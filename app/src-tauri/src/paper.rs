@@ -768,7 +768,7 @@ pub fn insights_prompt(meta: &PaperMeta, sections: &[SectionText]) -> String {
         out.push_str(&format!("- {} {}\n", section.number, section.title));
     }
     out.push_str("\n正文片段：\n");
-    let mut budget = 12_000usize;
+    let mut budget = 6_000usize;
     for section in sections {
         if budget == 0 {
             break;

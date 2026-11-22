@@ -1427,6 +1427,8 @@ body,
   flex-direction: column;
 }
 .pane-tabs {
+  overflow-x: auto;
+  scrollbar-width: none;
   display: flex;
   gap: 2px;
   padding: 4px 8px 0;
