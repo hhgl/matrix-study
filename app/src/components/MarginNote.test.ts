@@ -124,6 +124,18 @@ describe("MarginNote", () => {
     expect(w.find('[data-role="note-saved"]').exists()).toBe(true);
   });
 
+  it("keeps the header (and close button) reachable after expanding", async () => {
+    const w = mount(MarginNote, {
+      props: { status: "ready", translation: "译文", explanation: "解释" },
+    });
+    await open(w, "note");
+    const header = w.find("header");
+    expect(header.exists()).toBe(true);
+    // Close still fires after the card grew tall.
+    await w.find('[data-action="close-note"]').trigger("click");
+    expect(w.emitted("close")).toBeTruthy();
+  });
+
   it("pins and unpins through the header button", async () => {
     const w = mount(MarginNote, {
       props: { status: "ready", translation: "译文", explanation: "解释" },

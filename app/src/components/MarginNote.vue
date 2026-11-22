@@ -85,10 +85,18 @@ async function copy() {
           :class="{ on: pinned }"
           data-action="pin-note"
           :aria-pressed="pinned ? 'true' : 'false'"
+          @pointerdown.stop
           @mousedown.prevent
-          @click="togglePin"
+          @click.stop="togglePin"
         >{{ pinned ? "已钉住" : "钉住" }}</button>
-        <button type="button" class="close" data-action="close-note" @mousedown.prevent @click="emit('close')">✕</button>
+        <button
+          type="button"
+          class="close"
+          data-action="close-note"
+          @pointerdown.stop
+          @mousedown.prevent
+          @click.stop="emit('close')"
+        >✕</button>
       </span>
     </header>
 
@@ -179,9 +187,16 @@ async function copy() {
   line-height: 1.6;
 }
 header {
+  position: sticky;
+  top: -8px;
+  z-index: 2;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  margin: -8px -10px 0;
+  padding: 8px 10px 4px;
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--line);
 }
 .tag {
   font-size: 11px;

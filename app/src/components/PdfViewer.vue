@@ -76,6 +76,7 @@ const actionsVisible = ref(false);
 /** Page the current selection belongs to — the note only shows on that page. */
 const textSelPage = ref<number | null>(null);
 const pageText = ref("");
+const wrapScrollTop = ref(0);
 const textSel = ref<{
   text: string;
   left: number;
@@ -268,7 +269,13 @@ const dockStyle = computed(() => {
   if (!box) return {};
   const width = Math.min(CARD_WIDTH, Math.max(200, layerSize.value.width - DOCK_MARGIN * 2));
   const anchorY = pageOffset.value.top + box.top + box.height / 2;
-  const naturalTop = Math.min(Math.max(DOCK_MARGIN, anchorY - 24), Math.max(DOCK_MARGIN, layerSize.value.height - 200));
+  // The layer lives inside the scroller: keep the card header inside the part
+  // that is on screen right now, so 展开后的关闭按钮 always stays reachable.
+  const visibleTop = wrapScrollTop.value + DOCK_MARGIN;
+  const visibleBottom = wrapScrollTop.value + (wrapSize.value.height || layerSize.value.height);
+  const minTop = visibleTop;
+  const maxTop = Math.max(minTop, visibleBottom - 220);
+  const naturalTop = Math.min(Math.max(minTop, anchorY - 24), maxTop);
   const top = cardPos.value?.top ?? naturalTop;
   const right = cardPos.value?.right ?? DOCK_MARGIN;
   return {
@@ -372,6 +379,7 @@ function measurePage() {
   const body = bodyRef.value;
   if (!wrap || !body) return;
   layerSize.value = { width: body.clientWidth, height: body.clientHeight };
+  wrapScrollTop.value = wrap.scrollTop;
   contentSize.value = { width: wrap.scrollWidth, height: wrap.scrollHeight };
   if (!page) return;
   const wrapRect = wrap.getBoundingClientRect();

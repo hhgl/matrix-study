@@ -31,6 +31,12 @@ describe("margin annotation", () => {
     expect(src).toMatch(/expandToSentence\(pageText\.value, picked\)/);
   });
 
+  it("clamps the card header into the visible scroll area", () => {
+    const src = viewer();
+    expect(src).toContain("wrapScrollTop");
+    expect(src).toMatch(/visibleBottom - 220/);
+  });
+
   it("ties the note to the page the words came from", () => {
     const src = viewer();
     expect(src).toContain("const textSelPage = ref");
