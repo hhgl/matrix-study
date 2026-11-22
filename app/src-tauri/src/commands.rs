@@ -153,6 +153,31 @@ pub async fn analyze_frame(
         .await
 }
 
+/// Interprets a figure cropped out of the current paper/PDF page.
+#[tauri::command]
+pub async fn analyze_figure(
+    state: State<'_, AppState>,
+    course_id: String,
+    pdf_page: i64,
+    image_base64: String,
+) -> Result<crate::derivation::Derivation, String> {
+    let png = crate::derivation::decode_base64(&image_base64)?;
+    state.analyze_figure(&course_id, pdf_page, &png).await
+}
+
+/// Structured overview of a paper (cached; `force` regenerates it).
+#[tauri::command]
+pub async fn paper_insights(
+    state: State<'_, AppState>,
+    course_id: Option<String>,
+    force: Option<bool>,
+) -> Result<crate::paper::PaperSummary, String> {
+    let course_id = course_id.unwrap_or_else(|| state.course().id.clone());
+    state
+        .paper_insights(&course_id, force.unwrap_or(false))
+        .await
+}
+
 #[tauri::command]
 pub fn list_derivations(
     state: State<'_, AppState>,

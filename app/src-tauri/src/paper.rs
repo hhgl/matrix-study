@@ -708,6 +708,150 @@ pub fn chunks_from_dir(dir: &Path) -> Vec<Chunk> {
 }
 
 /// Metadata + page count for the UI's course status line.
+/// Sections stored by the importer, used for the AI overview.
+pub fn read_sections(dir: &Path) -> Vec<SectionText> {
+    let Ok(raw) = std::fs::read_to_string(dir.join(TEXT_FILE)) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<PaperText>(&raw)
+        .map(|text| text.sections)
+        .unwrap_or_default()
+}
+
+/// One-shot overview of a paper, cached in SQLite.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaperTerm {
+    #[serde(default)]
+    pub term: String,
+    #[serde(default)]
+    pub meaning: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaperSummary {
+    #[serde(default)]
+    pub tldr: String,
+    #[serde(default)]
+    pub problem: String,
+    #[serde(default)]
+    pub method: String,
+    #[serde(default)]
+    pub results: Vec<String>,
+    #[serde(default)]
+    pub limitations: Vec<String>,
+    #[serde(default)]
+    pub terms: Vec<PaperTerm>,
+}
+
+pub const INSIGHTS_SYSTEM: &str = concat!(
+    "你是资深研究者，负责给论文写结构化速览。只依据给定的标题、摘要与正文片段，",
+    "不要编造数值、实验条件或作者未声称的结论；信息不足时写「原文未说明」。",
+    "用中文输出，公式保留 LaTeX。只输出一个 JSON 对象，不要代码块。"
+);
+
+/// Prompt for the overview: metadata + abstract + section headings + a slice
+/// of body text (the abstract alone is often too thin for method/results).
+pub fn insights_prompt(meta: &PaperMeta, sections: &[SectionText]) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("标题：{}\n", meta.title));
+    if !meta.authors.is_empty() {
+        out.push_str(&format!("作者：{}\n", meta.authors.join("; ")));
+    }
+    if let Some(year) = meta.year {
+        out.push_str(&format!("年份：{year}\n"));
+    }
+    out.push_str(&format!("摘要：{}\n\n", meta.abstract_.trim()));
+    out.push_str("章节结构：\n");
+    for section in sections.iter().take(40) {
+        out.push_str(&format!("- {} {}\n", section.number, section.title));
+    }
+    out.push_str("\n正文片段：\n");
+    let mut budget = 12_000usize;
+    for section in sections {
+        if budget == 0 {
+            break;
+        }
+        let text = section.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let take = text.chars().take(budget.min(2_500)).collect::<String>();
+        budget = budget.saturating_sub(take.chars().count());
+        out.push_str(&format!("### {} {}\n{}\n\n", section.number, section.title, take));
+    }
+    out.push_str("请输出 JSON（字段尽量短，整个对象不超过 800 字）：");
+    out.push_str(
+        "{\"tldr\": \"两三句话以内\", \"problem\": \"一句话\", \"method\": \"两三句话\", ",
+    );
+    out.push_str("\"results\": [\"最多 3 条，每条一句话\"], ");
+    out.push_str("\"limitations\": [\"最多 3 条\"], ");
+    out.push_str("\"terms\": [{\"term\": \"术语\", \"meaning\": \"一句话解释\"}]}\n");
+    out.push_str("术语最多 8 条。不要重复正文，不要列举实验细节之外的推测。\n");
+    out
+}
+
+/// Parses the overview JSON, tolerating code fences and stray prose.
+pub fn parse_insights(raw: &str) -> Result<PaperSummary, String> {
+    let start = raw
+        .find('{')
+        .ok_or_else(|| "模型没有返回 JSON".to_string())?;
+    let end = raw.rfind('}').ok_or_else(|| "模型返回的 JSON 不完整".to_string())?;
+    if end <= start {
+        return Err("模型返回的 JSON 不完整".to_string());
+    }
+    let value: serde_json::Value = serde_json::from_str(&raw[start..=end])
+        .map_err(|e| format!("速览 JSON 解析失败: {e}"))?;
+    let text = |key: &str| {
+        value
+            .get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    let list = |key: &str| {
+        value
+            .get(key)
+            .and_then(|v| v.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
+    let summary = PaperSummary {
+        tldr: text("tldr"),
+        problem: text("problem"),
+        method: text("method"),
+        results: list("results"),
+        limitations: list("limitations"),
+        terms: value
+            .get("terms")
+            .and_then(|v| v.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        let term = item.get("term")?.as_str()?.trim().to_string();
+                        let meaning = item.get("meaning")?.as_str()?.trim().to_string();
+                        (!term.is_empty()).then_some(PaperTerm { term, meaning })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default(),
+    };
+    if summary.tldr.is_empty() && summary.problem.is_empty() {
+        return Err("速览内容为空".to_string());
+    }
+    Ok(summary)
+}
+
 pub fn describe(dir: &Path) -> Option<(PaperMeta, usize)> {
     let meta = read_meta(dir)?;
     let sections = std::fs::read_to_string(dir.join(TEXT_FILE))
@@ -1238,5 +1382,47 @@ mod tests {
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0].pdf_page, Some(2));
         assert_eq!(describe(dir.path()).unwrap().1, 1);
+    }
+
+    #[test]
+    fn parses_a_summary_with_fences_and_missing_lists() {
+        let raw = "好的，结果如下：\n```json\n{\"tldr\": \"提出 Mistral 7B\", \"problem\": \"效率\", \"method\": \"GQA + SWA\", \"results\": [\"优于 Llama 2 13B\"], \"terms\": [{\"term\": \"SWA\", \"meaning\": \"滑动窗口注意力\"}]}\n```";
+        let summary = parse_insights(raw).unwrap();
+        assert_eq!(summary.tldr, "提出 Mistral 7B");
+        assert_eq!(summary.method, "GQA + SWA");
+        assert_eq!(summary.results, vec!["优于 Llama 2 13B".to_string()]);
+        assert!(summary.limitations.is_empty());
+        assert_eq!(summary.terms.len(), 1);
+        assert_eq!(summary.terms[0].meaning, "滑动窗口注意力");
+    }
+
+    #[test]
+    fn rejects_a_summary_without_content() {
+        assert!(parse_insights("没有 JSON").is_err());
+        assert!(parse_insights("{\"results\": []}").is_err());
+    }
+
+    #[test]
+    fn insights_prompt_carries_title_abstract_and_headings() {
+        let meta = PaperMeta {
+            arxiv_id: "2310.06825".into(),
+            title: "Mistral 7B".into(),
+            authors: vec!["Albert".into()],
+            abstract_: "We introduce Mistral 7B.".into(),
+            year: Some(2023),
+            venue: String::new(),
+            source_url: String::new(),
+            has_html: true,
+        };
+        let sections = vec![
+            SectionText { number: "1".into(), title: "Introduction".into(), text: "x".repeat(3000), page: 1 },
+            SectionText { number: "2".into(), title: "Architecture".into(), text: "y".repeat(3000), page: 2 },
+        ];
+        let prompt = insights_prompt(&meta, &sections);
+        assert!(prompt.contains("Mistral 7B"));
+        assert!(prompt.contains("We introduce"));
+        assert!(prompt.contains("- 1 Introduction"));
+        // Body text is budgeted, not dumped whole.
+        assert!(prompt.len() < 16_000);
     }
 }

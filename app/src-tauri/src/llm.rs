@@ -446,7 +446,7 @@ async fn post_messages(
         }
         let truncated = value["stop_reason"].as_str() == Some("max_tokens");
         if truncated && attempt == 0 {
-            budget = (budget * 3).min(4096);
+            budget = (budget * 3).min(8192);
             continue;
         }
         let only_thinking = value["content"]

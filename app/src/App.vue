@@ -14,9 +14,11 @@ import PdfViewer from "./components/PdfViewer.vue";
 import VideoPlayer from "./components/VideoPlayer.vue";
 import ChatPanel from "./components/ChatPanel.vue";
 import DerivationPanel from "./components/DerivationPanel.vue";
+import PaperInsightsPanel from "./components/PaperInsightsPanel.vue";
 import Divider from "./components/Divider.vue";
 import EpisodePicker from "./components/EpisodePicker.vue";
-import type { Citation, Derivation } from "./api";
+import { paperInsights } from "./api";
+import type { Citation, Derivation, PaperSummary } from "./api";
 import ModelPicker from "./components/ModelPicker.vue";
 import CourseSwitcher from "./components/CourseSwitcher.vue";
 import AddCourseDialog from "./components/AddCourseDialog.vue";
@@ -212,6 +214,13 @@ async function onPdfSelect(rect: Rect) {
   try {
     const blob = await cropCanvasToPng(canvas, crop);
     const dataBase64 = await blobToBase64(blob);
+    if (figureMode.value) {
+      trace(`box-select captured ${crop.sw}x${crop.sh}px, analysing figure`);
+      selectionMode.value = false;
+      figureMode.value = false;
+      await analyzePdfFigure(dataBase64);
+      return;
+    }
     chat.addPendingImage({ mediaType: "image/png", dataBase64 });
     trace(`box-select captured ${crop.sw}x${crop.sh}px, queued for chat`);
     selectionMode.value = false;
@@ -250,12 +259,59 @@ async function captureVideoFrame() {
 // Middle-pane tabs: the textbook and the derivations read from captured
 // frames. Both stay mounted (v-show) so switching back does not reload the
 // PDF or lose scroll state.
-const centerTab = ref<"pdf" | "derivations">("pdf");
+const centerTab = ref<"pdf" | "derivations" | "insights">("pdf");
 
 /// Papers have no video pane: the center column takes the whole width.
 const isPaper = computed(() => (courses.active?.kind ?? "") === "paper");
+
+// ── Paper overview tab ────────────────────────────────────────────────────
+const paperSummary = ref<PaperSummary | null>(null);
+const paperSummaryLoading = ref(false);
+const paperSummaryError = ref("");
+
+async function loadPaperSummary(force = false) {
+  const courseId = courses.active?.id;
+  if (!courseId || paperSummaryLoading.value) return;
+  paperSummaryLoading.value = true;
+  paperSummaryError.value = "";
+  try {
+    paperSummary.value = await paperInsights(courseId, force);
+  } catch (e) {
+    paperSummaryError.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    paperSummaryLoading.value = false;
+  }
+}
+
+async function openInsightsTab() {
+  centerTab.value = "insights";
+  if (!paperSummary.value && !paperSummaryError.value) await loadPaperSummary(false);
+}
+
+// ── Figure interpretation (crop a figure out of the paper) ────────────────
+const figureMode = ref(false);
+
+function toggleFigureMode() {
+  figureMode.value = !figureMode.value;
+  selectionMode.value = figureMode.value;
+  cropError.value = "";
+}
+
+async function analyzePdfFigure(dataBase64: string) {
+  const courseId = courses.active?.id ?? "";
+  if (!courseId) return;
+  const record = await derivations.analyzeFigure(
+    courseId,
+    Math.max(1, linkage.pdfPage),
+    dataBase64,
+  );
+  if (record) centerTab.value = "derivations";
+}
 watch(isPaper, (paper) => {
   if (paper) centerTab.value = "pdf";
+  paperSummary.value = null;
+  paperSummaryError.value = "";
+  figureMode.value = false;
 });
 // Fullscreen chat hides the three panes and lets the Q&A area take the window.
 const chatFullscreen = ref(false);
@@ -932,7 +988,17 @@ async function reloadLlm() {
               {{ isPaper ? "论文" : "教材" }}
             </button>
             <button
-              v-if="!isPaper"
+              v-if="isPaper"
+              type="button"
+              role="tab"
+              data-tab="insights"
+              :class="{ active: centerTab === 'insights' }"
+              :aria-selected="centerTab === 'insights'"
+              @click="openInsightsTab"
+            >
+              速览
+            </button>
+            <button
               type="button"
               role="tab"
               data-tab="derivations"
@@ -940,7 +1006,7 @@ async function reloadLlm() {
               :aria-selected="centerTab === 'derivations'"
               @click="centerTab = 'derivations'"
             >
-              推导
+              {{ isPaper ? "解读" : "推导" }}
               <span v-if="derivations.items.length" class="tab-count">{{
                 derivations.items.length
               }}</span>
@@ -983,10 +1049,18 @@ async function reloadLlm() {
             <button
               type="button"
               data-action="toggle-select"
-              :class="{ active: selectionMode }"
+              :class="{ active: selectionMode && !figureMode }"
               @click="toggleSelectionMode"
             >
-              {{ selectionMode ? '取消框选' : '框选截图' }}
+              {{ selectionMode && !figureMode ? '取消框选' : '框选截图' }}
+            </button>
+            <button
+              type="button"
+              data-action="toggle-figure-mode"
+              :class="{ active: figureMode }"
+              @click="toggleFigureMode"
+            >
+              {{ figureMode ? '取消解读' : '解读图表' }}
             </button>
             <span v-if="cropError" class="crop-error">{{ cropError }}</span>
           </div>
@@ -1009,6 +1083,14 @@ async function reloadLlm() {
             @jump="onDerivationJump"
             @ask="askAboutDerivation"
             @retry="retryDerivation"
+          />
+          <PaperInsightsPanel
+            v-if="isPaper"
+            v-show="centerTab === 'insights'"
+            :summary="paperSummary"
+            :loading="paperSummaryLoading"
+            :error="paperSummaryError"
+            @generate="loadPaperSummary"
           />
         </main>
 

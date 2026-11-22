@@ -433,6 +433,8 @@ export interface Derivation {
   confidence: "high" | "medium" | "low";
   model: string;
   createdAt: number;
+  /** "derivation" for a video frame, "figure" for a cropped PDF figure. */
+  kind?: string;
 }
 
 export interface AnalyzeFrameInput {
@@ -550,6 +552,37 @@ export function probePaper(input: string): Promise<PaperPreview> {
 
 export function importPaper(input: string, baseDir?: string): Promise<Course> {
   return invoke<Course>("import_paper", { input, baseDir: baseDir || null });
+}
+
+export interface PaperTerm {
+  term: string;
+  meaning: string;
+}
+
+export interface PaperSummary {
+  tldr: string;
+  problem: string;
+  method: string;
+  results: string[];
+  limitations: string[];
+  terms: PaperTerm[];
+}
+
+/** Structured overview of a paper; cached server-side until `force`. */
+export function paperInsights(courseId?: string, force?: boolean): Promise<PaperSummary> {
+  return invoke<PaperSummary>("paper_insights", {
+    courseId: courseId || null,
+    force: force === true,
+  });
+}
+
+/** Interprets a figure cropped out of the paper (or any PDF page). */
+export function analyzeFigure(
+  courseId: string,
+  pdfPage: number,
+  imageBase64: string,
+): Promise<Derivation> {
+  return invoke<Derivation>("analyze_figure", { courseId, pdfPage, imageBase64 });
 }
 
 export function onPaperProgress(

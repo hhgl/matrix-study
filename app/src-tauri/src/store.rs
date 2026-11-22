@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -99,20 +99,27 @@ impl SessionStore {
             migrate_v3(&conn)?;
             migrate_v4(&conn)?;
             migrate_v5(&conn)?;
+            migrate_v6(&conn)?;
         } else if version == 1 {
             migrate_v2(&conn)?;
             migrate_v3(&conn)?;
             migrate_v4(&conn)?;
             migrate_v5(&conn)?;
+            migrate_v6(&conn)?;
         } else if version == 2 {
             migrate_v3(&conn)?;
             migrate_v4(&conn)?;
             migrate_v5(&conn)?;
+            migrate_v6(&conn)?;
         } else if version == 3 {
             migrate_v4(&conn)?;
             migrate_v5(&conn)?;
+            migrate_v6(&conn)?;
         } else if version == 4 {
             migrate_v5(&conn)?;
+            migrate_v6(&conn)?;
+        } else if version == 5 {
+            migrate_v6(&conn)?;
         } else if version != SCHEMA_VERSION {
             return Err(format!(
                 "unsupported schema version {version} (expected {SCHEMA_VERSION})"
@@ -335,8 +342,8 @@ impl SessionStore {
                 "INSERT INTO derivations
                    (id, course_id, episode_id, video_time, section, pdf_page,
                     image_path, image_fingerprint, title, summary, steps_json,
-                    symbols_json, result, confidence, model, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                    symbols_json, result, confidence, model, created_at, kind)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
                 params![
                     d.id,
                     d.course_id,
@@ -353,7 +360,8 @@ impl SessionStore {
                     d.result,
                     d.confidence,
                     d.model,
-                    d.created_at
+                    d.created_at,
+                    d.kind
                 ],
             )
             .map_err(e)?;
@@ -371,7 +379,7 @@ impl SessionStore {
             .prepare(
                 "SELECT id, course_id, episode_id, video_time, section, pdf_page,
                         image_path, image_fingerprint, title, summary, steps_json,
-                        symbols_json, result, confidence, model, created_at
+                        symbols_json, result, confidence, model, created_at, kind
                    FROM derivations WHERE course_id = ?1
                   ORDER BY created_at DESC, rowid DESC LIMIT ?2",
             )
@@ -395,6 +403,7 @@ impl SessionStore {
                     confidence: row.get(13)?,
                     model: row.get(14)?,
                     created_at: row.get(15)?,
+                    kind: row.get(16)?,
                 })
             })
             .map_err(e)?;
@@ -420,6 +429,39 @@ impl SessionStore {
             .execute("DELETE FROM derivations WHERE id = ?1", params![id])
             .map_err(e)?;
         Ok(removed > 0)
+    }
+
+    /// Cached AI overview of a paper (one row per paper course).
+    pub fn paper_insights(&self, course_id: &str) -> Result<Option<(String, String, i64)>, String> {
+        self.conn
+            .query_row(
+                "SELECT summary_json, model, created_at FROM paper_insights WHERE course_id = ?1",
+                params![course_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(e)
+    }
+
+    pub fn save_paper_insights(
+        &mut self,
+        course_id: &str,
+        summary_json: &str,
+        model: &str,
+        created_at: i64,
+    ) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO paper_insights (course_id, summary_json, model, created_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(course_id) DO UPDATE SET
+                   summary_json = excluded.summary_json,
+                   model = excluded.model,
+                   created_at = excluded.created_at",
+                params![course_id, summary_json, model, created_at],
+            )
+            .map_err(e)?;
+        Ok(())
     }
 
     /// Messages with `seq > after_seq` — what stays verbatim after a compaction.
@@ -555,6 +597,24 @@ fn next_stamp(conn: &Connection) -> Result<i64, String> {
 /// v5: captured video frames, analysed into structured derivations. Kept per
 /// course so switching packages does not mix them, and keyed by a content
 /// fingerprint so re-capturing the same frame reuses the previous answer.
+fn migrate_v6(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        r#"
+        BEGIN;
+        CREATE TABLE IF NOT EXISTS paper_insights (
+          course_id TEXT PRIMARY KEY,
+          summary_json TEXT NOT NULL,
+          model TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        ALTER TABLE derivations ADD COLUMN kind TEXT NOT NULL DEFAULT 'derivation';
+        PRAGMA user_version = 6;
+        COMMIT;
+        "#,
+    )
+    .map_err(e)
+}
+
 fn migrate_v5(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         r#"
@@ -895,6 +955,7 @@ mod tests {
             confidence: "high".into(),
             model: "m".into(),
             created_at: 1,
+            kind: "derivation".into(),
         };
         store.insert_derivation(&record).unwrap();
 

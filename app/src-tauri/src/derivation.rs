@@ -11,6 +11,18 @@ use serde::{Deserialize, Serialize};
 
 /// Instruction sent alongside the frame. The JSON contract must stay in sync
 /// with [`DerivationDraft`].
+/// Used when the user crops a figure/diagram/page region out of a paper.
+pub const FIGURE_PROMPT: &str = concat!(
+    "你是专业论文阅读助手。用户给你一张从论文中截取的图表/公式/段落图片。",
+    "请用中文输出一个 JSON 对象（不要代码块、不要解释），字段如下：\n",
+    "{\"title\": \"图表的简短标题\", \"summary\": \"一句话说明它在讲什么\", ",
+    "\"steps\": [{\"text\": \"观察到的要点\", \"latex\": \"\"}], ",
+    "\"symbols\": [{\"name\": \"符号\", \"meaning\": \"含义\"}], ",
+    "\"result\": \"结论/趋势/关键取值\", \"confidence\": \"high|medium|low\"}\n",
+    "只描述图中真实可见的内容，不要推测图外的信息；公式用 $...$ 或 $$...$$；",
+    "看不清的地方用 ? 表示。"
+);
+
 pub const DERIVATION_PROMPT: &str = r#"你是一名数学课程助教。用户会给你一帧课程视频截图，画面里通常是板书或幻灯片，可能包含公式推导。
 
 请只转录画面中真实可见的内容：
@@ -85,6 +97,13 @@ pub struct Derivation {
     pub confidence: String,
     pub model: String,
     pub created_at: i64,
+    /// "derivation" for a video frame, "figure" for a cropped PDF figure.
+    #[serde(default = "default_kind")]
+    pub kind: String,
+}
+
+fn default_kind() -> String {
+    "derivation".to_string()
 }
 
 /// Parses the model's JSON answer.

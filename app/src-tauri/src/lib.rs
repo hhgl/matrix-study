@@ -85,6 +85,8 @@ pub fn run() {
             commands::list_dubbed,
             commands::rebuild_dub_subtitles,
             commands::analyze_frame,
+            commands::analyze_figure,
+            commands::paper_insights,
             commands::list_derivations,
             commands::delete_derivation,
             commands::cancel_task,

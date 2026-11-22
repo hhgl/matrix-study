@@ -7,6 +7,7 @@
 import { defineStore } from "pinia";
 import {
   analyzeFrame as apiAnalyzeFrame,
+  analyzeFigure as apiAnalyzeFigure,
   listDerivations as apiListDerivations,
   deleteDerivation as apiDeleteDerivation,
   type AnalyzeFrameInput,
@@ -15,6 +16,7 @@ import {
 
 export interface DerivationsBackend {
   analyzeFrame: (input: AnalyzeFrameInput) => Promise<Derivation>;
+  analyzeFigure?: (courseId: string, pdfPage: number, imageBase64: string) => Promise<Derivation>;
   listDerivations: (courseId?: string, limit?: number) => Promise<Derivation[]>;
   deleteDerivation: (id: string) => Promise<void>;
 }
@@ -22,6 +24,7 @@ export interface DerivationsBackend {
 function defaultBackend(): DerivationsBackend {
   return {
     analyzeFrame: apiAnalyzeFrame,
+    analyzeFigure: apiAnalyzeFigure,
     listDerivations: apiListDerivations,
     deleteDerivation: apiDeleteDerivation,
   };
@@ -85,6 +88,28 @@ export const useDerivationsStore = defineStore("derivations", {
         const record = await this.backend.analyzeFrame(input);
         this.items = [record, ...this.items.filter((d) => d.id !== record.id)];
         this.courseId = record.courseId;
+        return record;
+      } catch (e) {
+        this.error = e instanceof Error ? e.message : String(e);
+        return null;
+      } finally {
+        this.pending = null;
+      }
+    },
+
+    /** Analyses a figure cropped out of a PDF page. */
+    async analyzeFigure(courseId: string, pdfPage: number, imageBase64: string): Promise<Derivation | null> {
+      this.error = "";
+      this.pending = {
+        episodeId: "",
+        videoTime: 0,
+        previewUrl: "",
+        startedAt: Date.now(),
+      };
+      try {
+        const analyze = this.backend.analyzeFigure ?? apiAnalyzeFigure;
+        const record = await analyze(courseId, pdfPage, imageBase64);
+        this.items = [record, ...this.items.filter((d) => d.id !== record.id)];
         return record;
       } catch (e) {
         this.error = e instanceof Error ? e.message : String(e);

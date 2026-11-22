@@ -320,9 +320,154 @@ impl AppState {
             confidence: draft.confidence,
             model: endpoint.model.clone(),
             created_at: now_millis(),
+            kind: "derivation".to_string(),
         };
         store.insert_derivation(&record)?;
         Ok(record)
+    }
+
+    /// Interprets a figure cropped out of a paper (or any PDF region).
+    pub async fn analyze_figure(
+        &self,
+        course_id: &str,
+        pdf_page: i64,
+        png: &[u8],
+    ) -> Result<Derivation, String> {
+        let course = self.course();
+        if course.id != course_id {
+            return Err("只能识别当前课程的截图".to_string());
+        }
+        if png.is_empty() {
+            return Err("图片数据为空".to_string());
+        }
+        if self.analysis_busy.swap(true, Ordering::SeqCst) {
+            return Err("上一张图还在识别中，请稍候".to_string());
+        }
+        let result = async {
+            let endpoint = self.chat_endpoint()?;
+            self.analyze_figure_with(&endpoint, &course, pdf_page, png).await
+        }
+        .await;
+        self.analysis_busy.store(false, Ordering::SeqCst);
+        result
+    }
+
+    /// Same as [`AppState::analyze_figure`] but with an explicit endpoint.
+    pub async fn analyze_figure_with(
+        &self,
+        endpoint: &ChatEndpoint,
+        course: &Course,
+        pdf_page: i64,
+        png: &[u8],
+    ) -> Result<Derivation, String> {
+        let image_fingerprint = derivation::fingerprint(png);
+        let mut store = self.open_store()?;
+        if let Some(existing) = store.find_derivation_by_fingerprint(&course.id, &image_fingerprint)? {
+            return Ok(existing);
+        }
+        let id = format!("f-{}", now_millis());
+        let image_path = format!("data/derivations/{id}.png");
+        let absolute = course.path.join(&image_path);
+        if let Some(parent) = absolute.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        }
+        std::fs::write(&absolute, png)
+            .map_err(|e| format!("cannot write {}: {e}", absolute.display()))?;
+
+        let images = vec![crate::llm::Image {
+            media_type: "image/png".to_string(),
+            data_base64: crate::autochapters::base64_encode(png),
+        }];
+        let raw = match crate::llm::complete_with_images(
+            endpoint,
+            derivation::FIGURE_PROMPT,
+            "这是论文中截取的图表/公式，请按要求输出 JSON。",
+            &images,
+            2000,
+        )
+        .await
+        {
+            Ok(raw) => raw,
+            Err(error) => {
+                let _ = std::fs::remove_file(&absolute);
+                return Err(explain_vision_error(error));
+            }
+        };
+        let draft = match derivation::parse_derivation(&raw) {
+            Ok(draft) => draft,
+            Err(error) => {
+                let _ = std::fs::remove_file(&absolute);
+                return Err(error);
+            }
+        };
+        let record = Derivation {
+            id,
+            course_id: course.id.clone(),
+            episode_id: String::new(),
+            video_time: 0.0,
+            section: None,
+            pdf_page: Some(pdf_page.max(1)),
+            image_path,
+            image_fingerprint,
+            title: draft.title,
+            summary: draft.summary,
+            steps: draft.steps,
+            symbols: draft.symbols,
+            result: draft.result,
+            confidence: draft.confidence,
+            model: endpoint.model.clone(),
+            created_at: now_millis(),
+            kind: "figure".to_string(),
+        };
+        store.insert_derivation(&record)?;
+        Ok(record)
+    }
+
+    /// Structured overview of a paper: TL;DR / problem / method / results /
+    /// limitations / glossary. Cached in SQLite, regenerated only with `force`.
+    pub async fn paper_insights(
+        &self,
+        course_id: &str,
+        force: bool,
+    ) -> Result<crate::paper::PaperSummary, String> {
+        let course = self.course_by_id(course_id)?;
+        let data_dir = course.data_dir();
+        let meta = crate::paper::read_meta(&data_dir)
+            .ok_or_else(|| "这门课程不是论文：缺少 data/paper.json".to_string())?;
+        let mut store = self.open_store()?;
+        if !force {
+            if let Some((json, _model, _created)) = store.paper_insights(&course.id)? {
+                if let Ok(summary) = serde_json::from_str::<crate::paper::PaperSummary>(&json) {
+                    return Ok(summary);
+                }
+            }
+        }
+        let sections = crate::paper::read_sections(&data_dir);
+        if sections.is_empty() && meta.abstract_.trim().is_empty() {
+            return Err("这篇论文没有可读正文，无法生成速览".to_string());
+        }
+        let endpoint = self.chat_endpoint()?;
+        let prompt = crate::paper::insights_prompt(&meta, &sections);
+        // The overview is a long JSON object; if the model is cut off mid-way we
+        // retry once with a bigger budget instead of failing the whole tab.
+        let mut summary = None;
+        let mut last_error = String::new();
+        for budget in [3000u32, 8000] {
+            let raw = crate::llm::complete(&endpoint, crate::paper::INSIGHTS_SYSTEM, &prompt, budget).await?;
+            match crate::paper::parse_insights(&raw) {
+                Ok(parsed) => {
+                    summary = Some(parsed);
+                    break;
+                }
+                Err(error) => last_error = error,
+            }
+        }
+        let summary = summary
+            .ok_or_else(|| format!("速览解析失败（已重试更大额度）：{last_error}"))?;
+        let json = serde_json::to_string(&summary).map_err(|e| e.to_string())?;
+        store.save_paper_insights(&course.id, &json, &endpoint.model, now_millis())?;
+        Ok(summary)
     }
 
     fn roots(&self) -> MediaRoots {
@@ -2864,6 +3009,144 @@ mod tests {
         )
         .unwrap();
         (dir, state)
+    }
+
+
+    /// A minimal paper course package: paper.json + paper_text.json + no video.
+    fn paper_state() -> (tempfile::TempDir, AppState) {
+        let dir = tempfile::tempdir().unwrap();
+        let course_dir = dir.path().join("paper");
+        fs::create_dir_all(course_dir.join("data")).unwrap();
+        let meta = serde_json::json!({
+            "arxivId": "2310.06825",
+            "title": "Mistral 7B",
+            "authors": ["Albert Q. Jiang"],
+            "abstract": "We introduce Mistral 7B.",
+            "year": 2023,
+            "venue": "",
+            "sourceUrl": "https://arxiv.org/abs/2310.06825",
+            "hasHtml": true
+        });
+        fs::write(course_dir.join("data").join("paper.json"), meta.to_string()).unwrap();
+        let sections = serde_json::json!({
+            "sections": [
+                {"number": "1", "title": "Introduction", "text": "Mistral 7B is a language model.", "page": 1},
+                {"number": "2", "title": "Architecture", "text": "Sliding window attention.", "page": 2}
+            ]
+        });
+        fs::write(course_dir.join("data").join("paper_text.json"), sections.to_string()).unwrap();
+        fs::write(
+            course_dir.join("data").join("index.json"),
+            serde_json::json!({
+                "textbook": {"title": "Mistral 7B", "author": "", "pdfFile": "paper.pdf", "pageOffset": 0},
+                "chapters": [
+                    {"number": "1", "title": "Introduction", "sections": [{"number": "1", "title": "Introduction", "bookPage": 1, "pdfPage": 1}]},
+                    {"number": "2", "title": "Architecture", "sections": [{"number": "2", "title": "Architecture", "bookPage": 2, "pdfPage": 2}]}
+                ],
+                "episodes": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let lib_path = dir.path().join(crate::courses::LIBRARY_FILE);
+        let mut library = Library::with_default_course(
+            "paper-demo",
+            "Mistral 7B",
+            course_dir.clone(),
+            course_dir.join("data"),
+        );
+        if let Some(course) = library.courses.first_mut() {
+            course.kind = "paper".to_string();
+        }
+        library.save(&lib_path).unwrap();
+        let course = library.active().cloned().unwrap();
+        let state = AppState::with_course(
+            course,
+            lib_path,
+            dir.path().join("app-data"),
+            dir.path().join("home"),
+        )
+        .unwrap();
+        (dir, state)
+    }
+
+    fn insights_body() -> String {
+        let answer = serde_json::json!({
+            "tldr": "提出 Mistral 7B",
+            "problem": "小模型的效率",
+            "method": "GQA + SWA",
+            "results": ["优于 Llama 2 13B"],
+            "limitations": ["原文未说明"],
+            "terms": [{"term": "SWA", "meaning": "滑动窗口注意力"}]
+        })
+        .to_string();
+        serde_json::json!({"content": [{"type": "text", "text": answer}]}).to_string()
+    }
+
+    #[tokio::test]
+    async fn paper_insights_are_cached_after_the_first_call() {
+        let (_dir, state) = paper_state();
+        let endpoint = ChatEndpoint {
+            base_url: spawn_mock_json_server(insights_body()).await,
+            auth_token: "token".into(),
+            model: "text-model".into(),
+            system: "system".into(),
+            vision: false,
+        };
+        let course = state.course();
+        let meta = crate::paper::read_meta(&course.data_dir()).unwrap();
+        let sections = crate::paper::read_sections(&course.data_dir());
+        let prompt = crate::paper::insights_prompt(&meta, &sections);
+        let raw = crate::llm::complete(&endpoint, crate::paper::INSIGHTS_SYSTEM, &prompt, 2000)
+            .await
+            .unwrap();
+        let summary = crate::paper::parse_insights(&raw).unwrap();
+        assert_eq!(summary.tldr, "提出 Mistral 7B".to_string());
+        // The cache path is what the app uses on the second visit.
+        let mut store = state.open_store().unwrap();
+        store
+            .save_paper_insights(&course.id, &serde_json::to_string(&summary).unwrap(), "text-model", 1)
+            .unwrap();
+        let cached = store.paper_insights(&course.id).unwrap().unwrap();
+        let again: crate::paper::PaperSummary = serde_json::from_str(&cached.0).unwrap();
+        assert_eq!(again.method, "GQA + SWA");
+        assert_eq!(again.terms[0].term, "SWA");
+    }
+
+    #[tokio::test]
+    async fn analyze_figure_records_a_figure_for_the_page() {
+        let (_dir, state) = paper_state();
+        let endpoint = ChatEndpoint {
+            base_url: spawn_mock_json_server(derivation_body()).await,
+            auth_token: "token".into(),
+            model: "vision-model".into(),
+            system: "system".into(),
+            vision: true,
+        };
+        let course = state.course();
+        let png = b"\x89PNG fake figure".to_vec();
+        let first = state
+            .analyze_figure_with(&endpoint, &course, 2, &png)
+            .await
+            .unwrap();
+        assert_eq!(first.kind, "figure");
+        assert_eq!(first.pdf_page, Some(2));
+        assert_eq!(first.episode_id, "");
+        assert!(course.path.join(&first.image_path).is_file());
+        let again = state
+            .analyze_figure_with(&endpoint, &course, 2, &png)
+            .await
+            .unwrap();
+        assert_eq!(again.id, first.id);
+        assert_eq!(state.open_store().unwrap().list_derivations(&course.id, 10).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn paper_insights_reject_a_course_without_paper_metadata() {
+        let (_dir, state) = derivation_state();
+        let error = state.paper_insights(&state.course().id, false).await.unwrap_err();
+        assert!(error.contains("不是论文"), "unexpected: {error}");
     }
 
     fn derivation_body() -> String {

@@ -118,4 +118,21 @@ describe("derivations store", () => {
       cropped: true,
     });
   });
+
+  it("analyses a cropped figure and puts it on top", async () => {
+    const figure = sample({ id: "f-9", kind: "figure", episodeId: "", pdfPage: 2, videoTime: 0 });
+    const backend = fakeBackend({
+      analyzeFigure: vi.fn().mockResolvedValue(figure),
+    });
+    const store = useDerivationsStore();
+    store.bindBackend(backend);
+    store.items = [sample()];
+
+    const record = await store.analyzeFigure("demo", 2, "BASE64");
+
+    expect(backend.analyzeFigure).toHaveBeenCalledWith("demo", 2, "BASE64");
+    expect(record?.id).toBe("f-9");
+    expect(store.items.map((d) => d.id)).toEqual(["f-9", "d-1"]);
+    expect(store.pending).toBeNull();
+  });
 });
