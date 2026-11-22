@@ -303,6 +303,9 @@ const activeHighlightId = ref<string | null>(null);
 const selectionNote = computed(
   () => highlights.items.find((h) => h.id === activeHighlightId.value)?.note ?? "",
 );
+const selectionQuestion = computed(
+  () => highlights.items.find((h) => h.id === activeHighlightId.value)?.question ?? "",
+);
 
 /** Fires on every pdf.js text selection; shows the translation beside it. */
 async function onPdfTextSelect(payload: {
@@ -360,6 +363,7 @@ function currentAnnotation() {
 async function saveSelectionHighlight(
   payload: { text: string; rect: { x: number; y: number; width: number; height: number } },
   note = "",
+  question = "",
 ) {
   const courseId = courses.active?.id;
   if (!courseId) return null;
@@ -372,6 +376,7 @@ async function saveSelectionHighlight(
     section: sectionForPage(page),
     color: "yellow",
     note,
+    question,
     ...currentAnnotation(),
   });
   if (record) {
@@ -390,6 +395,7 @@ async function onPdfNote(payload: {
   text: string;
   rect: { x: number; y: number; width: number; height: number };
   note: string;
+  question: string;
 }) {
   if (activeHighlightId.value) {
     // Submit the note together with the annotation shown above the input box.
@@ -399,11 +405,12 @@ async function onPdfNote(payload: {
       activeHighlightId.value,
       annotation.translation,
       annotation.explanation,
+      payload.question,
     );
     return;
   }
   const selection = activeSelection.value ?? { text: payload.text, rect: payload.rect };
-  await saveSelectionHighlight(selection, payload.note);
+  await saveSelectionHighlight(selection, payload.note, payload.question);
 }
 
 function onHighlightJump(page: number) {
@@ -1228,6 +1235,8 @@ async function reloadLlm() {
             :highlights="pageHighlights"
             :annotation="selectionAnnotation"
             :note="selectionNote"
+            :question="selectionQuestion"
+            :annotation-text="activeSelection?.text ?? ''"
             @note="onPdfNote"
           />
           <div v-else class="placeholder">

@@ -1911,6 +1911,7 @@ pub fn save_highlight(
     note: Option<String>,
     translation: Option<String>,
     explanation: Option<String>,
+    question: Option<String>,
 ) -> Result<crate::highlight::Highlight, String> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1933,6 +1934,9 @@ pub fn save_highlight(
         translation.as_deref().unwrap_or(""),
         explanation.as_deref().unwrap_or(""),
     );
+    if let Some(question) = question.as_deref() {
+        crate::highlight::set_question(&mut highlight, question)?;
+    }
     state.open_store()?.insert_highlight(&highlight)?;
     Ok(highlight)
 }
@@ -1943,10 +1947,18 @@ pub fn attach_annotation(
     id: String,
     translation: String,
     explanation: String,
+    question: Option<String>,
 ) -> Result<bool, String> {
+    let question = question.unwrap_or_default();
+    if question.chars().count() > crate::highlight::MAX_NOTE_CHARS {
+        return Err(format!(
+            "疑问过长（上限 {} 字）",
+            crate::highlight::MAX_NOTE_CHARS
+        ));
+    }
     state
         .open_store()?
-        .update_highlight_annotation(&id, &translation, &explanation)
+        .update_highlight_annotation(&id, &translation, &explanation, &question)
 }
 
 #[tauri::command]

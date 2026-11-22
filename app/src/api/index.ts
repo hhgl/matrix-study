@@ -615,6 +615,7 @@ export interface Highlight {
   note: string;
   translation?: string;
   explanation?: string;
+  question?: string;
   color: string;
   rect: HighlightRect;
   createdAt: number;
@@ -630,6 +631,7 @@ export interface SaveHighlightInput {
   note?: string;
   translation?: string;
   explanation?: string;
+  question?: string;
 }
 
 export function listHighlights(courseId?: string, page?: number): Promise<Highlight[]> {
@@ -649,6 +651,7 @@ export function saveHighlight(input: SaveHighlightInput): Promise<Highlight> {
     note: input.note ?? null,
     translation: input.translation ?? null,
     explanation: input.explanation ?? null,
+    question: input.question ?? null,
     color: input.color ?? "yellow",
   });
 }
@@ -657,8 +660,9 @@ export function attachAnnotation(
   id: string,
   translation: string,
   explanation: string,
+  question = "",
 ): Promise<boolean> {
-  return invoke<boolean>("attach_annotation", { id, translation, explanation });
+  return invoke<boolean>("attach_annotation", { id, translation, explanation, question });
 }
 
 export function updateHighlightNote(id: string, note: string): Promise<boolean> {

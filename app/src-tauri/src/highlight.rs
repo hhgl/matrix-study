@@ -36,6 +36,9 @@ pub struct Highlight {
     pub translation: String,
     #[serde(default)]
     pub explanation: String,
+    /// The question the reader had about this passage.
+    #[serde(default)]
+    pub question: String,
     pub color: String,
     pub rect: HighlightRect,
     pub created_at: i64,
@@ -91,6 +94,7 @@ pub fn new_highlight(
         note: String::new(),
         translation: String::new(),
         explanation: String::new(),
+        question: String::new(),
         color: color.to_string(),
         rect: HighlightRect {
             x,
@@ -118,6 +122,16 @@ pub fn set_annotation(highlight: &mut Highlight, translation: &str, explanation:
     highlight.explanation = explanation.trim().to_string();
 }
 
+/// The reader's own question about the passage (optional, saved with the rest).
+pub fn set_question(highlight: &mut Highlight, question: &str) -> Result<(), String> {
+    let question = question.trim();
+    if question.chars().count() > MAX_NOTE_CHARS {
+        return Err(format!("疑问过长（上限 {MAX_NOTE_CHARS} 字）"));
+    }
+    highlight.question = question.to_string();
+    Ok(())
+}
+
 /// Markdown export of a paper's highlights, grouped by page.
 pub fn to_markdown(title: &str, highlights: &[Highlight]) -> String {
     let mut out = String::new();
@@ -135,6 +149,9 @@ pub fn to_markdown(title: &str, highlights: &[Highlight]) -> String {
             out.push_str(&format!("> {}\n\n", h.text.replace('\n', " ")));
             if let Some(section) = &h.section {
                 out.push_str(&format!("- 位置：§{section} · p.{page}\n"));
+            }
+            if !h.question.is_empty() {
+                out.push_str(&format!("- 疑问：{}\n", h.question.replace('\n', " ")));
             }
             if !h.translation.is_empty() {
                 out.push_str(&format!("- 译文：{}\n", h.translation.replace('\n', " ")));

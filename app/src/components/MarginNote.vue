@@ -1,42 +1,71 @@
 <script setup lang="ts">
-// Margin note for the 划词 annotation: translation + a short explanation, with
-// the leader line drawn by PdfViewer so the note can float in the blank margin.
-import { computed, ref, watch } from "vue";
+// Margin note for the 划词 annotation. Four collapsible parts — 原文 / 疑问 /
+// AI 理解 / 我的批注 — all collapsed by default so the card stays small.
+import { computed, reactive, ref, watch } from "vue";
 
 const props = withDefaults(
   defineProps<{
     status: "idle" | "loading" | "ready" | "error";
     translation: string;
     explanation: string;
+    text?: string;
+    question?: string;
     pinned?: boolean;
     note?: string;
   }>(),
-  { pinned: false, note: "" },
+  { pinned: false, note: "", text: "", question: "" },
 );
 
 const emit = defineEmits<{
   (e: "close"): void;
   (e: "pin"): void;
   (e: "unpin"): void;
-  (e: "note", note: string): void;
+  (e: "save", payload: { question: string; note: string }): void;
 }>();
 
+const open = reactive({
+  original: false,
+  question: false,
+  understanding: false,
+  note: false,
+});
+
 const noteDraft = ref(props.note);
-const noteSaved = ref(false);
-const noteDirty = computed(() => noteDraft.value.trim() !== (props.note ?? "").trim());
+const questionDraft = ref(props.question);
+const saved = ref(false);
 watch(
   () => props.note,
-  (value) => {
-    noteDraft.value = value;
-  },
+  (value) => (noteDraft.value = value),
+);
+watch(
+  () => props.question,
+  (value) => (questionDraft.value = value),
 );
 
-function saveNote() {
-  const note = noteDraft.value.trim();
-  if (note === (props.note ?? "").trim()) return;
-  emit("note", note);
-  noteSaved.value = true;
-  window.setTimeout(() => (noteSaved.value = false), 1200);
+const dirty = computed(
+  () =>
+    noteDraft.value.trim() !== (props.note ?? "").trim() ||
+    questionDraft.value.trim() !== (props.question ?? "").trim(),
+);
+
+function toggle(part: keyof typeof open) {
+  open[part] = !open[part];
+}
+
+function save() {
+  if (!dirty.value) return;
+  emit("save", {
+    question: questionDraft.value.trim(),
+    note: noteDraft.value.trim(),
+  });
+  saved.value = true;
+  window.setTimeout(() => (saved.value = false), 1200);
+}
+
+function preview(value: string, limit = 34) {
+  const text = (value ?? "").replace(/\s+/g, " ").trim();
+  if (!text) return "（空）";
+  return text.length > limit ? `${text.slice(0, limit)}…` : text;
 }
 
 const copied = ref(false);
@@ -62,7 +91,7 @@ async function copy() {
 <template>
   <aside class="margin-note" data-role="margin-note">
     <header>
-      <span class="tag">{{ status === "loading" ? "标注中…" : status === "error" ? "标注失败" : "划词标注" }}</span>
+      <span class="tag">{{ status === "loading" ? "标注中…" : status === "error" ? "标注失败" : "划词批注" }}</span>
       <span class="actions">
         <button
           type="button"
@@ -77,109 +106,81 @@ async function copy() {
       </span>
     </header>
 
-    <p v-if="status === 'loading'" class="state" data-role="annotation-loading">正在生成译文与解释…</p>
-    <p v-else-if="status === 'error'" class="state error" data-role="annotation-error">
-      {{ translation || "标注失败" }}
-    </p>
-    <template v-else-if="status === 'ready'">
-      <section class="part">
-        <h4>译文</h4>
-        <p class="translation" data-role="annotation-translation">{{ translation }}</p>
-      </section>
-      <section v-if="explanation" class="part">
-        <h4>解释</h4>
-        <p class="explanation" data-role="annotation-explanation">{{ explanation }}</p>
-      </section>
-      <button type="button" class="copy" data-action="copy-annotation" @mousedown.prevent @click="copy">
-        {{ copied ? "已复制" : "复制" }}
+    <section class="fold" :class="{ open: open.original }" data-role="fold-original">
+      <button type="button" class="fold-head" data-action="toggle-original" @mousedown.prevent @click="toggle('original')">
+        <span class="chev">▸</span><span class="name">原文</span><span class="hint">{{ preview(text) }}</span>
       </button>
-    </template>
-    <section class="personal" data-role="personal-note-block">
-      <div class="personal-head">
-        <label class="label" for="personal-note">我的理解</label>
-        <button
-          type="button"
-          class="save-note"
-          data-action="save-note"
-          :disabled="!noteDirty"
-          @click="saveNote"
-        >{{ noteSaved ? "已保存" : "保存笔记" }}</button>
-      </div>
+      <p v-if="open.original" class="body original" data-role="original-text">{{ text }}</p>
+    </section>
+
+    <section class="fold" :class="{ open: open.question }" data-role="fold-question">
+      <button type="button" class="fold-head" data-action="toggle-question" @mousedown.prevent @click="toggle('question')">
+        <span class="chev">▸</span><span class="name">疑问</span><span class="hint">{{ preview(questionDraft) }}</span>
+      </button>
       <textarea
-        id="personal-note"
+        v-if="open.question"
+        v-model="questionDraft"
+        data-role="question-input"
+        rows="2"
+        placeholder="你对这段的疑问（可以不写）"
+      />
+    </section>
+
+    <section class="fold" :class="{ open: open.understanding }" data-role="fold-understanding">
+      <button type="button" class="fold-head" data-action="toggle-understanding" @mousedown.prevent @click="toggle('understanding')">
+        <span class="chev">▸</span><span class="name">AI 理解</span>
+        <span class="hint">{{ status === "loading" ? "生成中…" : status === "error" ? "生成失败" : preview(translation) }}</span>
+      </button>
+      <div v-if="open.understanding" class="body">
+        <p v-if="status === 'loading'" class="state" data-role="annotation-loading">正在生成译文与解释…</p>
+        <p v-else-if="status === 'error'" class="state error" data-role="annotation-error">
+          {{ translation || "标注失败" }}
+        </p>
+        <template v-else>
+          <p class="translation" data-role="annotation-translation">{{ translation }}</p>
+          <p v-if="explanation" class="explanation" data-role="annotation-explanation">{{ explanation }}</p>
+          <button type="button" class="copy" data-action="copy-annotation" @mousedown.prevent @click="copy">
+            {{ copied ? "已复制" : "复制译文与解释" }}
+          </button>
+        </template>
+      </div>
+    </section>
+
+    <section class="fold" :class="{ open: open.note }" data-role="fold-note">
+      <button type="button" class="fold-head" data-action="toggle-note" @mousedown.prevent @click="toggle('note')">
+        <span class="chev">▸</span><span class="name">我的批注</span><span class="hint">{{ preview(noteDraft) }}</span>
+      </button>
+      <textarea
+        v-if="open.note"
         v-model="noteDraft"
         data-role="personal-note"
         rows="3"
         placeholder="写下你自己的理解、疑问或联想…"
-        @keydown.ctrl.enter.prevent="saveNote"
-        @keydown.meta.enter.prevent="saveNote"
+        @keydown.ctrl.enter.prevent="save"
+        @keydown.meta.enter.prevent="save"
       />
-      <span v-if="noteSaved" class="saved" data-role="note-saved">已保存</span>
     </section>
+
+    <footer>
+      <button
+        type="button"
+        class="save-note"
+        data-action="save-note"
+        :disabled="!dirty"
+        @mousedown.prevent
+        @click="save"
+      >{{ saved ? "已保存" : "保存" }}</button>
+      <span v-if="saved" class="saved" data-role="note-saved">已保存</span>
+    </footer>
   </aside>
 </template>
 
 <style scoped>
-.personal {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  border-top: 1px solid var(--line);
-  padding-top: 6px;
-}
-.personal-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.save-note {
-  padding: 2px 8px;
-  font-size: 11px;
-  border-radius: 4px;
-  border: 1px solid var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent);
-  cursor: pointer;
-}
-.save-note:disabled {
-  opacity: 0.45;
-  cursor: default;
-  border-color: var(--line);
-  color: var(--fg-dim);
-  background: transparent;
-}
-.personal .label {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--fg-dim);
-}
-.personal textarea {
-  width: 100%;
-  resize: vertical;
-  min-height: 48px;
-  padding: 6px 8px;
-  border-radius: 5px;
-  border: 1px solid var(--line);
-  background: var(--bg);
-  color: var(--fg);
-  font: inherit;
-  line-height: 1.5;
-}
-.personal textarea:focus {
-  outline: none;
-  border-color: var(--accent);
-}
-.saved {
-  align-self: flex-end;
-  font-size: 11px;
-  color: var(--accent);
-}
 .margin-note {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  max-height: 60vh;
+  gap: 4px;
+  max-height: 70vh;
   overflow-y: auto;
   padding: 8px 10px;
   border-radius: 6px;
@@ -208,31 +209,86 @@ header {
   cursor: pointer;
   font-size: 12px;
 }
-.part h4 {
-  margin: 0 0 2px;
+.pin {
+  margin-right: 6px;
+  padding: 1px 6px;
+  font-size: 11px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg-dim);
+  cursor: pointer;
+}
+.pin.on {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.fold {
+  border-top: 1px solid var(--line);
+}
+.fold-head {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 5px 0;
+  background: transparent;
+  border: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.chev {
+  color: var(--fg-dim);
+  font-size: 10px;
+  transform: rotate(0deg);
+  transition: transform 0.12s ease;
+}
+.fold.open .chev {
+  transform: rotate(90deg);
+}
+.name {
   font-size: 11px;
   font-weight: 600;
-  color: var(--fg-dim);
+  color: var(--fg);
+  white-space: nowrap;
 }
-.part p {
-  margin: 0;
+.hint {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-dim);
+  font-size: 11px;
+}
+.body {
+  margin: 0 0 6px;
   white-space: pre-wrap;
 }
+.original {
+  color: var(--fg);
+  border-left: 2px solid var(--line);
+  padding-left: 8px;
+}
 .translation {
+  margin: 0 0 4px;
   color: var(--fg);
 }
 .explanation {
+  margin: 0 0 4px;
   color: var(--fg-dim);
 }
 .state {
-  margin: 0;
+  margin: 0 0 6px;
   color: var(--fg-dim);
 }
 .state.error {
   color: var(--danger);
 }
 .copy {
-  align-self: flex-start;
   background: transparent;
   border: 1px solid var(--line);
   border-radius: 4px;
@@ -240,5 +296,49 @@ header {
   font-size: 11px;
   padding: 1px 6px;
   cursor: pointer;
+}
+textarea {
+  width: 100%;
+  margin-bottom: 6px;
+  resize: vertical;
+  min-height: 44px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  line-height: 1.5;
+}
+textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+.save-note {
+  padding: 2px 10px;
+  font-size: 11px;
+  border-radius: 4px;
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  cursor: pointer;
+}
+.save-note:disabled {
+  opacity: 0.45;
+  cursor: default;
+  border-color: var(--line);
+  color: var(--fg-dim);
+  background: transparent;
+}
+.saved {
+  font-size: 11px;
+  color: var(--accent);
 }
 </style>

@@ -102,8 +102,13 @@ describe("highlights store", () => {
     await store.load("paper");
     const target = store.items[0];
     await store.setNote(target.id, "我的理解");
-    await store.attachAnnotation(target.id, "滑动窗口注意力", "限制注意力范围。");
-    expect(attach).toHaveBeenCalledWith(target.id, "滑动窗口注意力", "限制注意力范围。");
+    await store.attachAnnotation(target.id, "滑动窗口注意力", "限制注意力范围。", "为什么截断？");
+    expect(attach).toHaveBeenCalledWith(
+      target.id,
+      "滑动窗口注意力",
+      "限制注意力范围。",
+      "为什么截断？",
+    );
     expect(store.items[0].translation).toBe("滑动窗口注意力");
     expect(store.items[0].explanation).toBe("限制注意力范围。");
   });

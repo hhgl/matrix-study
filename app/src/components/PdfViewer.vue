@@ -32,6 +32,10 @@ const props = defineProps<{
   annotation?: { status: "idle" | "loading" | "ready" | "error"; translation: string; explanation: string };
   /** The user's own note for the highlighted passage, if one was saved. */
   note?: string;
+  /** The user's question about the passage, if one was saved. */
+  question?: string;
+  /** The selected passage text, shown as the first (collapsed) section. */
+  annotationText?: string;
 }>();
 const emit = defineEmits<{
   (e: "update:page", page: number): void;
@@ -41,7 +45,12 @@ const emit = defineEmits<{
   (e: "textSelect", payload: { text: string; flipped: boolean; rect: { x: number; y: number; width: number; height: number } }): void;
   (
     e: "note",
-    payload: { text: string; rect: { x: number; y: number; width: number; height: number }; note: string },
+    payload: {
+      text: string;
+      rect: { x: number; y: number; width: number; height: number };
+      note: string;
+      question: string;
+    },
   ): void;
   (
     e: "highlight",
@@ -322,11 +331,16 @@ const leaderPath = computed(() => {
   return `M ${anchor.x.toFixed(1)} ${anchor.y.toFixed(1)} L ${elbowX.toFixed(1)} ${anchor.y.toFixed(1)} L ${elbowX.toFixed(1)} ${endY.toFixed(1)} L ${cardLeft.toFixed(1)} ${endY.toFixed(1)}`;
 });
 
-function saveNote(note: string) {
+function saveNote(payload: { note: string; question: string }) {
   const sel = activeBox.value;
   const text = pinned.value && pinned.value.page === props.page ? "" : textSel.value?.text ?? "";
   if (!sel || !text) return;
-  emit("note", { text, rect: textSel.value?.rect ?? { x: 0, y: 0, width: 0, height: 0 }, note });
+  emit("note", {
+    text,
+    rect: textSel.value?.rect ?? { x: 0, y: 0, width: 0, height: 0 },
+    note: payload.note,
+    question: payload.question,
+  });
 }
 
 function pinNote() {
@@ -713,7 +727,9 @@ onBeforeUnmount(() => {
             :explanation="noteSource.explanation"
             :pinned="isPinned"
             :note="props.note ?? ''"
-            @note="saveNote"
+            :question="props.question ?? ''"
+            :text="props.annotationText ?? ''"
+            @save="saveNote"
             @pin="pinNote"
             @unpin="unpinNote"
             @close="closeNote"

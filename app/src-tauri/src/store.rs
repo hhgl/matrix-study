@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -104,6 +104,7 @@ impl SessionStore {
             migrate_v8(&conn)?;
             migrate_v9(&conn)?;
             migrate_v10(&conn)?;
+            migrate_v11(&conn)?;
         } else if version == 1 {
             migrate_v2(&conn)?;
             migrate_v3(&conn)?;
@@ -114,6 +115,7 @@ impl SessionStore {
             migrate_v8(&conn)?;
             migrate_v9(&conn)?;
             migrate_v10(&conn)?;
+            migrate_v11(&conn)?;
         } else if version == 2 {
             migrate_v3(&conn)?;
             migrate_v4(&conn)?;
@@ -123,6 +125,7 @@ impl SessionStore {
             migrate_v8(&conn)?;
             migrate_v9(&conn)?;
             migrate_v10(&conn)?;
+            migrate_v11(&conn)?;
         } else if version == 3 {
             migrate_v4(&conn)?;
             migrate_v5(&conn)?;
@@ -131,6 +134,7 @@ impl SessionStore {
             migrate_v8(&conn)?;
             migrate_v9(&conn)?;
             migrate_v10(&conn)?;
+            migrate_v11(&conn)?;
         } else if version == 4 {
             migrate_v5(&conn)?;
             migrate_v6(&conn)?;
@@ -138,26 +142,34 @@ impl SessionStore {
             migrate_v8(&conn)?;
             migrate_v9(&conn)?;
             migrate_v10(&conn)?;
+            migrate_v11(&conn)?;
         } else if version == 5 {
             migrate_v6(&conn)?;
             migrate_v7(&conn)?;
             migrate_v8(&conn)?;
             migrate_v9(&conn)?;
             migrate_v10(&conn)?;
+            migrate_v11(&conn)?;
         } else if version == 6 {
             migrate_v7(&conn)?;
             migrate_v8(&conn)?;
             migrate_v9(&conn)?;
             migrate_v10(&conn)?;
+            migrate_v11(&conn)?;
         } else if version == 7 {
             migrate_v8(&conn)?;
             migrate_v9(&conn)?;
             migrate_v10(&conn)?;
+            migrate_v11(&conn)?;
         } else if version == 8 {
             migrate_v9(&conn)?;
             migrate_v10(&conn)?;
+            migrate_v11(&conn)?;
         } else if version == 9 {
             migrate_v10(&conn)?;
+            migrate_v11(&conn)?;
+        } else if version == 10 {
+            migrate_v11(&conn)?;
         } else if version != SCHEMA_VERSION {
             return Err(format!(
                 "unsupported schema version {version} (expected {SCHEMA_VERSION})"
@@ -681,9 +693,9 @@ impl SessionStore {
         self.conn
             .execute(
                 "INSERT OR REPLACE INTO highlights
-                 (id, course_id, pdf_page, section, text, note, translation, explanation, color,
-                  rect_x, rect_y, rect_width, rect_height, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                 (id, course_id, pdf_page, section, text, note, question, translation,
+                  explanation, color, rect_x, rect_y, rect_width, rect_height, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 rusqlite::params![
                     highlight.id,
                     highlight.course_id,
@@ -691,6 +703,7 @@ impl SessionStore {
                     highlight.section,
                     highlight.text,
                     highlight.note,
+                    highlight.question,
                     highlight.translation,
                     highlight.explanation,
                     highlight.color,
@@ -712,14 +725,14 @@ impl SessionStore {
     ) -> Result<Vec<crate::highlight::Highlight>, String> {
         let sql = match page {
             Some(_) => {
-                "SELECT id, course_id, pdf_page, section, text, note, translation, explanation, color,
-                        rect_x, rect_y, rect_width, rect_height, created_at
+                "SELECT id, course_id, pdf_page, section, text, note, question, translation,
+                        explanation, color, rect_x, rect_y, rect_width, rect_height, created_at
                  FROM highlights WHERE course_id = ?1 AND pdf_page = ?2
                  ORDER BY created_at ASC"
             }
             None => {
-                "SELECT id, course_id, pdf_page, section, text, note, translation, explanation, color,
-                        rect_x, rect_y, rect_width, rect_height, created_at
+                "SELECT id, course_id, pdf_page, section, text, note, question, translation,
+                        explanation, color, rect_x, rect_y, rect_width, rect_height, created_at
                  FROM highlights WHERE course_id = ?1
                  ORDER BY pdf_page ASC, created_at ASC"
             }
@@ -733,16 +746,17 @@ impl SessionStore {
                 section: row.get(3)?,
                 text: row.get(4)?,
                 note: row.get(5)?,
-                translation: row.get(6)?,
-                explanation: row.get(7)?,
-                color: row.get(8)?,
+                question: row.get(6)?,
+                translation: row.get(7)?,
+                explanation: row.get(8)?,
+                color: row.get(9)?,
                 rect: crate::highlight::HighlightRect {
-                    x: row.get(9)?,
-                    y: row.get(10)?,
-                    width: row.get(11)?,
-                    height: row.get(12)?,
+                    x: row.get(10)?,
+                    y: row.get(11)?,
+                    width: row.get(12)?,
+                    height: row.get(13)?,
                 },
-                created_at: row.get(13)?,
+                created_at: row.get(14)?,
             })
         };
         let rows = match page {
@@ -766,12 +780,15 @@ impl SessionStore {
         id: &str,
         translation: &str,
         explanation: &str,
+        question: &str,
     ) -> Result<bool, String> {
         let changed = self
             .conn
             .execute(
-                "UPDATE highlights SET translation = ?2, explanation = ?3 WHERE id = ?1",
-                rusqlite::params![id, translation, explanation],
+                "UPDATE highlights
+                 SET translation = ?2, explanation = ?3, question = ?4
+                 WHERE id = ?1",
+                rusqlite::params![id, translation, explanation, question],
             )
             .map_err(e)?;
         Ok(changed > 0)
@@ -814,6 +831,19 @@ fn next_stamp(conn: &Connection) -> Result<i64, String> {
 /// v5: captured video frames, analysed into structured derivations. Kept per
 /// course so switching packages does not mix them, and keyed by a content
 /// fingerprint so re-capturing the same frame reuses the previous answer.
+fn migrate_v11(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        r#"
+        BEGIN;
+        ALTER TABLE highlights ADD COLUMN question TEXT NOT NULL DEFAULT '';
+        PRAGMA user_version = 11;
+        COMMIT;
+        "#,
+    )
+    .map_err(e)?;
+    Ok(())
+}
+
 fn migrate_v10(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         r#"
