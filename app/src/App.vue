@@ -1346,6 +1346,12 @@ async function reloadLlm() {
   --muted: #9a9aa4;
   --accent: #6aa6ff;
   --accent-soft: rgba(106, 166, 255, 0.16);
+  /* pdf.js text layer: overwritten per page with the real viewport scale. */
+  --scale-factor: 1;
+  --total-scale-factor: 1;
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+  --font-height: 1px;
   --danger: #e06c75;
 }
 * {

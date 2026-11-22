@@ -58,7 +58,7 @@ defineExpose({
 
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 const textLayerRef = ref<HTMLDivElement | null>(null);
-const pageStyle = ref<{ width: string; height: string }>({ width: "0px", height: "0px" });
+const pageStyle = ref<Record<string, string>>({ width: "0px", height: "0px" });
 const textSel = ref<{
   text: string;
   left: number;
@@ -146,8 +146,16 @@ function onTextMouseUp() {
       height: rect.height / layerH,
     },
   };
-  // Let the parent kick off the automatic translation next to the selection.
-  emit("textSelect", { text: textSel.value.text, flipped });
+  // Guard against drag selections that cover most of the page: those usually
+  // mean the user swept across the whole document and the text is unusable.
+  const coverage = rect.height / layerH;
+  trace(
+    `pdf text selection: ${textSel.value.text.length} chars, coverage ${(coverage * 100).toFixed(0)}%, ${textSel.value.flipped ? "flipped" : "below"}`,
+  );
+  if (coverage <= 0.5) {
+    // Let the parent kick off the automatic translation next to the selection.
+    emit("textSelect", { text: textSel.value.text, flipped });
+  }
 }
 
 function saveHighlightFromSelection() {
@@ -196,9 +204,16 @@ async function renderPage(pageNum: number) {
     canvas.height = Math.floor(viewport.height);
     canvas.style.width = `${Math.floor(viewport.width / dpr)}px`;
     canvas.style.height = `${Math.floor(viewport.height / dpr)}px`;
+    // pdf.js positions text spans with `--total-scale-factor` (percent based
+    // left/top + font-size calc); without these variables every span collapses
+    // to 1px and mouse selections pick up text from the whole page.
     pageStyle.value = {
       width: `${Math.floor(viewport.width / dpr)}px`,
       height: `${Math.floor(viewport.height / dpr)}px`,
+      "--scale-factor": `${baseScale}`,
+      "--total-scale-factor": `${baseScale}`,
+      "--scale-round-x": "1px",
+      "--scale-round-y": "1px",
     };
     await renderTextLayer(pdfPage, baseScale);
     if (myToken !== renderToken) return;
@@ -525,12 +540,22 @@ canvas {
   z-index: 2;
   opacity: 1;
 }
-.text-layer :deep(span) {
+.text-layer :deep(span),
+.text-layer :deep(br) {
   color: transparent;
   position: absolute;
   white-space: pre;
   transform-origin: 0 0;
   cursor: text;
+  font-size: calc(var(--total-scale-factor) * var(--font-height, 1px));
+}
+.text-layer :deep(.endOfContent) {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 1px;
+  user-select: none;
 }
 .text-layer ::selection {
   background: rgba(106, 166, 255, 0.45);
