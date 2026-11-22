@@ -644,6 +644,14 @@ export function updateHighlightNote(id: string, note: string): Promise<boolean> 
   return invoke<boolean>("update_highlight_note", { id, note });
 }
 
+/**
+ * Auto-translates a selected passage (划词). Cached on the backend by content
+ * hash, so re-selecting the same sentence is free.
+ */
+export function translateText(text: string): Promise<string> {
+  return invoke<string>("translate_text", { text });
+}
+
 export function deleteHighlight(id: string): Promise<boolean> {
   return invoke<boolean>("delete_highlight", { id });
 }

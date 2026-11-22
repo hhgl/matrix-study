@@ -89,6 +89,7 @@ pub fn run() {
             commands::analyze_figure,
             commands::paper_insights,
             commands::list_highlights,
+            commands::translate_text,
             commands::save_highlight,
             commands::update_highlight_note,
             commands::delete_highlight,

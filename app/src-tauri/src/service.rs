@@ -32,6 +32,13 @@ pub const SUMMARY_PROMPT: &str = "你在为一个学习助手压缩对话历史�
 只输出摘要正文，不要任何前后缀。";
 
 /// System prompt for the study assistant.
+const TRANSLATE_SYSTEM: &str = "你是学术翻译。把用户给出的英文（或夹杂公式）片段翻成简洁、准确的中文；\
+术语首次出现时在括号里保留英文原词；公式与符号原样保留；只输出译文，不要解释、不要加引号。";
+
+fn translation_prompt(text: &str) -> String {
+    format!("请翻译下面的片段：\n\n{text}")
+}
+
 pub const SYSTEM_PROMPT_BASE: &str = "回答用中文，推导清晰；若问题超出课程范围或你不确定，明确说明，不要编造。\
 所有数学公式、符号和推导步骤必须用 LaTeX 书写，并用分隔符包裹：行内公式用 $...$，\
 独立成行的公式用 $$...$$。即使是单个符号（如希腊字母、向量、矩阵，例如 $\\alpha$、$\\boldsymbol{x}$）\
@@ -1620,6 +1627,41 @@ impl AppState {
         }
     }
 
+    /// Translates one short passage to Chinese (划词自动翻译), cached by
+    /// content hash so re-selecting the same sentence costs nothing.
+    pub async fn translate_text(&self, text: &str) -> Result<String, String> {
+        let endpoint = self.chat_endpoint()?;
+        self.translate_text_with(&endpoint, text).await
+    }
+
+    /// Same as [`Self::translate_text`] but against an explicit endpoint, which
+    /// keeps the cache + prompt path testable without provider plumbing.
+    pub async fn translate_text_with(&self, endpoint: &ChatEndpoint, text: &str) -> Result<String, String> {
+        let trimmed = text.trim();
+        let chars = trimmed.chars().count();
+        if chars < 2 {
+            return Err("没有选中文本".into());
+        }
+        if chars > 2000 {
+            return Err("选中的内容太长，请分段翻译".into());
+        }
+
+        let store = self.open_store()?;
+        let key = crate::derivation::fingerprint(trimmed.as_bytes());
+        if let Some(cached) = store.cached_translation(&key)? {
+            return Ok(cached);
+        }
+
+        let budget = ((chars as u32) * 2 + 200).clamp(400, 2000);
+        let raw = crate::llm::complete(endpoint, TRANSLATE_SYSTEM, &translation_prompt(trimmed), budget).await?;
+        let translated = raw.trim().trim_matches('"').trim().to_string();
+        if translated.is_empty() {
+            return Err("翻译结果为空".into());
+        }
+        store.store_translation(&key, trimmed, &translated, &endpoint.model)?;
+        Ok(translated)
+    }
+
     pub fn save_manual_override(&self, ov: &ManualOverride) -> Result<LlmConfig, String> {
         ov.validate_for_save()?;
         ov.save(&self.override_path())?;
@@ -3082,6 +3124,27 @@ mod tests {
         })
         .to_string();
         serde_json::json!({"content": [{"type": "text", "text": answer}]}).to_string()
+    }
+
+    #[tokio::test]
+    async fn translate_text_uses_the_cache_on_the_second_call() {
+        let (_dir, state) = paper_state();
+        let endpoint = ChatEndpoint {
+            base_url: spawn_mock_json_server(
+                r#"{"content":[{"type":"text","text":"滑动窗口注意力"}]}"#.to_string(),
+            )
+            .await,
+            auth_token: "token".into(),
+            model: "text-model".into(),
+            system: "system".into(),
+            vision: false,
+        };
+
+        let first = state.translate_text_with(&endpoint, "Sliding window attention").await.unwrap();
+        assert_eq!(first, "滑动窗口注意力");
+        // The mock only answers one request: a second call must come from cache.
+        let second = state.translate_text_with(&endpoint, "Sliding window attention").await.unwrap();
+        assert_eq!(second, "滑动窗口注意力");
     }
 
     #[tokio::test]

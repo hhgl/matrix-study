@@ -16,6 +16,7 @@ import { reportError, trace } from "../lib/frontendLog";
 import { createBoxSelectState } from "./PdfViewer.select";
 import type { Rect } from "../lib/pdfCoords";
 import type { Highlight } from "../api";
+import TranslationCard from "./TranslationCard.vue";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -27,12 +28,15 @@ const props = defineProps<{
   scale?: number;
   selectionMode?: boolean;
   highlights?: Highlight[];
+  /** Auto-translation of the current selection, rendered next to it. */
+  translation?: { status: "idle" | "loading" | "ready" | "error"; text: string };
 }>();
 const emit = defineEmits<{
   (e: "update:page", page: number): void;
   (e: "select", rect: Rect): void;
   (e: "selectCancel"): void;
   (e: "textAction", payload: { action: "explain" | "translate" | "ask"; text: string }): void;
+  (e: "textSelect", payload: { text: string; flipped: boolean }): void;
   (
     e: "highlight",
     payload: { text: string; rect: { x: number; y: number; width: number; height: number } },
@@ -142,6 +146,8 @@ function onTextMouseUp() {
       height: rect.height / layerH,
     },
   };
+  // Let the parent kick off the automatic translation next to the selection.
+  emit("textSelect", { text: textSel.value.text, flipped });
 }
 
 function saveHighlightFromSelection() {
@@ -159,6 +165,14 @@ function textAction(action: "explain" | "translate" | "ask") {
   textSel.value = null;
   window.getSelection()?.removeAllRanges();
 }
+
+const translationCardStyle = computed(() => {
+  const sel = textSel.value;
+  if (!sel) return {};
+  // Keep the card on the page: below the bar normally, above it near the bottom.
+  const top = sel.flipped ? Math.max(0, sel.top - 170) : sel.top + 34;
+  return { left: `${sel.left}px`, top: `${top}px` };
+});
 
 async function renderPage(pageNum: number) {
   if (!doc || !canvasRef.value) return;
@@ -374,6 +388,13 @@ onBeforeUnmount(() => {
           <button data-action="text-highlight" @mousedown.prevent @click="saveHighlightFromSelection">高亮</button>
           <button data-action="text-clear" @mousedown.prevent @click="textSel = null">✕</button>
         </div>
+        <div
+          v-if="textSel && translation && translation.status !== 'idle'"
+          class="translation-anchor"
+          :style="translationCardStyle"
+        >
+          <TranslationCard :status="translation.status" :text="translation.text" />
+        </div>
       <div
         v-if="selectionMode"
         ref="selectOverlayRef"
@@ -514,6 +535,11 @@ canvas {
 .text-layer ::selection {
   background: rgba(106, 166, 255, 0.45);
 }
+.translation-anchor {
+  position: absolute;
+  z-index: 4;
+}
+
 .text-actions {
   position: absolute;
   z-index: 8;

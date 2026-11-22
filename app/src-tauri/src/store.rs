@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -101,6 +101,7 @@ impl SessionStore {
             migrate_v5(&conn)?;
             migrate_v6(&conn)?;
             migrate_v7(&conn)?;
+            migrate_v8(&conn)?;
         } else if version == 1 {
             migrate_v2(&conn)?;
             migrate_v3(&conn)?;
@@ -108,26 +109,34 @@ impl SessionStore {
             migrate_v5(&conn)?;
             migrate_v6(&conn)?;
             migrate_v7(&conn)?;
+            migrate_v8(&conn)?;
         } else if version == 2 {
             migrate_v3(&conn)?;
             migrate_v4(&conn)?;
             migrate_v5(&conn)?;
             migrate_v6(&conn)?;
             migrate_v7(&conn)?;
+            migrate_v8(&conn)?;
         } else if version == 3 {
             migrate_v4(&conn)?;
             migrate_v5(&conn)?;
             migrate_v6(&conn)?;
             migrate_v7(&conn)?;
+            migrate_v8(&conn)?;
         } else if version == 4 {
             migrate_v5(&conn)?;
             migrate_v6(&conn)?;
             migrate_v7(&conn)?;
+            migrate_v8(&conn)?;
         } else if version == 5 {
             migrate_v6(&conn)?;
             migrate_v7(&conn)?;
+            migrate_v8(&conn)?;
         } else if version == 6 {
             migrate_v7(&conn)?;
+            migrate_v8(&conn)?;
+        } else if version == 7 {
+            migrate_v8(&conn)?;
         } else if version != SCHEMA_VERSION {
             return Err(format!(
                 "unsupported schema version {version} (expected {SCHEMA_VERSION})"
@@ -576,6 +585,40 @@ impl SessionStore {
 
     /// Used by tests and the upcoming session-list UI.
     #[allow(dead_code)]
+    // ── Translations (cache for 划词翻译) ────────────────────────────────
+    pub fn cached_translation(&self, id: &str) -> Result<Option<String>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT target FROM translations WHERE id = ?1")
+            .map_err(e)?;
+        let mut rows = stmt.query(rusqlite::params![id]).map_err(e)?;
+        match rows.next().map_err(e)? {
+            Some(row) => Ok(Some(row.get(0).map_err(e)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn store_translation(
+        &self,
+        id: &str,
+        source: &str,
+        target: &str,
+        model: &str,
+    ) -> Result<(), String> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO translations (id, source, target, model, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![id, source, target, model, now],
+            )
+            .map_err(e)?;
+        Ok(())
+    }
+
     // ── Highlights ───────────────────────────────────────────────────────
     pub fn insert_highlight(&self, highlight: &crate::highlight::Highlight) -> Result<(), String> {
         self.conn
@@ -694,6 +737,24 @@ fn next_stamp(conn: &Connection) -> Result<i64, String> {
 /// v5: captured video frames, analysed into structured derivations. Kept per
 /// course so switching packages does not mix them, and keyed by a content
 /// fingerprint so re-capturing the same frame reuses the previous answer.
+fn migrate_v8(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        r#"
+        BEGIN;
+        CREATE TABLE IF NOT EXISTS translations (
+          id TEXT PRIMARY KEY,
+          source TEXT NOT NULL,
+          target TEXT NOT NULL,
+          model TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        PRAGMA user_version = 8;
+        COMMIT;
+        "#,
+    )
+    .map_err(e)
+}
+
 fn migrate_v7(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         r#"

@@ -1872,6 +1872,12 @@ pub fn build_state(app: &AppHandle) -> Result<AppState, String> {
     AppState::with_course(course, library_path, app_data_dir, home)
 }
 
+/// 划词自动翻译：同一段文本只调用一次模型，之后走本地缓存。
+#[tauri::command]
+pub async fn translate_text(state: tauri::State<'_, AppState>, text: String) -> Result<String, String> {
+    state.translate_text(&text).await
+}
+
 #[tauri::command]
 pub fn list_highlights(
     state: tauri::State<'_, AppState>,

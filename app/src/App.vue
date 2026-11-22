@@ -19,7 +19,8 @@ import PaperInsightsPanel from "./components/PaperInsightsPanel.vue";
 import NotesPanel from "./components/NotesPanel.vue";
 import Divider from "./components/Divider.vue";
 import EpisodePicker from "./components/EpisodePicker.vue";
-import { paperInsights } from "./api";
+import { paperInsights, translateText } from "./api";
+import { looksChinese } from "./lib/textDetect";
 import type { Citation, Derivation, PaperSummary } from "./api";
 import ModelPicker from "./components/ModelPicker.vue";
 import CourseSwitcher from "./components/CourseSwitcher.vue";
@@ -284,6 +285,31 @@ async function loadPaperSummary(force = false) {
     paperSummaryError.value = e instanceof Error ? e.message : String(e);
   } finally {
     paperSummaryLoading.value = false;
+  }
+}
+
+// ── Auto-translate the selected passage ───────────────────────────────────
+type TranslationState = { status: "idle" | "loading" | "ready" | "error"; text: string };
+const selectionTranslation = ref<TranslationState>({ status: "idle", text: "" });
+let translationSeq = 0;
+
+/** Fires on every pdf.js text selection; shows the translation beside it. */
+async function onPdfTextSelect(payload: { text: string }) {
+  const text = payload.text.trim();
+  const seq = ++translationSeq;
+  if (text.length < 2 || looksChinese(text)) {
+    selectionTranslation.value = { status: "idle", text: "" };
+    return;
+  }
+  selectionTranslation.value = { status: "loading", text: "" };
+  try {
+    const translated = await translateText(text);
+    if (seq !== translationSeq) return; // a newer selection won the race
+    selectionTranslation.value = { status: "ready", text: translated };
+  } catch (err) {
+    if (seq !== translationSeq) return;
+    const message = err instanceof Error ? err.message : String(err);
+    selectionTranslation.value = { status: "error", text: message };
   }
 }
 
@@ -1135,7 +1161,9 @@ async function reloadLlm() {
             @select-cancel="onPdfSelectCancel"
             @text-action="onPdfTextAction"
             @highlight="onPdfHighlight"
+            @text-select="onPdfTextSelect"
             :highlights="pageHighlights"
+            :translation="selectionTranslation"
           />
           <div v-else class="placeholder">
             {{ pdfMissing ? "该课程没有 PDF 教材" : "PDF 加载中…" }}
