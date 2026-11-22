@@ -30,6 +30,9 @@ pub struct Course {
     /// PDF page = printed page + offset (calibration for jumping).
     #[serde(default)]
     pub page_offset: i64,
+    /// "" / "course" for lecture courses, "paper" for a single paper.
+    #[serde(default)]
+    pub kind: String,
 }
 
 impl Course {
@@ -42,6 +45,7 @@ impl Course {
             data_dir: None,
             transcript_dir: None,
             page_offset: 0,
+            kind: String::new(),
         }
     }
 

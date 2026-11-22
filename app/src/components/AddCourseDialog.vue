@@ -15,8 +15,12 @@ import {
   importOcw,
   cancelTask,
   onOcwProgress,
+  probePaper,
+  importPaper,
+  onPaperProgress,
   courseStatus,
   type BilibiliPreview,
+  type PaperPreview,
   type OcwCourse,
   type Course,
   type CourseScan,
@@ -99,6 +103,13 @@ const ocwTotal = ref(0);
 const ocwWithVideos = ref(true);
 const ocwTranscribe = ref(true);
 const ocwBilibili = ref("");
+
+const paperInput = ref("");
+const paperBase = ref("");
+const paperPreview = ref<PaperPreview | null>(null);
+const paperProbing = ref(false);
+const paperImporting = ref(false);
+const paperStage = ref("");
 const adding = ref(false);
 const error = ref("");
 
@@ -300,6 +311,50 @@ async function probeOcwCourse() {
     error.value = message(e);
   } finally {
     ocwProbing.value = false;
+  }
+}
+
+async function probePaperInfo() {
+  const input = paperInput.value.trim();
+  if (!input || paperProbing.value || paperImporting.value) return;
+  paperProbing.value = true;
+  error.value = "";
+  try {
+    paperPreview.value = await probePaper(input);
+  } catch (e) {
+    paperPreview.value = null;
+    error.value = message(e);
+  } finally {
+    paperProbing.value = false;
+  }
+}
+
+async function importPaperCourse() {
+  if (!paperPreview.value || paperImporting.value) return;
+  paperImporting.value = true;
+  cancelling.value = false;
+  error.value = "";
+  paperStage.value = "读取 arXiv 元数据…";
+  let stop: (() => void) | undefined;
+  try {
+    stop = await onPaperProgress((event) => {
+      paperStage.value = event.detail || event.stage;
+    });
+  } catch {
+    stop = undefined;
+  }
+  try {
+    const course = await importPaper(
+      paperInput.value.trim(),
+      paperBase.value.trim() || undefined,
+    );
+    paperStage.value = "";
+    await finishImport(course);
+  } catch (e) {
+    error.value = message(e);
+  } finally {
+    stop?.();
+    paperImporting.value = false;
   }
 }
 
@@ -563,6 +618,68 @@ async function submit() {
           下载完成后自动识别章节。需要本机已安装 <code>yt-dlp</code>（含字幕时优先用字幕分章）。
           仅用于个人学习，请勿传播下载内容。
         </p>
+      </section>
+
+      <section class="block">
+        <h3>从 arXiv 导入论文</h3>
+        <div class="row">
+          <input
+            v-model="paperInput"
+            type="text"
+            spellcheck="false"
+            placeholder="2310.06825 或 https://arxiv.org/abs/2310.06825"
+            data-role="paper-input"
+            :disabled="paperImporting"
+            @keydown.enter="probePaperInfo"
+          />
+          <button
+            type="button"
+            class="secondary"
+            :disabled="paperProbing || paperImporting"
+            data-action="probe-paper"
+            @click="probePaperInfo"
+          >
+            {{ paperProbing ? "读取中…" : "读取" }}
+          </button>
+        </div>
+        <div class="row">
+          <input
+            v-model="paperBase"
+            type="text"
+            spellcheck="false"
+            placeholder="保存位置（默认 ~/Documents/MatrixStudy-Papers）"
+            data-role="paper-base"
+            :disabled="paperImporting"
+          />
+        </div>
+        <div v-if="paperPreview" class="bili-preview" data-role="paper-preview">
+          <strong>{{ paperPreview.title }}</strong>
+          <span v-if="paperPreview.authors.length">
+            · {{ paperPreview.authors.slice(0, 3).join("、") }}{{ paperPreview.authors.length > 3 ? " 等" : "" }}
+          </span>
+          <span v-if="paperPreview.year">· {{ paperPreview.year }}</span>
+          <span>· {{ paperPreview.hasHtml ? "有 HTML 版（公式更准）" : "只有 PDF" }}</span>
+        </div>
+        <div class="row">
+          <button
+            type="button"
+            :disabled="!paperPreview || paperImporting"
+            data-action="import-paper"
+            @click="importPaperCourse"
+          >
+            {{ paperImporting ? "导入中…" : "导入论文" }}
+          </button>
+          <button
+            v-if="paperImporting"
+            type="button"
+            class="secondary"
+            data-action="cancel-import"
+            @click="stopImport"
+          >
+            {{ cancelling ? "取消中…" : "取消" }}
+          </button>
+        </div>
+        <p v-if="paperStage" class="hint" data-role="paper-progress">{{ paperStage }}</p>
       </section>
 
       <section class="block">

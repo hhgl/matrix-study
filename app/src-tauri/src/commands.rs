@@ -875,6 +875,7 @@ fn register_course(
     path: &std::path::Path,
     title: Option<String>,
     instructor: Option<String>,
+    kind: &str,
 ) -> Result<crate::courses::Course, String> {
     let scan = crate::courses::scan(path)?;
     if !scan.is_usable() {
@@ -888,6 +889,7 @@ fn register_course(
     }
     let mut course = crate::courses::Course::new(id, display_title, path.to_string_lossy().to_string());
     course.instructor = instructor;
+    course.kind = kind.to_string();
     let generated = !scan.has_index;
     let saved = state.add_course(course)?;
     allow_course_assets(app, &saved.path);
@@ -906,7 +908,7 @@ pub async fn add_course(
     title: Option<String>,
     instructor: Option<String>,
 ) -> Result<crate::courses::Course, String> {
-    register_course(&app, &state, std::path::Path::new(&path), title, instructor)
+    register_course(&app, &state, std::path::Path::new(&path), title, instructor, "")
 }
 
 /// Progress of a Bilibili import, mirrored to the frontend as `bilibili-progress`.
@@ -1079,7 +1081,7 @@ pub async fn import_bilibili(
             },
         },
     );
-    register_course(&app, &state, &dir, Some(target_title), None)
+    register_course(&app, &state, &dir, Some(target_title), None, "")
 }
 
 #[tauri::command]
@@ -1450,7 +1452,141 @@ pub async fn import_ocw(
         }),
     );
     let instructor = if kept.instructor.trim().is_empty() { None } else { Some(kept.instructor) };
-    register_course(&app, &state, &dir, Some(kept.title), instructor)
+    register_course(&app, &state, &dir, Some(kept.title), instructor, "")
+}
+
+
+/// Metadata shown in the "add paper" dialog before the import starts.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaperPreview {
+    pub arxiv_id: String,
+    pub title: String,
+    pub authors: Vec<String>,
+    #[serde(rename = "abstract")]
+    pub abstract_: String,
+    pub year: Option<u32>,
+    pub venue: String,
+    pub source_url: String,
+    pub has_html: bool,
+}
+
+impl From<crate::paper::PaperMeta> for PaperPreview {
+    fn from(meta: crate::paper::PaperMeta) -> Self {
+        PaperPreview {
+            arxiv_id: meta.arxiv_id,
+            title: meta.title,
+            authors: meta.authors,
+            abstract_: meta.abstract_,
+            year: meta.year,
+            venue: meta.venue,
+            source_url: meta.source_url,
+            has_html: meta.has_html,
+        }
+    }
+}
+
+fn paper_id_or_error(input: &str) -> Result<String, String> {
+    crate::paper::arxiv_id(input).ok_or_else(|| {
+        "无法识别 arXiv 编号：请粘贴 2310.06825 或 https://arxiv.org/abs/2310.06825".to_string()
+    })
+}
+
+/// Resolves an arXiv link/id into metadata for the preview card.
+#[tauri::command]
+pub async fn probe_paper(input: String) -> Result<PaperPreview, String> {
+    let id = paper_id_or_error(&input)?;
+    let client = crate::paper::client()?;
+    let page = crate::paper::fetch_text(&client, &format!("{}{id}", crate::paper::ABS_URL)).await?;
+    let mut meta = crate::paper::parse_abs_page(&page, &id)?;
+    meta.has_html = crate::paper::fetch_html(&client, &id).await?.is_some();
+    Ok(meta.into())
+}
+
+/// Downloads a paper (PDF + HTML rendering), builds the reading tree and adds
+/// it to the library as a course of `kind: "paper"`.
+#[tauri::command]
+pub async fn import_paper(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: String,
+    base_dir: Option<String>,
+) -> Result<crate::courses::Course, String> {
+    let id = paper_id_or_error(&input)?;
+    let progress = |stage: &str, detail: String| {
+        let _ = app.emit(
+            "paper-progress",
+            serde_json::json!({ "stage": stage, "detail": detail }),
+        );
+    };
+    progress("metadata", "正在读取 arXiv 元数据…".to_string());
+    let client = crate::paper::client()?;
+    let abs = crate::paper::fetch_text(&client, &format!("{}{id}", crate::paper::ABS_URL)).await?;
+    let mut meta = crate::paper::parse_abs_page(&abs, &id)?;
+    let html = crate::paper::fetch_html(&client, &id).await?;
+    meta.has_html = html.is_some();
+
+    let base = base_dir
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            dirs::document_dir()
+                .or_else(dirs::home_dir)
+                .unwrap_or_else(|| std::path::PathBuf::from("."))
+                .join("MatrixStudy-Papers")
+        });
+    let dir = base.join(crate::bilibili::sanitize_folder(&meta.title));
+    std::fs::create_dir_all(dir.join("data")).map_err(|e| format!("无法创建论文目录：{e}"))?;
+
+    progress("pdf", "正在下载 PDF…".to_string());
+    let pdf_path = dir.join(crate::paper::PDF_FILE);
+    crate::paper::download_pdf(&client, &id, &pdf_path).await?;
+
+    progress("text", "正在抽取页面文字…".to_string());
+    let extract_path = pdf_path.clone();
+    let pages = tauri::async_runtime::spawn_blocking(move || crate::paper::pdf_page_texts(&extract_path))
+        .await
+        .map_err(|e| format!("解析 PDF 失败：{e}"))??;
+
+    progress(
+        "index",
+        format!("正在整理 {} 页正文…", pages.len()),
+    );
+    let (index, sections) = crate::paper::compose(&mut meta, html.as_deref(), &pages);
+    std::fs::write(
+        dir.join("data").join("index.json"),
+        serde_json::to_string_pretty(&index).map_err(|e| format!("无法生成索引：{e}"))?,
+    )
+    .map_err(|e| format!("无法写入索引：{e}"))?;
+    crate::paper::write_text(&dir.join("data"), &sections)?;
+    crate::paper::write_meta(&dir.join("data"), &meta)?;
+    std::fs::write(
+        dir.join(crate::courses::COURSE_FILE),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "title": meta.title,
+            "instructor": meta.authors.join(", "),
+            "source": meta.source_url,
+            "kind": "paper",
+        }))
+        .map_err(|e| format!("无法生成论文信息：{e}"))?,
+    )
+    .map_err(|e| format!("无法写入论文信息：{e}"))?;
+
+    progress(
+        "register",
+        format!(
+            "{} 章 / {} 节，{} 页{}",
+            index.chapters.len(),
+            index.chapters.iter().map(|c| c.sections.len()).sum::<usize>(),
+            pages.len(),
+            if meta.has_html { "" } else { "（无 HTML 版，按页分节）" }
+        ),
+    );
+    let instructor = if meta.authors.is_empty() {
+        None
+    } else {
+        Some(meta.authors.join(", "))
+    };
+    register_course(&app, &state, &dir, Some(meta.title.clone()), instructor, "paper")
 }
 
 /// Asks the running long task (course import / Whisper transcription) to stop.

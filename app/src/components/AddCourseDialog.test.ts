@@ -45,6 +45,20 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
 }));
 
 const listCourses = vi.fn();
+const probePaper = vi.fn();
+const importPaper = vi.fn();
+const onPaperProgress = vi.fn();
+
+const PAPER = {
+  arxivId: "2310.06825",
+  title: "Mistral 7B",
+  authors: ["Jiang, Albert Q.", "Sablayre", "Mensch, Arthur", "Bamford, Chris"],
+  abstract: "We introduce Mistral 7B.",
+  year: 2023,
+  venue: "",
+  sourceUrl: "https://arxiv.org/abs/2310.06825",
+  hasHtml: true,
+};
 
 const PREVIEW = {
   title: "矩阵论 2022 春",
@@ -90,6 +104,9 @@ vi.mock("../api", async (importOriginal) => {
     importOcw: (...a: unknown[]) => importOcw(...a),
     onOcwProgress: (...a: unknown[]) => onOcwProgress(...a),
     cancelTask: (...a: unknown[]) => cancelTask(...a),
+    probePaper: (...a: unknown[]) => probePaper(...a),
+    importPaper: (...a: unknown[]) => importPaper(...a),
+    onPaperProgress: (...a: unknown[]) => onPaperProgress(...a),
   };
 });
 
@@ -99,6 +116,9 @@ beforeEach(() => {
   pinia = createPinia();
   setActivePinia(pinia);
   localStorage.clear();
+  probePaper.mockReset().mockResolvedValue(PAPER);
+  importPaper.mockReset().mockResolvedValue({ ...COURSE, id: "paper-1", title: "Mistral 7B", kind: "paper" });
+  onPaperProgress.mockReset().mockResolvedValue(() => {});
   openFolder.mockReset().mockResolvedValue("/media/physics");
   listCourses.mockReset().mockResolvedValue({ activeCourseId: "", courses: [] });
   scanCourse.mockReset().mockResolvedValue(SCAN);
@@ -434,5 +454,34 @@ describe("AddCourseDialog", () => {
     const warnings = w.find('[data-role="summary-warnings"]').text();
     expect(warnings).toContain("9/14");
     expect(warnings).toContain("没有教材 PDF");
+  });
+
+  it("previews an arXiv paper before importing it", async () => {
+    const w = mountDialog();
+    await w.find("[data-role='paper-input']").setValue("2310.06825");
+    await w.find("[data-action='probe-paper']").trigger("click");
+    await flushPromises();
+
+    expect(probePaper).toHaveBeenCalledWith("2310.06825");
+    const preview = w.find("[data-role='paper-preview']");
+    expect(preview.text()).toContain("Mistral 7B");
+    expect(preview.text()).toContain("2023");
+    expect(preview.text()).toContain("HTML");
+  });
+
+  it("imports a paper with the chosen folder", async () => {
+    const w = mountDialog();
+    await w.find("[data-role='paper-input']").setValue("https://arxiv.org/abs/2310.06825");
+    await w.find("[data-action='probe-paper']").trigger("click");
+    await flushPromises();
+    await w.find("[data-role='paper-base']").setValue("/papers");
+    await w.find("[data-action='import-paper']").trigger("click");
+    await flushPromises();
+
+    expect(importPaper).toHaveBeenCalledWith(
+      "https://arxiv.org/abs/2310.06825",
+      "/papers",
+    );
+    expect(w.find('[data-role="import-summary"]').exists()).toBe(true);
   });
 });

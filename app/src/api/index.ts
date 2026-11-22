@@ -45,6 +45,8 @@ export interface ChatRequest {
 /** One course package: its own videos, PDF, transcripts and index. */
 export interface Course {
   id: string;
+  /** "" / "course" for lectures, "paper" for a single paper. */
+  kind?: string;
   title: string;
   instructor: string;
   path: string;
@@ -523,4 +525,35 @@ export async function onDubProgress(
 /** 已经生成过中文配音的讲次（持久化在课程目录的 dubbed/ 里）。 */
 export function listDubbed(courseId?: string | null): Promise<string[]> {
   return invoke<string[]>("list_dubbed", { courseId: courseId ?? null });
+}
+
+/** arXiv paper metadata, shown before importing. */
+export interface PaperPreview {
+  arxivId: string;
+  title: string;
+  authors: string[];
+  abstract: string;
+  year?: number | null;
+  venue: string;
+  sourceUrl: string;
+  hasHtml: boolean;
+}
+
+export interface PaperProgress {
+  stage: string;
+  detail: string;
+}
+
+export function probePaper(input: string): Promise<PaperPreview> {
+  return invoke<PaperPreview>("probe_paper", { input });
+}
+
+export function importPaper(input: string, baseDir?: string): Promise<Course> {
+  return invoke<Course>("import_paper", { input, baseDir: baseDir || null });
+}
+
+export function onPaperProgress(
+  handler: (event: PaperProgress) => void,
+): Promise<UnlistenFn> {
+  return listen<PaperProgress>("paper-progress", (event) => handler(event.payload));
 }

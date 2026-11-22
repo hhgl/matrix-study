@@ -125,7 +125,10 @@ onBeforeUnmount(() => {
         >
           <span class="check">{{ course.id === store.activeCourseId ? "✓" : "" }}</span>
           <span class="option-body">
-            <span class="option-name">{{ course.title }}</span>
+            <span class="option-name">
+              <span v-if="course.kind === 'paper'" class="kind-badge" title="论文">📄</span>
+              {{ course.title }}
+            </span>
             <span class="option-path">{{ course.path }}</span>
             <span
               v-if="statusLine(course.id)"
@@ -264,6 +267,10 @@ onBeforeUnmount(() => {
   flex-direction: column;
   min-width: 0;
 }
+.kind-badge {
+  margin-right: 2px;
+}
+
 .option-name {
   font-size: 12px;
 }

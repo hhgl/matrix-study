@@ -251,6 +251,12 @@ async function captureVideoFrame() {
 // frames. Both stay mounted (v-show) so switching back does not reload the
 // PDF or lose scroll state.
 const centerTab = ref<"pdf" | "derivations">("pdf");
+
+/// Papers have no video pane: the center column takes the whole width.
+const isPaper = computed(() => (courses.active?.kind ?? "") === "paper");
+watch(isPaper, (paper) => {
+  if (paper) centerTab.value = "pdf";
+});
 // Fullscreen chat hides the three panes and lets the Q&A area take the window.
 const chatFullscreen = ref(false);
 
@@ -888,13 +894,14 @@ async function reloadLlm() {
       class="workspace"
       :class="{ 'chat-fullscreen': chatFullscreen }"
     >
-      <div ref="panesRef" class="panes">
+      <div ref="panesRef" class="panes" :class="{ 'paper-mode': isPaper }">
         <aside
           class="pane left"
           :style="{ width: layout.leftWidth.value + 'px' }"
         >
           <IndexTree
             :active-section="linkage.activeSection"
+            :plain-numbers="isPaper"
             @select="onSelectSection"
             @select-episode="onSelectReviewEpisode"
           />
@@ -907,7 +914,11 @@ async function reloadLlm() {
 
         <main
           class="pane center"
-          :style="{ width: layout.centerWidth.value + 'px' }"
+          :style="
+            isPaper
+              ? { flex: '1 1 auto', width: 'auto' }
+              : { width: layout.centerWidth.value + 'px' }
+          "
         >
           <div class="pane-tabs" role="tablist">
             <button
@@ -918,9 +929,10 @@ async function reloadLlm() {
               :aria-selected="centerTab === 'pdf'"
               @click="centerTab = 'pdf'"
             >
-              教材
+              {{ isPaper ? "论文" : "教材" }}
             </button>
             <button
+              v-if="!isPaper"
               type="button"
               role="tab"
               data-tab="derivations"
@@ -1001,11 +1013,13 @@ async function reloadLlm() {
         </main>
 
         <Divider
+          v-if="!isPaper"
           pane="right"
           :layout="layout"
           :container-size="layout.containerWidth.value"
         />
         <section
+          v-if="!isPaper"
           class="pane right"
           :style="{ width: layout.rightWidth.value + 'px' }"
         >

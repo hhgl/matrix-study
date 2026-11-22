@@ -1,0 +1,1238 @@
+//! Papers as first-class reading material.
+//!
+//! A paper is stored as a course of `kind: "paper"`: the PDF is read with the
+//! normal viewer, while the chapter tree and the retrieval chunks come from the
+//! arXiv HTML rendering (LaTeXML), which keeps section structure and LaTeX.
+//!
+//! This module holds the pure parts — arXiv id parsing, the abs-page metadata
+//! parser, the HTML section extractor, page alignment and index/chunk building —
+//! so they can be tested without network access.
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::models::{Chapter, Index, Section, TextbookInfo};
+use crate::retrieval::Chunk;
+
+pub const ABS_URL: &str = "https://arxiv.org/abs/";
+pub const PDF_URL: &str = "https://arxiv.org/pdf/";
+pub const HTML_URL: &str = "https://arxiv.org/html/";
+
+/// Metadata file inside `data/` (self-contained with the course folder).
+pub const META_FILE: &str = "paper.json";
+/// Section texts used to build retrieval chunks (derived, regenerable).
+pub const TEXT_FILE: &str = "paper_text.json";
+/// The readable PDF.
+pub const PDF_FILE: &str = "paper.pdf";
+
+/// Chunk sizing: small enough for bm25 precision, large enough for context.
+pub const CHUNK_MIN_CHARS: usize = 320;
+pub const CHUNK_MAX_CHARS: usize = 900;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaperMeta {
+    #[serde(default)]
+    pub arxiv_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub authors: Vec<String>,
+    #[serde(default, rename = "abstract")]
+    pub abstract_: String,
+    #[serde(default)]
+    pub year: Option<u32>,
+    #[serde(default)]
+    pub venue: String,
+    #[serde(default)]
+    pub source_url: String,
+    /// arXiv ships an HTML rendering for most papers since 2023-12.
+    #[serde(default)]
+    pub has_html: bool,
+}
+
+/// One extracted section (or subsection) of the HTML rendering.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SectionText {
+    #[serde(default)]
+    pub number: String,
+    pub title: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub page: i64,
+}
+
+/// Pulls an arXiv id out of a bare id, an `arXiv:` prefix or any arxiv.org URL.
+pub fn arxiv_id(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut candidate = trimmed.to_string();
+    for marker in ["arxiv.org/abs/", "arxiv.org/pdf/", "arxiv.org/html/"] {
+        if let Some(pos) = candidate.find(marker) {
+            candidate = candidate[pos + marker.len()..].to_string();
+            break;
+        }
+    }
+    // Drop query/fragment and a trailing ".pdf".
+    if let Some(pos) = candidate.find(['?', '#']) {
+        candidate.truncate(pos);
+    }
+    let candidate = candidate.trim_end_matches('/');
+    let candidate = candidate.strip_suffix(".pdf").unwrap_or(candidate);
+    let candidate = candidate.strip_prefix("arXiv:").unwrap_or(candidate);
+    let candidate = candidate.trim();
+    if candidate.is_empty() {
+        return None;
+    }
+    if is_arxiv_id(candidate) {
+        Some(candidate.to_string())
+    } else {
+        None
+    }
+}
+
+/// `2310.06825`, `2310.06825v2`, `cs/0601001`, `math.GT/0309136`.
+pub fn is_arxiv_id(id: &str) -> bool {
+    let (base, version) = match id.rfind('v') {
+        Some(pos) if id[pos + 1..].chars().all(|c| c.is_ascii_digit()) && pos + 1 < id.len() => {
+            (&id[..pos], Some(&id[pos + 1..]))
+        }
+        _ => (id, None),
+    };
+    if let Some(v) = version {
+        if v.is_empty() || v.len() > 4 {
+            return false;
+        }
+    }
+    let modern = {
+        let mut parts = base.split('.');
+        match (parts.next(), parts.next(), parts.next()) {
+            (Some(a), Some(b), None) => {
+                a.len() == 4
+                    && a.chars().all(|c| c.is_ascii_digit())
+                    && (b.len() == 4 || b.len() == 5)
+                    && b.chars().all(|c| c.is_ascii_digit())
+            }
+            _ => false,
+        }
+    };
+    if modern {
+        return true;
+    }
+    // Legacy: archive[.SUBJ]/YYMMNNN
+    let Some((archive, number)) = base.split_once('/') else {
+        return false;
+    };
+    !archive.is_empty()
+        && archive
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+        && number.len() == 7
+        && number.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Decodes the handful of entities that show up in paper pages.
+fn decode_entities(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find('&') {
+        out.push_str(&rest[..pos]);
+        rest = &rest[pos..];
+        let Some(end) = rest.find(';') else {
+            out.push_str(rest);
+            return out;
+        };
+        if end > 10 {
+            out.push('&');
+            rest = &rest[1..];
+            continue;
+        }
+        let entity = &rest[1..end];
+        let decoded = match entity {
+            "amp" => Some("&"),
+            "lt" => Some("<"),
+            "gt" => Some(">"),
+            "quot" => Some("\""),
+            "apos" => Some("'"),
+            "nbsp" => Some(" "),
+            "mdash" => Some("—"),
+            "ndash" => Some("–"),
+            "hellip" => Some("…"),
+            _ => None,
+        };
+        if let Some(text) = decoded {
+            out.push_str(text);
+        } else if let Some(num) = entity.strip_prefix('#') {
+            let code = if let Some(hex) = num.strip_prefix(['x', 'X']) {
+                u32::from_str_radix(hex, 16).ok()
+            } else {
+                num.parse::<u32>().ok()
+            };
+            match code.and_then(char::from_u32) {
+                Some(c) => out.push(c),
+                None => out.push(' '),
+            }
+        } else {
+            out.push(' ');
+        }
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Reads the `alttext` of the opening `<math …>` tag (LaTeXML keeps LaTeX here).
+fn math_alttext(tag: &str) -> Option<String> {
+    let mut rest = tag;
+    let pos = rest.find("alttext=\"")?;
+    rest = &rest[pos + "alttext=\"".len()..];
+    let mut out = String::new();
+    let mut escaped = false;
+    for ch in rest.chars() {
+        if escaped {
+            out.push(ch);
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '"' => break,
+            other => out.push(other),
+        }
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// Very small HTML-to-text pass: keeps math as `$…$`, turns block tags into
+/// newlines, drops scripts/styles and collapses whitespace.
+pub fn html_to_text(html: &str) -> String {
+    let mut out = String::with_capacity(html.len() / 2);
+    let lower = html.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut i = 0usize;
+    while i < html.len() {
+        let Some(open) = bytes[i..].iter().position(|b| *b == b'<') else {
+            out.push_str(&decode_entities(&html[i..]));
+            break;
+        };
+        let open = i + open;
+        if open > i {
+            out.push_str(&decode_entities(&html[i..open]));
+        }
+        let Some(close_rel) = bytes[open..].iter().position(|b| *b == b'>') else {
+            break;
+        };
+        let close = open + close_rel;
+        let tag = &html[open + 1..close];
+        let tag_lower = &lower[open + 1..close];
+        let tag_trimmed = tag_lower.trim_start();
+        let name: String = tag_trimmed
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '/')
+            .collect();
+        let name = name.trim_start_matches('/').to_string();
+        let closing = tag_trimmed.starts_with('/');
+
+        if !closing && (name == "script" || name == "style" || name == "nav" || name == "head") {
+            let closing_tag = format!("</{}", name);
+            match lower[close..].find(&closing_tag) {
+                Some(rel) => {
+                    let after_open = close + rel;
+                    match bytes[after_open..].iter().position(|b| *b == b'>') {
+                        Some(rel2) => i = after_open + rel2 + 1,
+                        None => i = html.len(),
+                    }
+                    continue;
+                }
+                None => break,
+            }
+        }
+        if name == "math" && !closing {
+            if let Some(alt) = math_alttext(tag) {
+                out.push_str(&format!(" ${}$ ", alt.replace('\n', " ")));
+            }
+            // Skip the rendered body, it is mostly duplicated glyphs.
+            match lower[close..].find("</math>") {
+                Some(rel) => i = close + rel + "</math>".len(),
+                None => i = close + 1,
+            }
+            continue;
+        }
+        if matches!(
+            name.as_str(),
+            "p" | "div"
+                | "br"
+                | "li"
+                | "tr"
+                | "td"
+                | "th"
+                | "h1"
+                | "h2"
+                | "h3"
+                | "h4"
+                | "h5"
+                | "h6"
+                | "section"
+                | "figcaption"
+                | "blockquote"
+                | "ul"
+                | "ol"
+                | "table"
+        ) {
+            out.push('\n');
+            if !closing && (name == "li" || name == "td" || name == "th") {
+                out.push(' ');
+            }
+        }
+        i = close + 1;
+    }
+    tidy_lines(&out)
+}
+
+fn tidy_lines(raw: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for line in raw.replace('\r', "\n").split('\n') {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Join accidental hard wraps: LaTeXML already emits one line per block.
+        if let Some(last) = lines.last_mut() {
+            if last.len() < 60 && !last.ends_with(['。', '.', '!', '?', ':']) {
+                last.push(' ');
+                last.push_str(trimmed);
+                continue;
+            }
+        }
+        lines.push(trimmed.to_string());
+    }
+    lines.join("\n")
+}
+
+/// Matches a heading like `<h2 class="ltx_title ltx_title_section">`.
+fn heading_level(lower_tag_name: &str) -> Option<usize> {
+    match lower_tag_name {
+        "h2" => Some(1),
+        "h3" => Some(2),
+        "h4" => Some(3),
+        _ => None,
+    }
+}
+
+/// Extracts `(level, title)` for every LaTeXML heading with its position.
+fn headings(html: &str) -> Vec<(usize, usize, String)> {
+    let lower = html.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut from = 0usize;
+    while let Some(rel) = lower[from..].find("ltx_title") {
+        let pos = from + rel;
+        // Walk back to the tag that carries this class.
+        let Some(open_rel) = lower[..pos].rfind('<') else {
+            break;
+        };
+        let tag_end = match lower[open_rel..].find('>') {
+            Some(e) => open_rel + e,
+            None => break,
+        };
+        let tag = &lower[open_rel + 1..tag_end];
+        let name: String = tag.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+        if let Some(level) = heading_level(&name) {
+            let body_start = tag_end + 1;
+            let close_tag = format!("</{name}>");
+            if let Some(rel_close) = lower[body_start..].find(&close_tag) {
+                let body_end = body_start + rel_close;
+                let title = tidy_lines(&strip_tags(&html[body_start..body_end]));
+                let title = title.replace('\n', " ");
+                if !title.is_empty() {
+                    out.push((level, open_rel, title));
+                }
+                from = body_end + close_tag.len();
+                continue;
+            }
+        }
+        from = pos + 1;
+    }
+    out
+}
+
+fn strip_tags(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            other if !in_tag => out.push(other),
+            _ => {}
+        }
+    }
+    decode_entities(&out)
+}
+
+/// Splits a heading like `2.1 Model architecture` into (`2.1`, `Model architecture`).
+pub fn split_number(title: &str) -> (String, String) {
+    let mut number = String::new();
+    for ch in title.chars() {
+        if ch.is_ascii_digit() || ch == '.' || ch == '-' {
+            number.push(ch);
+        } else {
+            break;
+        }
+    }
+    let number = number.trim_end_matches(['.', '-']).to_string();
+    let rest = title[number.len().min(title.len())..]
+        .trim_start_matches(['.', '-', ' '])
+        .to_string();
+    if number.is_empty() {
+        (String::new(), title.trim().to_string())
+    } else {
+        (number, rest)
+    }
+}
+
+/// Section list from the HTML rendering, with the abstract first.
+pub fn parse_sections(html: &str) -> Vec<SectionText> {
+    let mut out: Vec<SectionText> = Vec::new();
+    let lower = html.to_ascii_lowercase();
+    if let Some(rel) = lower.find("ltx_abstract") {
+        let start = lower[rel..].find('>').map(|e| rel + e + 1).unwrap_or(rel);
+        let end = lower[start..]
+            .find("ltx_section")
+            .map(|p| start + p)
+            .unwrap_or(html.len());
+        let body = tidy_lines(&html_to_text(&html[start..end]));
+        if !body.is_empty() {
+            out.push(SectionText {
+                number: String::new(),
+                title: "Abstract".to_string(),
+                text: strip_abstract_label(&body),
+                page: 1,
+            });
+        }
+    }
+    let heads = headings(html);
+    for (idx, (level, pos, title)) in heads.iter().enumerate() {
+        if *level > 2 {
+            continue;
+        }
+        let body_start = lower[*pos..].find('>').map(|e| pos + e + 1).unwrap_or(*pos);
+        let body_end = heads
+            .iter()
+            .skip(idx + 1)
+            .find(|(next_level, _, _)| *next_level <= *level)
+            .map(|(_, next_pos, _)| *next_pos)
+            .unwrap_or(html.len());
+        let text = if body_end > body_start {
+            tidy_lines(&html_to_text(&html[body_start..body_end]))
+        } else {
+            String::new()
+        };
+        let (number, cleaned) = split_number(title);
+        out.push(SectionText {
+            number,
+            title: cleaned,
+            text,
+            page: 0,
+        });
+    }
+    out
+}
+
+fn normalize_title(title: &str) -> String {
+    let (_, rest) = split_number(title);
+    let mut out = String::new();
+    for ch in rest.chars() {
+        if ch.is_alphanumeric() {
+            for c in ch.to_lowercase() {
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
+fn normalize_page(page: &str) -> String {
+    let mut out = String::new();
+    for ch in page.chars() {
+        if ch.is_alphanumeric() {
+            for c in ch.to_lowercase() {
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// Finds the first page (1-based) that contains each section heading.
+///
+/// Returns one entry per section, interpolating when a heading cannot be found
+/// (`None` before the fill). Pages never go backwards.
+pub fn align_pages(pages: &[String], sections: &[SectionText]) -> Vec<Option<i64>> {
+    let normalized: Vec<String> = pages.iter().map(|p| normalize_page(p)).collect();
+    let mut out: Vec<Option<i64>> = Vec::with_capacity(sections.len());
+    let mut cursor = 0usize;
+    for section in sections {
+        let needle = normalize_title(&section.title);
+        if needle.len() < 6 || normalized.is_empty() {
+            out.push(None);
+            continue;
+        }
+        let mut found = None;
+        for (idx, page) in normalized.iter().enumerate().skip(cursor) {
+            if page.contains(&needle) {
+                found = Some((idx + 1) as i64);
+                cursor = idx;
+                break;
+            }
+        }
+        out.push(found);
+    }
+    fill_gaps(&mut out, pages.len() as i64);
+    out
+}
+
+/// Interpolates missing anchors and clamps everything into `1..=page_count`.
+fn fill_gaps(pages: &mut [Option<i64>], page_count: i64) {
+    let count = pages.len();
+    let mut idx = 0usize;
+    while idx < count {
+        if pages[idx].is_some() {
+            idx += 1;
+            continue;
+        }
+        let prev = pages[..idx].iter().rev().flatten().next().copied();
+        let next_idx = pages[idx..].iter().position(|p| p.is_some()).map(|p| idx + p);
+        let next = next_idx.and_then(|p| pages[p]);
+        let value = match (prev, next) {
+            (Some(a), Some(b)) => {
+                let span = (next_idx.unwrap_or(idx) - idx + 1) as i64;
+                a + ((b - a) * (1)).div_euclid(span.max(1))
+            }
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => 1,
+        };
+        pages[idx] = Some(value);
+        idx += 1;
+    }
+    let mut last = 1i64;
+    for slot in pages.iter_mut() {
+        let value = slot.unwrap_or(last).clamp(1, page_count.max(1));
+        let value = value.max(last);
+        *slot = Some(value);
+        last = value;
+    }
+}
+
+/// Chapter tree for the viewer: one chapter per top-level section.
+pub fn build_index(meta: &PaperMeta, sections: &[SectionText]) -> Index {
+    let mut chapters: Vec<Chapter> = Vec::new();
+    let mut chapter_pages: Vec<i64> = Vec::new();
+    for section in sections {
+        let page = section.page.max(1);
+        let (number, title) = if section.number.is_empty() {
+            (String::new(), section.title.clone())
+        } else {
+            split_number(&format!("{} {}", section.number, section.title))
+        };
+        let depth = number.matches('.').count();
+        if depth == 0 {
+            chapters.push(Chapter {
+                number: number.clone(),
+                title: title.clone(),
+                sections: Vec::new(),
+            });
+            chapter_pages.push(page);
+            continue;
+        }
+        if chapters.is_empty() {
+            chapters.push(Chapter {
+                number: number.split('.').next().unwrap_or_default().to_string(),
+                title: "论文".to_string(),
+                sections: Vec::new(),
+            });
+            chapter_pages.push(page);
+        }
+        if let Some(chapter) = chapters.last_mut() {
+            chapter.sections.push(Section {
+                number,
+                title,
+                book_page: page,
+                pdf_page: page,
+                pages: Default::default(),
+            });
+        }
+    }
+    // Top-level sections without subsections still need one clickable row.
+    for (idx, chapter) in chapters.iter_mut().enumerate() {
+        if chapter.sections.is_empty() {
+            let page = chapter_pages.get(idx).copied().unwrap_or(1);
+            chapter.sections.push(Section {
+                number: chapter.number.clone(),
+                title: chapter.title.clone(),
+                book_page: page,
+                pdf_page: page,
+                pages: Default::default(),
+            });
+        }
+    }
+    Index {
+        textbook: TextbookInfo {
+            title: meta.title.clone(),
+            author: meta.authors.join(", "),
+            pdf_file: PDF_FILE.to_string(),
+            page_offset: 0,
+        },
+        textbooks: Vec::new(),
+        chapters,
+        episodes: Vec::new(),
+    }
+}
+
+/// Splits `text` into chunks of at most `max` characters on sentence bounds.
+pub fn split_text(text: &str, max: usize, min: usize) -> Vec<String> {
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    for line in text.lines() {
+        let mut rest = line.trim();
+        while !rest.is_empty() {
+            let take = rest.len().min(max.saturating_sub(current.len()).max(min));
+            let boundary = rest[..take]
+                .char_indices()
+                .rev()
+                .find(|(_, c)| matches!(c, '。' | '！' | '？' | '.' | '!' | '?' | ';' | '；'))
+                .map(|(i, c)| i + c.len_utf8())
+                .filter(|b| *b >= min)
+                .unwrap_or(take);
+            let boundary = rest
+                .char_indices()
+                .nth(boundary.min(rest.len().saturating_sub(1)))
+                .map(|(i, _)| i)
+                .filter(|i| *i > 0)
+                .unwrap_or(boundary);
+            if !current.is_empty() && current.len() + boundary > max {
+                chunks.push(std::mem::take(&mut current));
+            }
+            current.push_str(&rest[..boundary]);
+            current.push(' ');
+            rest = rest[boundary..].trim_start();
+        }
+    }
+    if !current.trim().is_empty() {
+        chunks.push(current);
+    }
+    chunks
+        .into_iter()
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty())
+        .collect()
+}
+
+/// Retrieval chunks for a paper: one or more per section, anchored to its page.
+pub fn chunks_from_sections(sections: &[SectionText]) -> Vec<Chunk> {
+    let mut out = Vec::new();
+    for section in sections {
+        let text = section.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let label = if section.number.is_empty() {
+            section.title.clone()
+        } else {
+            format!("{} {}", section.number, section.title)
+        };
+        for part in split_text(text, CHUNK_MAX_CHARS, CHUNK_MIN_CHARS) {
+            out.push(Chunk {
+                episode_id: String::new(),
+                t_start: 0.0,
+                t_end: 0.0,
+                section: if section.number.is_empty() {
+                    Some(section.title.clone())
+                } else {
+                    Some(section.number.clone())
+                },
+                pdf_page: Some(section.page.max(1)),
+                text: format!("{label}\n{part}"),
+            });
+        }
+    }
+    out
+}
+
+pub fn write_meta(dir: &Path, meta: &PaperMeta) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(meta).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join(META_FILE), json).map_err(|e| format!("无法写入 paper.json: {e}"))
+}
+
+pub fn read_meta(dir: &Path) -> Option<PaperMeta> {
+    let raw = std::fs::read_to_string(dir.join(META_FILE)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PaperText {
+    #[serde(default)]
+    pub sections: Vec<SectionText>,
+}
+
+pub fn write_text(dir: &Path, sections: &[SectionText]) -> Result<(), String> {
+    let json = serde_json::to_string(&PaperText {
+        sections: sections.to_vec(),
+    })
+    .map_err(|e| e.to_string())?;
+    std::fs::write(dir.join(TEXT_FILE), json).map_err(|e| format!("无法写入 paper_text.json: {e}"))
+}
+
+/// Chunks read back from `paper_text.json` (used by the course indexer).
+pub fn chunks_from_dir(dir: &Path) -> Vec<Chunk> {
+    let Ok(raw) = std::fs::read_to_string(dir.join(TEXT_FILE)) else {
+        return Vec::new();
+    };
+    let Ok(text) = serde_json::from_str::<PaperText>(&raw) else {
+        return Vec::new();
+    };
+    chunks_from_sections(&text.sections)
+}
+
+/// Metadata + page count for the UI's course status line.
+pub fn describe(dir: &Path) -> Option<(PaperMeta, usize)> {
+    let meta = read_meta(dir)?;
+    let sections = std::fs::read_to_string(dir.join(TEXT_FILE))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<PaperText>(&raw).ok())
+        .map(|text| text.sections.len())
+        .unwrap_or(0);
+    Some((meta, sections))
+}
+
+// ---------------------------------------------------------------- network & io
+
+/// HTTP client for arXiv. Honours `MATRIXSTUDY_PROXY` (e.g. a local proxy) so
+/// networks where arxiv.org is only reachable through a proxy keep working.
+pub fn client() -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
+        .user_agent("MatrixStudy/0.1 (paper reader; +https://github.com/hhgl/matrix-study)")
+        .timeout(std::time::Duration::from_secs(120));
+    if let Ok(proxy) = std::env::var("MATRIXSTUDY_PROXY") {
+        let proxy = proxy.trim();
+        if !proxy.is_empty() {
+            builder = builder
+                .proxy(reqwest::Proxy::all(proxy).map_err(|e| format!("代理地址无效：{e}"))?);
+        }
+    }
+    builder.build().map_err(|e| e.to_string())
+}
+
+pub async fn fetch_text(client: &reqwest::Client, url: &str) -> Result<String, String> {
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("请求 {url} 失败：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("{url} 返回 HTTP {}", resp.status()));
+    }
+    resp.text().await.map_err(|e| format!("读取 {url} 失败：{e}"))
+}
+
+/// Fetches the LaTeXML rendering, when arXiv has one for this paper.
+pub async fn fetch_html(
+    client: &reqwest::Client,
+    id: &str,
+) -> Result<Option<String>, String> {
+    let url = format!("{HTML_URL}{id}");
+    match client.get(&url).send().await {
+        Ok(resp) if resp.status().is_success() => {
+            let body = resp.text().await.map_err(|e| e.to_string())?;
+            if body.contains("ltx_section") || body.contains("ltx_abstract") {
+                Ok(Some(body))
+            } else {
+                Ok(None)
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Fetches PDF bytes, rejecting anything that is not actually a PDF.
+pub async fn fetch_pdf(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("下载 PDF 失败：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("下载 PDF 失败：HTTP {}", resp.status()));
+    }
+    let bytes = resp.bytes().await.map_err(|e| format!("读取 PDF 失败：{e}"))?;
+    if !bytes.starts_with(b"%PDF-") {
+        return Err("arXiv 返回的不是 PDF（可能需要验证，或该论文没有公开 PDF）".to_string());
+    }
+    Ok(bytes.to_vec())
+}
+
+/// Writes verified PDF bytes to disk.
+pub fn save_pdf(bytes: &[u8], dest: &Path) -> Result<u64, String> {
+    if !bytes.starts_with(b"%PDF-") {
+        return Err("不是有效的 PDF".to_string());
+    }
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("无法创建目录：{e}"))?;
+    }
+    std::fs::write(dest, bytes).map_err(|e| format!("无法写入 PDF：{e}"))?;
+    Ok(bytes.len() as u64)
+}
+
+/// Downloads the paper PDF from arXiv and saves it.
+pub async fn download_pdf(
+    client: &reqwest::Client,
+    id: &str,
+    dest: &Path,
+) -> Result<u64, String> {
+    let bytes = fetch_pdf(client, &format!("{PDF_URL}{id}")).await?;
+    save_pdf(&bytes, dest)
+}
+
+/// Per-page plain text, used to anchor section headings to PDF pages.
+pub fn pdf_page_texts(path: &Path) -> Result<Vec<String>, String> {
+    pdf_extract::extract_text_by_pages(path).map_err(|e| format!("解析 PDF 失败：{e}"))
+}
+
+/// Reads `<meta name="…" content="…">` values (arXiv puts the citation tags there).
+pub fn meta_content(html: &str, name: &str) -> Vec<String> {
+    let lower = html.to_ascii_lowercase();
+    let needle = format!("name=\"{}\"", name.to_ascii_lowercase());
+    let mut out = Vec::new();
+    let mut from = 0usize;
+    while let Some(rel) = lower[from..].find(&needle) {
+        let pos = from + rel;
+        let open = lower[..pos].rfind('<').unwrap_or(0);
+        let close = lower[pos..].find('>').map(|c| pos + c).unwrap_or(lower.len());
+        let tag = &html[open..close.min(html.len())];
+        if let Some(value) = attr_value(tag, "content") {
+            if !value.trim().is_empty() {
+                out.push(decode_entities(value.trim()));
+            }
+        }
+        from = close.max(pos + 1);
+    }
+    out
+}
+
+fn attr_value(tag: &str, attr: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let needle = format!("{attr}=\"");
+    let pos = lower.find(&needle)?;
+    let rest = &tag[pos + needle.len()..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+fn meta_charset_ok(html: &str) -> bool {
+    !html.trim().is_empty()
+}
+
+/// Parses the arXiv abstract page into metadata.
+pub fn parse_abs_page(html: &str, id: &str) -> Result<PaperMeta, String> {
+    if !meta_charset_ok(html) {
+        return Err("arXiv 返回了空页面".to_string());
+    }
+    let title = meta_content(html, "citation_title")
+        .into_iter()
+        .next()
+        .or_else(|| {
+            let lower = html.to_ascii_lowercase();
+            let open = lower.find("<title>")? + "<title>".len();
+            let close = lower[open..].find("</title>")? + open;
+            let raw = decode_entities(&html[open..close]);
+            let raw = raw.trim();
+            let raw = raw.split("] ").nth(1).unwrap_or(raw).trim().to_string();
+            if raw.is_empty() {
+                None
+            } else {
+                Some(raw)
+            }
+        })
+        .ok_or_else(|| "无法从 arXiv 页面解析标题".to_string())?;
+    let authors = meta_content(html, "citation_author");
+    let date = meta_content(html, "citation_date")
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    let year = date
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .take(4)
+        .collect::<String>();
+    let year = if year.len() == 4 { year.parse().ok() } else { None };
+    let abstract_ = abstract_block(html)
+        .or_else(|| meta_content(html, "description").into_iter().next())
+        .unwrap_or_default();
+    Ok(PaperMeta {
+        arxiv_id: id.to_string(),
+        title: title.trim().to_string(),
+        authors,
+        abstract_: strip_abstract_label(&abstract_),
+        year,
+        venue: String::new(),
+        source_url: format!("{ABS_URL}{id}"),
+        has_html: false,
+    })
+}
+
+/// Strips a leading "Abstract:" label that pages sometimes include.
+fn strip_abstract_label(text: &str) -> String {
+    let trimmed = text.trim();
+    for prefix in ["Abstract:", "Abstract.", "ABSTRACT:", "Abstract", "摘要：", "摘要:"] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            return rest.trim_start_matches([':', '：', ' ', '.']).trim_start().to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+fn abstract_block(html: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let pos = lower.find("abstract mathjax")?;
+    let open = lower[pos..].find('>').map(|e| pos + e + 1)?;
+    let end = lower[open..].find("</blockquote>").map(|e| open + e)?;
+    let text = tidy_lines(&html_to_text(&html[open..end]));
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+/// Fallback for papers without an HTML rendering: one section per page, titled
+/// with the first line of the page.
+pub fn sections_from_pages(pages: &[String]) -> Vec<SectionText> {
+    pages
+        .iter()
+        .enumerate()
+        .map(|(idx, page)| {
+            let text = tidy_lines(&decode_entities(page));
+            let title = text
+                .lines()
+                .find(|l| l.chars().count() > 3)
+                .map(|l| {
+                    let mut t = l.trim().to_string();
+                    if t.chars().count() > 60 {
+                        t = t.chars().take(60).collect::<String>() + "…";
+                    }
+                    t
+                })
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| format!("第 {} 页", idx + 1));
+            SectionText {
+                number: (idx + 1).to_string(),
+                title,
+                text,
+                page: (idx + 1) as i64,
+            }
+        })
+        .collect()
+}
+
+/// Stitches the pieces together: metadata + HTML sections + PDF page anchors.
+pub fn compose(
+    meta: &mut PaperMeta,
+    html: Option<&str>,
+    pages: &[String],
+) -> (Index, Vec<SectionText>) {
+    let mut sections = match html {
+        Some(html) if !html.is_empty() => parse_sections(html),
+        _ => sections_from_pages(pages),
+    };
+    meta.has_html = html.is_some_and(|h| !h.is_empty());
+    if !pages.is_empty() && meta.has_html {
+        let anchors = align_pages(pages, &sections);
+        for (section, anchor) in sections.iter_mut().zip(anchors) {
+            section.page = anchor.unwrap_or(1);
+        }
+    }
+    let index = build_index(meta, &sections);
+    (index, sections)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_every_common_arxiv_spelling() {
+        for input in [
+            "2310.06825",
+            "2310.06825v2",
+            "arXiv:2310.06825",
+            "https://arxiv.org/abs/2310.06825",
+            "https://arxiv.org/abs/2310.06825v3?context=cs",
+            "https://arxiv.org/pdf/2310.06825v3.pdf",
+            "cs/0601001",
+        ] {
+            assert!(arxiv_id(input).is_some(), "{input}");
+        }
+        assert_eq!(arxiv_id("https://arxiv.org/abs/1706.03762").as_deref(), Some("1706.03762"));
+        assert!(arxiv_id("hello world").is_none());
+        assert!(arxiv_id("https://example.com/paper").is_none());
+    }
+
+    #[test]
+    fn parses_the_abs_page_metadata() {
+        let html = r#"
+        <html><head>
+        <title>[2310.06825] Mistral 7B</title>
+        <meta name="citation_title" content="Mistral 7B" />
+        <meta name="citation_author" content="Jiang, Albert Q." />
+        <meta name="citation_author" content="Sablayrolles, Alexandre" />
+        <meta name="citation_date" content="2023/10/10" />
+        <meta name="description" content="We introduce Mistral 7B, a 7-billion-parameter language model." />
+        </head><body>
+        <blockquote class="abstract mathjax">
+          We introduce Mistral 7B, a 7-billion-parameter language model engineered for
+          superior performance and efficiency.
+        </blockquote>
+        </body></html>"#;
+        let meta = parse_abs_page(html, "2310.06825").expect("parsed");
+        assert_eq!(meta.title, "Mistral 7B");
+        assert_eq!(meta.authors.len(), 2);
+        assert_eq!(meta.year, Some(2023));
+        assert!(meta.abstract_.contains("7-billion-parameter"));
+        assert_eq!(meta.arxiv_id, "2310.06825");
+    }
+
+    #[test]
+    fn extracts_sections_and_latex_from_the_html_rendering() {
+        let html = r#"
+        <div class="ltx_abstract"><p>We study <math alttext="x^2+1" class="ltx_Math"><mi>x</mi></math> things.</p></div>
+        <section class="ltx_section" id="S1">
+          <h2 class="ltx_title ltx_title_section">1 Introduction</h2>
+          <div class="ltx_para"><p>Attention is all you need.</p></div>
+        </section>
+        <section class="ltx_section" id="S2">
+          <h2 class="ltx_title ltx_title_section">2 Model</h2>
+          <div class="ltx_para"><p>The encoder maps <math alttext="z" class="ltx_Math"><mi>z</mi></math> to a vector.</p></div>
+          <section class="ltx_subsection" id="S2.SS1">
+            <h3 class="ltx_title ltx_title_subsection">2.1 Attention</h3>
+            <div class="ltx_para"><p>Scaled dot-product attention.</p></div>
+          </section>
+        </section>"#;
+        let sections = parse_sections(html);
+        assert_eq!(sections[0].title, "Abstract");
+        assert!(sections[0].text.contains("$x^2+1$"));
+        assert_eq!(sections[1].number, "1");
+        assert_eq!(sections[1].title, "Introduction");
+        assert_eq!(sections[2].number, "2");
+        assert_eq!(sections[3].number, "2.1");
+        assert!(sections[3].text.contains("dot-product"));
+        assert!(sections[2].text.contains("$z$"));
+    }
+
+    #[test]
+    fn aligns_section_headings_with_pdf_pages() {
+        let pages = vec![
+            "Attention Is All You Need\nAbstract\nWe propose the Transformer.".to_string(),
+            "1 Introduction\nRecurrent networks are slow.".to_string(),
+            "2 Background\nSome prior work.".to_string(),
+            "3 Model Architecture\nWe stack encoders.".to_string(),
+            "3.1 Encoder and Decoder Stacks\nEach layer has two sub-layers.".to_string(),
+        ];
+        let sections = vec![
+            SectionText { number: String::new(), title: "Abstract".into(), text: String::new(), page: 0 },
+            SectionText { number: "1".into(), title: "Introduction".into(), text: String::new(), page: 0 },
+            SectionText { number: "2".into(), title: "Background".into(), text: String::new(), page: 0 },
+            SectionText { number: "3".into(), title: "Model Architecture".into(), text: String::new(), page: 0 },
+            SectionText { number: "3.1".into(), title: "Encoder and Decoder Stacks".into(), text: String::new(), page: 0 },
+        ];
+        let aligned = align_pages(&pages, &sections);
+        let pages: Vec<i64> = aligned.into_iter().map(|p| p.unwrap()).collect();
+        assert_eq!(pages.len(), 5);
+        assert_eq!(pages[1], 2);
+        assert_eq!(pages[2], 3);
+        assert_eq!(pages[3], 4);
+        assert_eq!(pages[4], 5);
+        // Pages never go backwards.
+        assert!(pages.windows(2).all(|w| w[0] <= w[1]));
+    }
+
+    #[test]
+    fn builds_a_chapter_tree_from_the_sections() {
+        let meta = PaperMeta {
+            arxiv_id: "1706.03762".into(),
+            title: "Attention Is All You Need".into(),
+            authors: vec!["Vaswani, Ashish".into(), "Shazeer, Noam".into()],
+            abstract_: "The dominant sequence transduction models.".into(),
+            year: Some(2017),
+            venue: "NeurIPS".into(),
+            source_url: "https://arxiv.org/abs/1706.03762".into(),
+            has_html: true,
+        };
+        let sections = vec![
+            SectionText { number: String::new(), title: "Abstract".into(), text: "A".into(), page: 1 },
+            SectionText { number: "1".into(), title: "Introduction".into(), text: "B".into(), page: 2 },
+            SectionText { number: "2".into(), title: "Model".into(), text: "C".into(), page: 3 },
+            SectionText { number: "2.1".into(), title: "Attention".into(), text: "D".into(), page: 4 },
+        ];
+        let index = build_index(&meta, &sections);
+        assert_eq!(index.textbook.pdf_file, "paper.pdf");
+        assert_eq!(index.textbook.author, "Vaswani, Ashish, Shazeer, Noam");
+        assert!(index.episodes.is_empty());
+        assert_eq!(index.chapters.len(), 3);
+        assert_eq!(index.chapters[2].sections.len(), 1);
+        assert_eq!(index.chapters[2].sections[0].number, "2.1");
+        assert_eq!(index.chapters[2].sections[0].pdf_page, 4);
+    }
+
+    #[test]
+    fn chunks_carry_section_and_page_anchors() {
+        let sections = vec![SectionText {
+            number: "3.2".into(),
+            title: "Scaling".into(),
+            text: "Law one. ".repeat(200),
+            page: 7,
+        }];
+        let chunks = chunks_from_sections(&sections);
+        assert!(chunks.len() >= 2);
+        assert!(chunks.iter().all(|c| c.pdf_page == Some(7)));
+        assert!(chunks.iter().all(|c| c.section.as_deref() == Some("3.2")));
+        assert!(chunks[0].text.starts_with("3.2 Scaling"));
+        // Chunks respect the upper bound (plus the label line).
+        assert!(chunks.iter().all(|c| c.text.len() < CHUNK_MAX_CHARS + 80));
+    }
+
+    #[test]
+    fn parses_the_arxiv_abstract_page() {
+        let html = r#"<html><head>
+        <title>[1706.03762] Attention Is All You Need</title>
+        <meta name="citation_title" content="Attention Is All You Need">
+        <meta name="citation_author" content="Vaswani, Ashish">
+        <meta name="citation_author" content="Shazeer, Noam">
+        <meta name="citation_date" content="2017/06/12">
+        </head><body>
+        <blockquote class="abstract mathjax">
+          The dominant sequence transduction models are based on complex recurrent
+          or convolutional neural networks.
+        </blockquote>
+        <meta name="description" content="fallback description">
+        </body></html>"#;
+        let meta = parse_abs_page(html, "1706.03762").expect("parsed");
+        assert_eq!(meta.title, "Attention Is All You Need");
+        assert_eq!(meta.year, Some(2017));
+        assert_eq!(meta.authors.len(), 2);
+        assert!(meta.abstract_.contains("dominant sequence transduction"));
+        assert_eq!(meta.source_url, "https://arxiv.org/abs/1706.03762");
+    }
+
+    #[test]
+    fn falls_back_to_one_section_per_page_without_html() {
+        let pages = vec![
+            "Attention Is All You Need\nVaswani et al.".to_string(),
+            "1 Introduction\nRecurrent models.".to_string(),
+            "2 Model\nEncoders and decoders.".to_string(),
+        ];
+        let sections = sections_from_pages(&pages);
+        assert_eq!(sections.len(), 3);
+        assert_eq!(sections[1].page, 2);
+        assert_eq!(sections[1].number, "2");
+        assert!(sections[1].title.starts_with("1 Introduction"));
+    }
+
+    #[test]
+    fn compose_aligns_html_sections_and_builds_an_index() {
+        let html = r#"<section class="ltx_section"><h2 class="ltx_title ltx_title_section">1 Introduction</h2>
+            <p>Body one.</p></section>
+            <section class="ltx_section"><h2 class="ltx_title ltx_title_section">2 Model</h2>
+            <p>Body two.</p>
+            <section class="ltx_subsection"><h3 class="ltx_title ltx_title_subsection">2.1 Attention</h3>
+            <p>Body three.</p></section></section>"#;
+        let pages = vec![
+            "preface".to_string(),
+            "1 Introduction\nBody one.".to_string(),
+            "2 Model\nBody two.".to_string(),
+            "2.1 Attention\nBody three.".to_string(),
+        ];
+        let mut meta = PaperMeta {
+            title: "A Paper".to_string(),
+            ..Default::default()
+        };
+        let (index, sections) = compose(&mut meta, Some(html), &pages);
+        assert!(meta.has_html);
+        assert_eq!(sections.len(), 3);
+        assert_eq!(sections[0].page, 2);
+        assert_eq!(sections[1].page, 3);
+        assert_eq!(sections[2].page, 4);
+        assert_eq!(index.chapters.len(), 2);
+        assert_eq!(index.chapters[1].sections[0].number, "2.1");
+        assert_eq!(index.chapters[1].sections[0].pdf_page, 4);
+    }
+
+    #[test]
+    fn accepts_pdfs_and_rejects_html_from_a_local_server() {
+        let server = tiny_http::Server::http("127.0.0.1:0").expect("server");
+        let port = server.server_addr().to_ip().expect("addr").port();
+        let handle = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok(request) = server.recv() else { break };
+                let (ctype, body): (&str, Vec<u8>) = if request.url().contains("bad") {
+                    ("text/html", b"<html>not a pdf</html>".to_vec())
+                } else {
+                    ("application/pdf", b"%PDF-1.4 fake".to_vec())
+                };
+                let response = tiny_http::Response::from_data(body).with_header(
+                    tiny_http::Header::from_bytes(&b"Content-Type"[..], ctype.as_bytes()).unwrap(),
+                );
+                let _ = request.respond(response);
+            }
+        });
+        let client = client().unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let good = runtime
+            .block_on(fetch_pdf(&client, &format!("http://127.0.0.1:{port}/good.pdf")))
+            .expect("pdf bytes");
+        assert!(good.starts_with(b"%PDF-"));
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("paper.pdf");
+        assert_eq!(save_pdf(&good, &dest).unwrap(), good.len() as u64);
+        assert!(dest.is_file());
+        let bad = runtime.block_on(fetch_pdf(&client, &format!("http://127.0.0.1:{port}/bad")));
+        assert!(bad.is_err());
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn round_trips_metadata_and_section_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let meta = PaperMeta {
+            arxiv_id: "2310.06825".into(),
+            title: "Mistral 7B".into(),
+            authors: vec!["Jiang".into()],
+            abstract_: "abstract".into(),
+            year: Some(2023),
+            venue: String::new(),
+            source_url: "https://arxiv.org/abs/2310.06825".into(),
+            has_html: true,
+        };
+        write_meta(dir.path(), &meta).unwrap();
+        assert_eq!(read_meta(dir.path()).unwrap(), meta);
+        let sections = vec![SectionText {
+            number: "1".into(),
+            title: "Intro".into(),
+            text: "Body".into(),
+            page: 2,
+        }];
+        write_text(dir.path(), &sections).unwrap();
+        let chunks = chunks_from_dir(dir.path());
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].pdf_page, Some(2));
+        assert_eq!(describe(dir.path()).unwrap().1, 1);
+    }
+}

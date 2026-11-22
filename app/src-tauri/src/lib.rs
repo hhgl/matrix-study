@@ -20,6 +20,7 @@ mod meter;
 /// index.json against the real serde model.
 pub mod models;
 pub mod ocw;
+pub mod paper;
 mod paths;
 mod retrieval;
 pub mod service;
@@ -93,6 +94,8 @@ pub fn run() {
             commands::probe_ocw,
             commands::import_ocw,
             commands::import_bilibili,
+            commands::probe_paper,
+            commands::import_paper,
             commands::attach_textbook,
             commands::download_textbook
         ])

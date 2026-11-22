@@ -5,7 +5,7 @@ import { computed } from "vue";
 import { useIndexStore } from "../stores/index";
 import type { Episode } from "../lib/segmentQuery";
 
-defineProps<{ activeSection?: string }>();
+const props = defineProps<{ activeSection?: string; plainNumbers?: boolean }>();
 defineEmits<{
   (e: "select", sectionNumber: string): void;
   // 习题课/复习课 have no section mapping; they are listed by episode instead.
@@ -17,6 +17,17 @@ const reviewEpisodes = computed(() =>
   indexStore.episodes.filter((ep) => ep.kind === "review"),
 );
 
+/** A chapter whose only section repeats its title is rendered as one row. */
+function soloSection(ch: {
+  number: string;
+  title: string;
+  sections: { number: string; title: string; bookPage: number }[];
+}) {
+  if (ch.sections.length !== 1) return null;
+  const only = ch.sections[0];
+  return only.title === ch.title && only.number === ch.number ? only : null;
+}
+
 function reviewLabel(ep: Episode): string {
   const tail = ep.title.split(/p\d{2}\s+/).pop() ?? ep.title;
   return `${ep.id} · ${tail.replace(/\.mp4$/, "").trim()}`;
@@ -26,11 +37,30 @@ function reviewLabel(ep: Episode): string {
 <template>
   <nav v-if="indexStore.loaded" class="index-tree">
     <section v-for="ch in indexStore.chapters" :key="ch.number" class="chapter">
-      <h2 class="chapter-title">
-        <span v-if="ch.number" class="chapter-number">第{{ ch.number }}章</span>
+      <h2
+        v-if="!soloSection(ch)"
+        class="chapter-title"
+      >
+        <span v-if="ch.number" class="chapter-number">
+          {{ props.plainNumbers ? ch.number : `第${ch.number}章` }}
+        </span>
         <span class="chapter-name">{{ ch.title }}</span>
       </h2>
-      <ul class="section-list">
+      <ul v-if="soloSection(ch)" class="section-list">
+        <li
+          class="section-item"
+          :class="{ active: soloSection(ch)!.number === activeSection }"
+          :data-section="soloSection(ch)!.number"
+          @click="$emit('select', soloSection(ch)!.number)"
+        >
+          <span class="section-number">
+            {{ props.plainNumbers ? "" : soloSection(ch)!.number }}
+          </span>
+          <span class="section-title">{{ ch.title }}</span>
+          <span class="section-page">p.{{ soloSection(ch)!.bookPage }}</span>
+        </li>
+      </ul>
+      <ul v-else class="section-list">
         <li
           v-for="s in ch.sections"
           :key="s.number"
