@@ -215,14 +215,60 @@ const noteVisible = computed(
   () => !!noteSource.value && noteSource.value.status !== "idle" && !!activeBox.value,
 );
 
+const dockedRef = ref<HTMLDivElement | null>(null);
+const cardPos = ref<{ top: number; right: number } | null>(null);
+const dragging = ref<{ startX: number; startY: number; top: number; right: number } | null>(null);
+
+/** Persistent blue mark so the picked words stay highlighted after focus moves. */
+const markBox = computed(() => (noteVisible.value ? activeBox.value : null));
+
 const dockStyle = computed(() => {
   const box = activeBox.value;
   if (!box) return {};
   const width = Math.min(CARD_WIDTH, Math.max(200, layerSize.value.width - DOCK_MARGIN * 2));
   const anchorY = pageOffset.value.top + box.top + box.height / 2;
-  const top = Math.min(Math.max(DOCK_MARGIN, anchorY - 24), Math.max(DOCK_MARGIN, layerSize.value.height - 200));
-  return { width: `${width}px`, top: `${top}px` };
+  const naturalTop = Math.min(Math.max(DOCK_MARGIN, anchorY - 24), Math.max(DOCK_MARGIN, layerSize.value.height - 200));
+  const top = cardPos.value?.top ?? naturalTop;
+  const right = cardPos.value?.right ?? DOCK_MARGIN;
+  return { width: `${width}px`, top: `${top}px`, right: `${right}px` };
 });
+
+function onCardPointerDown(event: PointerEvent) {
+  const target = event.target as HTMLElement | null;
+  if (target?.closest("button")) return;
+  const el = dockedRef.value;
+  const body = bodyRef.value;
+  if (!el || !body) return;
+  const cardRect = el.getBoundingClientRect();
+  const bodyRect = body.getBoundingClientRect();
+  dragging.value = {
+    startX: event.clientX,
+    startY: event.clientY,
+    top: cardRect.top - bodyRect.top,
+    right: bodyRect.right - cardRect.right,
+  };
+  cardPos.value = { top: dragging.value.top, right: dragging.value.right };
+  el.setPointerCapture(event.pointerId);
+  event.preventDefault();
+}
+
+function onCardPointerMove(event: PointerEvent) {
+  const drag = dragging.value;
+  const body = bodyRef.value;
+  if (!drag || !body) return;
+  const maxTop = Math.max(0, layerSize.value.height - 80);
+  const maxRight = Math.max(0, layerSize.value.width - 160);
+  cardPos.value = {
+    top: Math.min(Math.max(0, drag.top + event.clientY - drag.startY), maxTop),
+    right: Math.min(Math.max(4, drag.right - (event.clientX - drag.startX)), maxRight),
+  };
+}
+
+function onCardPointerUp(event: PointerEvent) {
+  if (!dragging.value) return;
+  dragging.value = null;
+  dockedRef.value?.releasePointerCapture?.(event.pointerId);
+}
 
 /** Point on the page where the leader starts (pdf-body coordinates). */
 const anchorPoint = computed(() => {
@@ -451,6 +497,15 @@ watch(selectionMode, (on) => {
   if (!on) select.cancel();
 });
 
+// A fresh selection re-anchors the card next to it, unless the note was dragged
+// and pinned on purpose.
+watch(
+  () => textSel.value?.text,
+  () => {
+    if (!pinned.value) cardPos.value = null;
+  },
+);
+
 let wrapObserver: ResizeObserver | null = null;
 
 function measureWrap() {
@@ -508,6 +563,17 @@ onBeforeUnmount(() => {
             data-test="text-layer"
             @mouseup="onTextMouseUp"
             @keyup="onTextMouseUp"
+          />
+          <div
+            v-if="markBox"
+            class="sel-mark"
+            data-role="selection-mark"
+            :style="{
+              left: `${markBox.left}px`,
+              top: `${markBox.top}px`,
+              width: `${markBox.width}px`,
+              height: `${markBox.height}px`,
+            }"
           />
           <div
             v-if="textSel"
@@ -577,7 +643,17 @@ onBeforeUnmount(() => {
           />
           <circle v-if="anchorPoint" :cx="anchorPoint.x" :cy="anchorPoint.y" r="3" fill="var(--accent)" />
         </svg>
-        <div class="docked-note" :style="dockStyle" data-role="docked-note">
+        <div
+          ref="dockedRef"
+          class="docked-note"
+          :class="{ dragging: !!dragging }"
+          :style="dockStyle"
+          data-role="docked-note"
+          @pointerdown="onCardPointerDown"
+          @pointermove="onCardPointerMove"
+          @pointerup="onCardPointerUp"
+          @pointercancel="onCardPointerUp"
+        >
           <MarginNote
             :status="noteSource.status"
             :translation="noteSource.translation"
@@ -694,6 +770,19 @@ canvas {
   position: absolute;
   right: 12px;
   pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+}
+.docked-note.dragging {
+  cursor: grabbing;
+}
+.sel-mark {
+  position: absolute;
+  z-index: 3;
+  background: rgba(106, 166, 255, 0.32);
+  border-radius: 2px;
+  pointer-events: none;
+  mix-blend-mode: multiply;
 }
 
 .text-actions {

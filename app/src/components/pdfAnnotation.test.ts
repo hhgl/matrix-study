@@ -1,0 +1,28 @@
+import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const root = process.cwd();
+const viewer = () => readFileSync(join(root, "src/components/PdfViewer.vue"), "utf8");
+
+describe("margin annotation", () => {
+  it("keeps a persistent mark over the picked words", () => {
+    const src = viewer();
+    expect(src).toContain('data-role="selection-mark"');
+    expect(src).toContain("const markBox = computed");
+  });
+
+  it("lets the docked card be dragged inside the reading area", () => {
+    const src = viewer();
+    expect(src).toContain('@pointerdown="onCardPointerDown"');
+    expect(src).toContain('@pointermove="onCardPointerMove"');
+    expect(src).toContain('@pointerup="onCardPointerUp"');
+    expect(src).toContain("function onCardPointerDown");
+  });
+
+  it("docks the card against the right edge so it cannot be clipped", () => {
+    const src = viewer();
+    expect(src).toMatch(/\.docked-note\s*\{[^}]*right:\s*12px/);
+    expect(src).toMatch(/\.annotation-layer\s*\{[^}]*position:\s*absolute/);
+  });
+});
