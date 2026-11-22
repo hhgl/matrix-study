@@ -12,7 +12,7 @@ describe("MarginNote", () => {
       props: { status: "ready", translation: "译文", explanation: "解释", text: "原文段落" },
     });
     expect(w.find('[data-role="original-text"]').exists()).toBe(false);
-    expect(w.find('[data-role="question-input"]').exists()).toBe(false);
+    expect(w.find('[data-role="annotation-translation"]').exists()).toBe(false);
     expect(w.find('[data-role="annotation-translation"]').exists()).toBe(false);
     expect(w.find('[data-role="personal-note"]').exists()).toBe(false);
     expect(w.findAll("[data-action^='toggle-']").length).toBe(4);
@@ -29,7 +29,7 @@ describe("MarginNote", () => {
     });
     const text = w.text();
     expect(text).toContain("原文");
-    expect(text).toContain("疑问");
+    expect(text).toContain("翻译");
     expect(text).toContain("AI 理解");
     expect(text).toContain("我的批注");
     expect(text).toContain("滑动窗口注意力减小缓存");
@@ -43,12 +43,20 @@ describe("MarginNote", () => {
     expect(w.find('[data-role="original-text"]').text()).toBe("原文段落");
   });
 
-  it("renders translation and explanation once expanded", async () => {
+  it("puts the translation in its own section", async () => {
+    const w = mount(MarginNote, {
+      props: { status: "ready", translation: "译文内容", explanation: "解释内容" },
+    });
+    await open(w, "translation");
+    expect(w.find('[data-role="annotation-translation"]').text()).toBe("译文内容");
+    expect(w.find('[data-role="annotation-explanation"]').exists()).toBe(false);
+  });
+
+  it("keeps the explanation inside AI 理解", async () => {
     const w = mount(MarginNote, {
       props: { status: "ready", translation: "译文内容", explanation: "解释内容" },
     });
     await open(w, "understanding");
-    expect(w.find('[data-role="annotation-translation"]').text()).toBe("译文内容");
     expect(w.find('[data-role="annotation-explanation"]').text()).toBe("解释内容");
   });
 
@@ -81,18 +89,14 @@ describe("MarginNote", () => {
     expect(writeText).toHaveBeenCalledWith("A\n\nB");
   });
 
-  it("saves question and note together", async () => {
+  it("saves the personal note", async () => {
     const w = mount(MarginNote, {
-      props: { status: "ready", translation: "译文", explanation: "解释", question: "", note: "" },
+      props: { status: "ready", translation: "译文", explanation: "解释", note: "" },
     });
-    await open(w, "question");
-    await w.find('[data-role="question-input"]').setValue("为什么这里要截断？");
     await open(w, "note");
     await w.find('[data-role="personal-note"]').setValue("我的理解");
     await w.find('[data-action="save-note"]').trigger("click");
-    expect(w.emitted("save")?.[0]).toEqual([
-      { question: "为什么这里要截断？", note: "我的理解" },
-    ]);
+    expect(w.emitted("save")?.[0]).toEqual([{ note: "我的理解" }]);
   });
 
   it("saves with Ctrl+Enter from the note box", async () => {
@@ -103,7 +107,7 @@ describe("MarginNote", () => {
     const box = w.find('[data-role="personal-note"]');
     await box.setValue("补充想法");
     await box.trigger("keydown", { key: "Enter", ctrlKey: true });
-    expect(w.emitted("save")?.[0]).toEqual([{ question: "", note: "补充想法" }]);
+    expect(w.emitted("save")?.[0]).toEqual([{ note: "补充想法" }]);
   });
 
   it("disables save until something changes and shows the saved hint", async () => {

@@ -9,44 +9,33 @@ const props = withDefaults(
     translation: string;
     explanation: string;
     text?: string;
-    question?: string;
     pinned?: boolean;
     note?: string;
   }>(),
-  { pinned: false, note: "", text: "", question: "" },
+  { pinned: false, note: "", text: "" },
 );
 
 const emit = defineEmits<{
   (e: "close"): void;
   (e: "pin"): void;
   (e: "unpin"): void;
-  (e: "save", payload: { question: string; note: string }): void;
+  (e: "save", payload: { note: string }): void;
 }>();
 
 const open = reactive({
   original: false,
-  question: false,
+  translation: false,
   understanding: false,
   note: false,
 });
 
 const noteDraft = ref(props.note);
-const questionDraft = ref(props.question);
 const saved = ref(false);
 watch(
   () => props.note,
   (value) => (noteDraft.value = value),
 );
-watch(
-  () => props.question,
-  (value) => (questionDraft.value = value),
-);
-
-const dirty = computed(
-  () =>
-    noteDraft.value.trim() !== (props.note ?? "").trim() ||
-    questionDraft.value.trim() !== (props.question ?? "").trim(),
-);
+const dirty = computed(() => noteDraft.value.trim() !== (props.note ?? "").trim());
 
 function toggle(part: keyof typeof open) {
   open[part] = !open[part];
@@ -54,10 +43,7 @@ function toggle(part: keyof typeof open) {
 
 function save() {
   if (!dirty.value) return;
-  emit("save", {
-    question: questionDraft.value.trim(),
-    note: noteDraft.value.trim(),
-  });
+  emit("save", { note: noteDraft.value.trim() });
   saved.value = true;
   window.setTimeout(() => (saved.value = false), 1200);
 }
@@ -113,31 +99,31 @@ async function copy() {
       <p v-if="open.original" class="body original" data-role="original-text">{{ text }}</p>
     </section>
 
-    <section class="fold" :class="{ open: open.question }" data-role="fold-question">
-      <button type="button" class="fold-head" data-action="toggle-question" @mousedown.prevent @click="toggle('question')">
-        <span class="chev">▸</span><span class="name">疑问</span><span class="hint">{{ preview(questionDraft) }}</span>
+    <section class="fold" :class="{ open: open.translation }" data-role="fold-translation">
+      <button type="button" class="fold-head" data-action="toggle-translation" @mousedown.prevent @click="toggle('translation')">
+        <span class="chev">▸</span><span class="name">翻译</span>
+        <span class="hint">{{ status === "loading" ? "生成中…" : status === "error" ? "生成失败" : preview(translation) }}</span>
       </button>
-      <textarea
-        v-if="open.question"
-        v-model="questionDraft"
-        data-role="question-input"
-        rows="2"
-        placeholder="你对这段的疑问（可以不写）"
-      />
+      <div v-if="open.translation" class="body">
+        <p v-if="status === 'loading'" class="state" data-role="annotation-loading">正在生成译文…</p>
+        <p v-else-if="status === 'error'" class="state error" data-role="annotation-error">
+          {{ translation || "标注失败" }}
+        </p>
+        <p v-else class="translation" data-role="annotation-translation">{{ translation }}</p>
+      </div>
     </section>
 
     <section class="fold" :class="{ open: open.understanding }" data-role="fold-understanding">
       <button type="button" class="fold-head" data-action="toggle-understanding" @mousedown.prevent @click="toggle('understanding')">
         <span class="chev">▸</span><span class="name">AI 理解</span>
-        <span class="hint">{{ status === "loading" ? "生成中…" : status === "error" ? "生成失败" : preview(translation) }}</span>
+        <span class="hint">{{ status === "loading" ? "生成中…" : status === "error" ? "生成失败" : preview(explanation) }}</span>
       </button>
       <div v-if="open.understanding" class="body">
-        <p v-if="status === 'loading'" class="state" data-role="annotation-loading">正在生成译文与解释…</p>
+        <p v-if="status === 'loading'" class="state" data-role="annotation-loading">正在生成解释…</p>
         <p v-else-if="status === 'error'" class="state error" data-role="annotation-error">
-          {{ translation || "标注失败" }}
+          {{ explanation || translation || "标注失败" }}
         </p>
         <template v-else>
-          <p class="translation" data-role="annotation-translation">{{ translation }}</p>
           <p v-if="explanation" class="explanation" data-role="annotation-explanation">{{ explanation }}</p>
           <button type="button" class="copy" data-action="copy-annotation" @mousedown.prevent @click="copy">
             {{ copied ? "已复制" : "复制译文与解释" }}
