@@ -1908,12 +1908,13 @@ pub fn save_highlight(
     rect: crate::highlight::HighlightRect,
     section: Option<String>,
     color: Option<String>,
+    note: Option<String>,
 ) -> Result<crate::highlight::Highlight, String> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    let highlight = crate::highlight::new_highlight(
+    let mut highlight = crate::highlight::new_highlight(
         &course_id,
         pdf_page,
         section.filter(|s| !s.is_empty()),
@@ -1922,6 +1923,9 @@ pub fn save_highlight(
         color.as_deref().unwrap_or("yellow"),
         now,
     )?;
+    if let Some(note) = note.as_deref() {
+        crate::highlight::set_note(&mut highlight, note)?;
+    }
     state.open_store()?.insert_highlight(&highlight)?;
     Ok(highlight)
 }

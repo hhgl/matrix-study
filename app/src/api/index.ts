@@ -620,6 +620,7 @@ export interface SaveHighlightInput {
   rect: HighlightRect;
   section?: string | null;
   color?: string;
+  note?: string;
 }
 
 export function listHighlights(courseId?: string, page?: number): Promise<Highlight[]> {
@@ -636,6 +637,7 @@ export function saveHighlight(input: SaveHighlightInput): Promise<Highlight> {
     text: input.text,
     rect: input.rect,
     section: input.section ?? null,
+    note: input.note ?? null,
     color: input.color ?? "yellow",
   });
 }

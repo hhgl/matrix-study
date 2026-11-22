@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Margin note for the 划词 annotation: translation + a short explanation, with
 // the leader line drawn by PdfViewer so the note can float in the blank margin.
-import { ref } from "vue";
+import { ref, watch } from "vue";
 
 const props = withDefaults(
   defineProps<{
@@ -9,11 +9,34 @@ const props = withDefaults(
     translation: string;
     explanation: string;
     pinned?: boolean;
+    note?: string;
   }>(),
-  { pinned: false },
+  { pinned: false, note: "" },
 );
 
-const emit = defineEmits<{ (e: "close"): void; (e: "pin"): void; (e: "unpin"): void }>();
+const emit = defineEmits<{
+  (e: "close"): void;
+  (e: "pin"): void;
+  (e: "unpin"): void;
+  (e: "note", note: string): void;
+}>();
+
+const noteDraft = ref(props.note);
+const noteSaved = ref(false);
+watch(
+  () => props.note,
+  (value) => {
+    noteDraft.value = value;
+  },
+);
+
+function saveNote() {
+  const note = noteDraft.value.trim();
+  if (note === (props.note ?? "").trim()) return;
+  emit("note", note);
+  noteSaved.value = true;
+  window.setTimeout(() => (noteSaved.value = false), 1200);
+}
 
 const copied = ref(false);
 
@@ -70,10 +93,57 @@ async function copy() {
         {{ copied ? "已复制" : "复制" }}
       </button>
     </template>
+    <section class="personal" data-role="personal-note-block">
+      <label class="label" for="personal-note">我的理解</label>
+      <textarea
+        id="personal-note"
+        v-model="noteDraft"
+        data-role="personal-note"
+        rows="3"
+        placeholder="写下你自己的理解、疑问或联想…"
+        @blur="saveNote"
+        @keydown.ctrl.enter.prevent="saveNote"
+        @keydown.meta.enter.prevent="saveNote"
+      />
+      <span v-if="noteSaved" class="saved" data-role="note-saved">已保存</span>
+    </section>
   </aside>
 </template>
 
 <style scoped>
+.personal {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+.personal .label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fg-dim);
+}
+.personal textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 48px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  line-height: 1.5;
+}
+.personal textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.saved {
+  align-self: flex-end;
+  font-size: 11px;
+  color: var(--accent);
+}
 .margin-note {
   display: flex;
   flex-direction: column;

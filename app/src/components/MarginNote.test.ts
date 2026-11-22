@@ -32,6 +32,31 @@ describe("MarginNote", () => {
     expect(writeText).toHaveBeenCalledWith("译文\n\n解释");
   });
 
+  it("saves a personal note on blur and on Ctrl+Enter", async () => {
+    const w = mount(MarginNote, {
+      props: { status: "ready", translation: "译文", explanation: "解释", note: "" },
+    });
+    const box = w.find('[data-role="personal-note"]');
+    expect(box.exists()).toBe(true);
+    await box.setValue("我理解这是用窗口换缓存");
+    await box.trigger("blur");
+    expect(w.emitted("note")?.[0]).toEqual(["我理解这是用窗口换缓存"]);
+
+    await box.setValue("补充");
+    await box.trigger("keydown", { key: "Enter", ctrlKey: true });
+    expect(w.emitted("note")?.[1]).toEqual(["补充"]);
+  });
+
+  it("shows the saved note and does not resend unchanged text", async () => {
+    const w = mount(MarginNote, {
+      props: { status: "ready", translation: "译文", explanation: "解释", note: "旧笔记" },
+    });
+    const box = w.find('[data-role="personal-note"]');
+    expect((box.element as HTMLTextAreaElement).value).toBe("旧笔记");
+    await box.trigger("blur");
+    expect(w.emitted("note")).toBeUndefined();
+  });
+
   it("pins and unpins through the header button", async () => {
     const w = mount(MarginNote, {
       props: { status: "ready", translation: "译文", explanation: "解释" },

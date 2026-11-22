@@ -297,9 +297,25 @@ type AnnotationState = {
 const selectionAnnotation = ref<AnnotationState>({ status: "idle", translation: "", explanation: "" });
 let translationSeq = 0;
 
+/** Passage currently picked in the PDF, reused when saving a personal note. */
+const activeSelection = ref<{ text: string; rect: { x: number; y: number; width: number; height: number } } | null>(null);
+const activeHighlightId = ref<string | null>(null);
+const selectionNote = computed(
+  () => highlights.items.find((h) => h.id === activeHighlightId.value)?.note ?? "",
+);
+
 /** Fires on every pdf.js text selection; shows the translation beside it. */
-async function onPdfTextSelect(payload: { text: string }) {
+async function onPdfTextSelect(payload: {
+  text: string;
+  rect?: { x: number; y: number; width: number; height: number };
+}) {
   const text = payload.text.trim();
+  activeSelection.value = payload.rect ? { text, rect: payload.rect } : null;
+  // Reuse the highlight already saved for this exact passage so the note field
+  // edits the existing entry instead of creating duplicates.
+  const page = Math.max(1, linkage.pdfPage);
+  activeHighlightId.value =
+    highlights.forPage(page).find((h) => h.text.trim() === text)?.id ?? null;
   const seq = ++translationSeq;
   if (text.length < 2 || looksChinese(text)) {
     selectionAnnotation.value = { status: "idle", translation: "", explanation: "" };
@@ -333,18 +349,45 @@ function sectionForPage(page: number): string | null {
   return found;
 }
 
-async function onPdfHighlight(payload: { text: string; rect: { x: number; y: number; width: number; height: number } }) {
+async function saveSelectionHighlight(
+  payload: { text: string; rect: { x: number; y: number; width: number; height: number } },
+  note = "",
+) {
   const courseId = courses.active?.id;
-  if (!courseId) return;
+  if (!courseId) return null;
   const page = Math.max(1, linkage.pdfPage);
-  await highlights.add({
+  const record = await highlights.add({
     courseId,
     pdfPage: page,
     text: payload.text,
     rect: payload.rect,
     section: sectionForPage(page),
     color: "yellow",
+    note,
   });
+  if (record) {
+    activeHighlightId.value = record.id;
+    activeSelection.value = { text: payload.text, rect: payload.rect };
+  }
+  return record;
+}
+
+async function onPdfHighlight(payload: { text: string; rect: { x: number; y: number; width: number; height: number } }) {
+  await saveSelectionHighlight(payload);
+}
+
+/** Personal note typed into the margin card: create the highlight if needed. */
+async function onPdfNote(payload: {
+  text: string;
+  rect: { x: number; y: number; width: number; height: number };
+  note: string;
+}) {
+  if (activeHighlightId.value) {
+    await highlights.setNote(activeHighlightId.value, payload.note);
+    return;
+  }
+  const selection = activeSelection.value ?? { text: payload.text, rect: payload.rect };
+  await saveSelectionHighlight(selection, payload.note);
 }
 
 function onHighlightJump(page: number) {
@@ -1168,6 +1211,8 @@ async function reloadLlm() {
             @text-select="onPdfTextSelect"
             :highlights="pageHighlights"
             :annotation="selectionAnnotation"
+            :note="selectionNote"
+            @note="onPdfNote"
           />
           <div v-else class="placeholder">
             {{ pdfMissing ? "该课程没有 PDF 教材" : "PDF 加载中…" }}

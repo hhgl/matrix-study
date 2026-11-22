@@ -30,13 +30,19 @@ const props = defineProps<{
   highlights?: Highlight[];
   /** Margin annotation (translation + explanation) for the current selection. */
   annotation?: { status: "idle" | "loading" | "ready" | "error"; translation: string; explanation: string };
+  /** The user's own note for the highlighted passage, if one was saved. */
+  note?: string;
 }>();
 const emit = defineEmits<{
   (e: "update:page", page: number): void;
   (e: "select", rect: Rect): void;
   (e: "selectCancel"): void;
   (e: "textAction", payload: { action: "explain" | "translate" | "ask"; text: string }): void;
-  (e: "textSelect", payload: { text: string; flipped: boolean }): void;
+  (e: "textSelect", payload: { text: string; flipped: boolean; rect: { x: number; y: number; width: number; height: number } }): void;
+  (
+    e: "note",
+    payload: { text: string; rect: { x: number; y: number; width: number; height: number }; note: string },
+  ): void;
   (
     e: "highlight",
     payload: { text: string; rect: { x: number; y: number; width: number; height: number } },
@@ -173,7 +179,7 @@ function onTextMouseUp() {
   textSelPage.value = props.page;
   if (coverage <= 0.5) {
     // Let the parent kick off the automatic translation next to the selection.
-    emit("textSelect", { text: textSel.value.text, flipped });
+    emit("textSelect", { text: textSel.value.text, flipped, rect: textSel.value.rect });
   }
 }
 
@@ -314,6 +320,13 @@ const leaderPath = computed(() => {
   const elbowX = pageOffset.value.left + pageWidth.value + 8;
   return `M ${anchor.x.toFixed(1)} ${anchor.y.toFixed(1)} L ${elbowX.toFixed(1)} ${anchor.y.toFixed(1)} L ${elbowX.toFixed(1)} ${endY.toFixed(1)} L ${cardLeft.toFixed(1)} ${endY.toFixed(1)}`;
 });
+
+function saveNote(note: string) {
+  const sel = activeBox.value;
+  const text = pinned.value && pinned.value.page === props.page ? "" : textSel.value?.text ?? "";
+  if (!sel || !text) return;
+  emit("note", { text, rect: textSel.value?.rect ?? { x: 0, y: 0, width: 0, height: 0 }, note });
+}
 
 function pinNote() {
   const box = activeBox.value;
@@ -698,6 +711,8 @@ onBeforeUnmount(() => {
             :translation="noteSource.translation"
             :explanation="noteSource.explanation"
             :pinned="isPinned"
+            :note="props.note ?? ''"
+            @note="saveNote"
             @pin="pinNote"
             @unpin="unpinNote"
             @close="closeNote"
