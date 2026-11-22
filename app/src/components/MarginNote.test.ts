@@ -39,7 +39,7 @@ describe("MarginNote", () => {
     const box = w.find('[data-role="personal-note"]');
     expect(box.exists()).toBe(true);
     await box.setValue("我理解这是用窗口换缓存");
-    await box.trigger("blur");
+    await w.find('[data-action="save-note"]').trigger("click");
     expect(w.emitted("note")?.[0]).toEqual(["我理解这是用窗口换缓存"]);
 
     await box.setValue("补充");
@@ -53,8 +53,21 @@ describe("MarginNote", () => {
     });
     const box = w.find('[data-role="personal-note"]');
     expect((box.element as HTMLTextAreaElement).value).toBe("旧笔记");
+    expect(w.find('[data-action="save-note"]').attributes("disabled")).toBeDefined();
     await box.trigger("blur");
     expect(w.emitted("note")).toBeUndefined();
+  });
+
+  it("enables the save button only after the text changes", async () => {
+    const w = mount(MarginNote, {
+      props: { status: "ready", translation: "译文", explanation: "解释", note: "旧" },
+    });
+    const button = () => w.find('[data-action="save-note"]');
+    expect(button().attributes("disabled")).toBeDefined();
+    await w.find('[data-role="personal-note"]').setValue("新想法");
+    expect(button().attributes("disabled")).toBeUndefined();
+    await button().trigger("click");
+    expect(w.emitted("note")?.[0]).toEqual(["新想法"]);
   });
 
   it("pins and unpins through the header button", async () => {

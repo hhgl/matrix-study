@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Margin note for the 划词 annotation: translation + a short explanation, with
 // the leader line drawn by PdfViewer so the note can float in the blank margin.
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 
 const props = withDefaults(
   defineProps<{
@@ -23,6 +23,7 @@ const emit = defineEmits<{
 
 const noteDraft = ref(props.note);
 const noteSaved = ref(false);
+const noteDirty = computed(() => noteDraft.value.trim() !== (props.note ?? "").trim());
 watch(
   () => props.note,
   (value) => {
@@ -94,14 +95,22 @@ async function copy() {
       </button>
     </template>
     <section class="personal" data-role="personal-note-block">
-      <label class="label" for="personal-note">我的理解</label>
+      <div class="personal-head">
+        <label class="label" for="personal-note">我的理解</label>
+        <button
+          type="button"
+          class="save-note"
+          data-action="save-note"
+          :disabled="!noteDirty"
+          @click="saveNote"
+        >{{ noteSaved ? "已保存" : "保存笔记" }}</button>
+      </div>
       <textarea
         id="personal-note"
         v-model="noteDraft"
         data-role="personal-note"
         rows="3"
         placeholder="写下你自己的理解、疑问或联想…"
-        @blur="saveNote"
         @keydown.ctrl.enter.prevent="saveNote"
         @keydown.meta.enter.prevent="saveNote"
       />
@@ -117,6 +126,28 @@ async function copy() {
   gap: 4px;
   border-top: 1px solid var(--line);
   padding-top: 6px;
+}
+.personal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.save-note {
+  padding: 2px 8px;
+  font-size: 11px;
+  border-radius: 4px;
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  cursor: pointer;
+}
+.save-note:disabled {
+  opacity: 0.45;
+  cursor: default;
+  border-color: var(--line);
+  color: var(--fg-dim);
+  background: transparent;
 }
 .personal .label {
   font-size: 11px;
