@@ -31,6 +31,11 @@ pub struct Highlight {
     pub text: String,
     #[serde(default)]
     pub note: String,
+    /// Machine annotation saved together with the highlight (translation + explanation).
+    #[serde(default)]
+    pub translation: String,
+    #[serde(default)]
+    pub explanation: String,
     pub color: String,
     pub rect: HighlightRect,
     pub created_at: i64,
@@ -84,6 +89,8 @@ pub fn new_highlight(
         section,
         text: text.to_string(),
         note: String::new(),
+        translation: String::new(),
+        explanation: String::new(),
         color: color.to_string(),
         rect: HighlightRect {
             x,
@@ -105,6 +112,12 @@ pub fn set_note(highlight: &mut Highlight, note: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Attach the generated annotation so it is submitted together with the highlight.
+pub fn set_annotation(highlight: &mut Highlight, translation: &str, explanation: &str) {
+    highlight.translation = translation.trim().to_string();
+    highlight.explanation = explanation.trim().to_string();
+}
+
 /// Markdown export of a paper's highlights, grouped by page.
 pub fn to_markdown(title: &str, highlights: &[Highlight]) -> String {
     let mut out = String::new();
@@ -122,6 +135,12 @@ pub fn to_markdown(title: &str, highlights: &[Highlight]) -> String {
             out.push_str(&format!("> {}\n\n", h.text.replace('\n', " ")));
             if let Some(section) = &h.section {
                 out.push_str(&format!("- 位置：§{section} · p.{page}\n"));
+            }
+            if !h.translation.is_empty() {
+                out.push_str(&format!("- 译文：{}\n", h.translation.replace('\n', " ")));
+            }
+            if !h.explanation.is_empty() {
+                out.push_str(&format!("- 解释：{}\n", h.explanation.replace('\n', " ")));
             }
             if !h.note.is_empty() {
                 out.push_str(&format!("- 笔记：{}\n", h.note.replace('\n', " ")));
@@ -204,6 +223,26 @@ mod tests {
         set_note(&mut h, "  为什么这里要用 SWA？  ").unwrap();
         assert_eq!(h.note, "为什么这里要用 SWA？");
         assert!(set_note(&mut h, &"字".repeat(MAX_NOTE_CHARS + 1)).is_err());
+    }
+
+    #[test]
+    fn markdown_keeps_the_generated_annotation_and_the_note() {
+        let mut h = new_highlight(
+            "demo",
+            2,
+            Some("1.2".to_string()),
+            "sliding window attention",
+            rect(0.1, 0.2, 0.3, 0.02),
+            "yellow",
+            7,
+        )
+        .unwrap();
+        set_annotation(&mut h, "滑动窗口注意力", "限制注意力范围以节省缓存。");
+        set_note(&mut h, "我的理解：用窗口换显存").unwrap();
+        let md = to_markdown("论文", &[h]);
+        assert!(md.contains("- 译文：滑动窗口注意力"));
+        assert!(md.contains("- 解释：限制注意力范围以节省缓存。"));
+        assert!(md.contains("- 笔记：我的理解：用窗口换显存"));
     }
 
     #[test]

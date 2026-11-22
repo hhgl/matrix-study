@@ -1909,6 +1909,8 @@ pub fn save_highlight(
     section: Option<String>,
     color: Option<String>,
     note: Option<String>,
+    translation: Option<String>,
+    explanation: Option<String>,
 ) -> Result<crate::highlight::Highlight, String> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1926,8 +1928,25 @@ pub fn save_highlight(
     if let Some(note) = note.as_deref() {
         crate::highlight::set_note(&mut highlight, note)?;
     }
+    crate::highlight::set_annotation(
+        &mut highlight,
+        translation.as_deref().unwrap_or(""),
+        explanation.as_deref().unwrap_or(""),
+    );
     state.open_store()?.insert_highlight(&highlight)?;
     Ok(highlight)
+}
+
+#[tauri::command]
+pub fn attach_annotation(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    translation: String,
+    explanation: String,
+) -> Result<bool, String> {
+    state
+        .open_store()?
+        .update_highlight_annotation(&id, &translation, &explanation)
 }
 
 #[tauri::command]

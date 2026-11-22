@@ -3,6 +3,7 @@
 
 import { defineStore } from "pinia";
 import {
+  attachAnnotation,
   deleteHighlight,
   listHighlights,
   saveHighlight,
@@ -15,6 +16,7 @@ export interface HighlightsBackend {
   list(courseId: string): Promise<Highlight[]>;
   save(input: SaveHighlightInput): Promise<Highlight>;
   updateNote(id: string, note: string): Promise<boolean>;
+  attachAnnotation?(id: string, translation: string, explanation: string): Promise<boolean>;
   remove(id: string): Promise<boolean>;
 }
 
@@ -23,6 +25,8 @@ function defaultBackend(): HighlightsBackend {
     list: (courseId) => listHighlights(courseId),
     save: (input) => saveHighlight(input),
     updateNote: (id, note) => updateHighlightNote(id, note),
+    attachAnnotation: (id, translation, explanation) =>
+      attachAnnotation(id, translation, explanation),
     remove: (id) => deleteHighlight(id),
   };
 }
@@ -87,6 +91,16 @@ export const useHighlightsStore = defineStore("highlights", {
       } catch (e) {
         this.error = e instanceof Error ? e.message : String(e);
         this.items = this.items.map((h) => (h.id === id ? { ...h, note: previous } : h));
+      }
+    },
+    /** Persist the generated annotation on the highlight so it is submitted together. */
+    async attachAnnotation(id: string, translation: string, explanation: string) {
+      if (!translation && !explanation) return;
+      this.items = this.items.map((h) => (h.id === id ? { ...h, translation, explanation } : h));
+      try {
+        await this.backend.attachAnnotation?.(id, translation, explanation);
+      } catch (e) {
+        this.error = e instanceof Error ? e.message : String(e);
       }
     },
     async remove(id: string) {

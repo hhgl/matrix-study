@@ -349,6 +349,14 @@ function sectionForPage(page: number): string | null {
   return found;
 }
 
+/** The generated annotation currently on screen, if it is ready. */
+function currentAnnotation() {
+  const state = selectionAnnotation.value;
+  return state.status === "ready"
+    ? { translation: state.translation, explanation: state.explanation }
+    : { translation: "", explanation: "" };
+}
+
 async function saveSelectionHighlight(
   payload: { text: string; rect: { x: number; y: number; width: number; height: number } },
   note = "",
@@ -364,6 +372,7 @@ async function saveSelectionHighlight(
     section: sectionForPage(page),
     color: "yellow",
     note,
+    ...currentAnnotation(),
   });
   if (record) {
     activeHighlightId.value = record.id;
@@ -383,7 +392,14 @@ async function onPdfNote(payload: {
   note: string;
 }) {
   if (activeHighlightId.value) {
+    // Submit the note together with the annotation shown above the input box.
     await highlights.setNote(activeHighlightId.value, payload.note);
+    const annotation = currentAnnotation();
+    await highlights.attachAnnotation(
+      activeHighlightId.value,
+      annotation.translation,
+      annotation.explanation,
+    );
     return;
   }
   const selection = activeSelection.value ?? { text: payload.text, rect: payload.rect };

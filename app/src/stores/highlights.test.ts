@@ -23,6 +23,7 @@ function fakeBackend(overrides: Partial<HighlightsBackend> = {}): HighlightsBack
     list: vi.fn().mockResolvedValue([sample()]),
     save: vi.fn().mockResolvedValue(sample({ id: "h-2", pdfPage: 3 })),
     updateNote: vi.fn().mockResolvedValue(true),
+    attachAnnotation: vi.fn().mockResolvedValue(true),
     remove: vi.fn().mockResolvedValue(true),
     ...overrides,
   };
@@ -92,5 +93,18 @@ describe("highlights store", () => {
 
     expect(store.items).toHaveLength(1);
     expect(store.error).toContain("nope");
+  });
+
+  it("submits the generated annotation together with the note", async () => {
+    const attach = vi.fn().mockResolvedValue(true);
+    const store = useHighlightsStore();
+    store.bindBackend(fakeBackend({ attachAnnotation: attach }));
+    await store.load("paper");
+    const target = store.items[0];
+    await store.setNote(target.id, "我的理解");
+    await store.attachAnnotation(target.id, "滑动窗口注意力", "限制注意力范围。");
+    expect(attach).toHaveBeenCalledWith(target.id, "滑动窗口注意力", "限制注意力范围。");
+    expect(store.items[0].translation).toBe("滑动窗口注意力");
+    expect(store.items[0].explanation).toBe("限制注意力范围。");
   });
 });

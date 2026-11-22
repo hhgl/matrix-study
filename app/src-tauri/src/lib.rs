@@ -93,6 +93,7 @@ pub fn run() {
             commands::translate_text,
             commands::annotate_text,
             commands::save_highlight,
+            commands::attach_annotation,
             commands::update_highlight_note,
             commands::delete_highlight,
             commands::list_derivations,
