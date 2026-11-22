@@ -200,6 +200,9 @@ const pageRef = ref<HTMLElement | null>(null);
 /** Page origin inside the pdf-body box (accounts for scrolling). */
 const pageOffset = ref({ left: 0, top: 0 });
 const layerSize = ref({ width: 0, height: 0 });
+const contentSize = ref({ width: 0, height: 0 });
+/** Width of the note layer: at least the visible pane so the card sits on its right edge. */
+const layerWidth = computed(() => Math.max(contentSize.value.width, layerSize.value.width));
 
 const DOCK_MARGIN = 12;
 const CARD_WIDTH = 288;
@@ -238,7 +241,11 @@ const dockStyle = computed(() => {
   const naturalTop = Math.min(Math.max(DOCK_MARGIN, anchorY - 24), Math.max(DOCK_MARGIN, layerSize.value.height - 200));
   const top = cardPos.value?.top ?? naturalTop;
   const right = cardPos.value?.right ?? DOCK_MARGIN;
-  return { width: `${width}px`, top: `${top}px`, right: `${right}px` };
+  return {
+    width: `${width}px`,
+    top: `${top}px`,
+    left: `${Math.max(0, layerWidth.value - right - width)}px`,
+  };
 });
 
 function onCardPointerDown(event: PointerEvent) {
@@ -292,7 +299,7 @@ const anchorPoint = computed(() => {
 const leaderPath = computed(() => {
   const anchor = anchorPoint.value;
   if (!anchor) return "";
-  const cardLeft = layerSize.value.width - DOCK_MARGIN - (parseFloat(String(dockStyle.value.width)) || CARD_WIDTH);
+  const cardLeft = parseFloat(String(dockStyle.value.left)) || 0;
   const cardTop = parseFloat(String(dockStyle.value.top)) || DOCK_MARGIN;
   const endY = cardTop + 18;
   const elbowX = pageOffset.value.left + pageWidth.value + 8;
@@ -323,15 +330,17 @@ function measurePage() {
   const body = bodyRef.value;
   if (!wrap || !body) return;
   layerSize.value = { width: body.clientWidth, height: body.clientHeight };
+  contentSize.value = { width: wrap.scrollWidth, height: wrap.scrollHeight };
   if (!page) return;
   const wrapRect = wrap.getBoundingClientRect();
-  const bodyRect = body.getBoundingClientRect();
   const pageRect = page.getBoundingClientRect();
+  // Content coordinates: the note layer lives inside the scroll container, so
+  // anchors must include the current scroll offset to track the page.
   pageOffset.value = {
-    left: pageRect.left - bodyRect.left,
-    top: pageRect.top - bodyRect.top,
+    left: pageRect.left - wrapRect.left + wrap.scrollLeft,
+    top: pageRect.top - wrapRect.top + wrap.scrollTop,
   };
-  void wrapRect;
+
 }
 
 async function renderPage(pageNum: number) {
@@ -629,12 +638,16 @@ onBeforeUnmount(() => {
         </div>
         <div v-if="loading" class="overlay">加载中…</div>
         <div v-if="error" class="overlay error">{{ error }}</div>
-      </div>
-      <div v-if="noteVisible" class="annotation-layer" data-role="annotation-layer">
+      <div
+        v-if="noteVisible"
+        class="annotation-layer"
+        data-role="annotation-layer"
+        :style="{ width: `${layerWidth}px`, height: `${contentSize.height}px` }"
+      >
         <svg
           class="leader-overlay"
-          :width="layerSize.width"
-          :height="layerSize.height"
+          :width="layerWidth"
+          :height="contentSize.height"
           data-role="annotation-leader"
         >
           <defs>
@@ -673,6 +686,7 @@ onBeforeUnmount(() => {
             @close="closeNote"
           />
         </div>
+      </div>
       </div>
     </div>
   </div>
@@ -765,7 +779,8 @@ canvas {
 }
 .annotation-layer {
   position: absolute;
-  inset: 0;
+  left: 0;
+  top: 0;
   pointer-events: none;
   z-index: 6;
 }
