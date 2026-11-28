@@ -27,7 +27,16 @@ import {
   type CourseStatus,
 } from "../api";
 
-const props = defineProps<{ visible: boolean }>();
+const props = defineProps<{ visible: boolean; initialTab?: "course" | "paper" }>();
+/** Two different jobs: a course has videos/lectures, a paper is one arXiv PDF. */
+type ImportTab = "course" | "paper";
+const tab = ref<ImportTab>(props.initialTab === "paper" ? "paper" : "course");
+const courseSource = ref<"bili" | "ocw" | "local">("bili");
+const COURSE_SOURCES: Array<{ id: "bili" | "ocw" | "local"; label: string }> = [
+  { id: "bili", label: "B 站链接" },
+  { id: "ocw", label: "开放课程网站" },
+  { id: "local", label: "本地文件夹" },
+];
 /** Shown after a long import so "did everything arrive?" has an answer. */
 const summary = ref<{ course: Course; status: CourseStatus | null } | null>(null);
 const summaryLoading = ref(false);
@@ -117,6 +126,14 @@ watch(
   () => props.visible,
   (visible) => {
     if (!visible) return;
+    tab.value = props.initialTab === "paper" ? "paper" : "course";
+    summary.value = null;
+    paperInput.value = "";
+    paperBase.value = "";
+    paperPreview.value = null;
+    paperProbing.value = false;
+    paperImporting.value = false;
+    paperStage.value = "";
     path.value = "";
     title.value = "";
     instructor.value = "";
@@ -431,18 +448,36 @@ async function submit() {
 
 <template>
   <div v-if="visible" class="backdrop" data-add-course-dialog @click.self="emit('close')">
-    <div class="dialog" role="dialog" aria-label="添加课程">
+    <div class="dialog" role="dialog" :aria-label="tab === 'paper' ? '添加论文' : '添加课程'">
       <header class="head">
-        <h2>添加课程</h2>
+        <h2>{{ tab === "paper" ? "添加论文" : "添加课程" }}</h2>
         <button type="button" class="close" data-action="close-add-course" @click="emit('close')">
           ✕
         </button>
       </header>
 
-      <p class="hint">
-        选择一个文件夹，里面放课程视频（可含一份 PDF 教材）；转写稿放在
-        <code>transcripts/</code>，索引放在 <code>data/</code>。
-      </p>
+      <div class="kind-switch" role="tablist" aria-label="要添加什么">
+        <button
+          type="button"
+          role="tab"
+          data-action="import-tab-course"
+          :class="{ active: tab === 'course' }"
+          :aria-selected="tab === 'course'"
+          @click="tab = 'course'"
+        >
+          🎬 课程 <span class="sub">视频 + 讲义</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          data-action="import-tab-paper"
+          :class="{ active: tab === 'paper' }"
+          :aria-selected="tab === 'paper'"
+          @click="tab = 'paper'"
+        >
+          📄 论文 <span class="sub">一篇 arXiv</span>
+        </button>
+      </div>
 
       <section v-if="summary || summaryLoading" class="summary" data-role="import-summary">
         <h3>导入结束</h3>
@@ -488,7 +523,21 @@ async function submit() {
         </div>
       </section>
 
-      <section class="bili">
+      <div v-show="tab === 'course'" class="tab-pane" data-role="import-pane-course">
+      <div class="source-switch" role="tablist" aria-label="课程来源">
+        <button
+          v-for="src in COURSE_SOURCES"
+          :key="src.id"
+          type="button"
+          role="tab"
+          :class="{ active: courseSource === src.id }"
+          :aria-selected="courseSource === src.id"
+          :data-source="src.id"
+          @click="courseSource = src.id"
+        >{{ src.label }}</button>
+      </div>
+
+      <section v-show="courseSource === 'bili'" class="bili">
         <h3>从 B 站导入</h3>
         <div class="row">
           <input
@@ -620,69 +669,7 @@ async function submit() {
         </p>
       </section>
 
-      <section class="block">
-        <h3>从 arXiv 导入论文</h3>
-        <div class="row">
-          <input
-            v-model="paperInput"
-            type="text"
-            spellcheck="false"
-            placeholder="2310.06825 或 https://arxiv.org/abs/2310.06825"
-            data-role="paper-input"
-            :disabled="paperImporting"
-            @keydown.enter="probePaperInfo"
-          />
-          <button
-            type="button"
-            class="secondary"
-            :disabled="paperProbing || paperImporting"
-            data-action="probe-paper"
-            @click="probePaperInfo"
-          >
-            {{ paperProbing ? "读取中…" : "读取" }}
-          </button>
-        </div>
-        <div class="row">
-          <input
-            v-model="paperBase"
-            type="text"
-            spellcheck="false"
-            placeholder="保存位置（默认 ~/Documents/MatrixStudy-Papers）"
-            data-role="paper-base"
-            :disabled="paperImporting"
-          />
-        </div>
-        <div v-if="paperPreview" class="bili-preview" data-role="paper-preview">
-          <strong>{{ paperPreview.title }}</strong>
-          <span v-if="paperPreview.authors.length">
-            · {{ paperPreview.authors.slice(0, 3).join("、") }}{{ paperPreview.authors.length > 3 ? " 等" : "" }}
-          </span>
-          <span v-if="paperPreview.year">· {{ paperPreview.year }}</span>
-          <span>· {{ paperPreview.hasHtml ? "有 HTML 版（公式更准）" : "只有 PDF" }}</span>
-        </div>
-        <div class="row">
-          <button
-            type="button"
-            :disabled="!paperPreview || paperImporting"
-            data-action="import-paper"
-            @click="importPaperCourse"
-          >
-            {{ paperImporting ? "导入中…" : "导入论文" }}
-          </button>
-          <button
-            v-if="paperImporting"
-            type="button"
-            class="secondary"
-            data-action="cancel-import"
-            @click="stopImport"
-          >
-            {{ cancelling ? "取消中…" : "取消" }}
-          </button>
-        </div>
-        <p v-if="paperStage" class="hint" data-role="paper-progress">{{ paperStage }}</p>
-      </section>
-
-      <section class="block">
+      <section v-show="courseSource === 'ocw'" class="block">
         <h3>从开放课程网站导入（OCW）</h3>
         <div class="row">
           <input
@@ -801,6 +788,11 @@ async function submit() {
         </p>
       </section>
 
+      <div v-show="courseSource === 'local'">
+      <p class="hint">
+        选择一个文件夹，里面放课程视频（可含一份 PDF 教材）；转写稿放在
+        <code>transcripts/</code>，索引放在 <code>data/</code>。
+      </p>
       <label class="field">
         <span>课程目录</span>
         <div class="row">
@@ -870,10 +862,78 @@ async function submit() {
           <input v-model="instructor" type="text" data-role="course-instructor" />
         </label>
       </template>
+      </div>
+
+      </div>
+
+      <div v-show="tab === 'paper'" class="tab-pane" data-role="import-pane-paper">
+      <section class="block">
+        <h3>从 arXiv 导入论文</h3>
+        <div class="row">
+          <input
+            v-model="paperInput"
+            type="text"
+            spellcheck="false"
+            placeholder="2310.06825 或 https://arxiv.org/abs/2310.06825"
+            data-role="paper-input"
+            :disabled="paperImporting"
+            @keydown.enter="probePaperInfo"
+          />
+          <button
+            type="button"
+            class="secondary"
+            :disabled="paperProbing || paperImporting"
+            data-action="probe-paper"
+            @click="probePaperInfo"
+          >
+            {{ paperProbing ? "读取中…" : "读取" }}
+          </button>
+        </div>
+        <div class="row">
+          <input
+            v-model="paperBase"
+            type="text"
+            spellcheck="false"
+            placeholder="保存位置（默认 ~/Documents/MatrixStudy-Papers）"
+            data-role="paper-base"
+            :disabled="paperImporting"
+          />
+        </div>
+        <div v-if="paperPreview" class="bili-preview" data-role="paper-preview">
+          <strong>{{ paperPreview.title }}</strong>
+          <span v-if="paperPreview.authors.length">
+            · {{ paperPreview.authors.slice(0, 3).join("、") }}{{ paperPreview.authors.length > 3 ? " 等" : "" }}
+          </span>
+          <span v-if="paperPreview.year">· {{ paperPreview.year }}</span>
+          <span>· {{ paperPreview.hasHtml ? "有 HTML 版（公式更准）" : "只有 PDF" }}</span>
+        </div>
+        <div class="row">
+          <button
+            type="button"
+            :disabled="!paperPreview || paperImporting"
+            data-action="import-paper"
+            @click="importPaperCourse"
+          >
+            {{ paperImporting ? "导入中…" : "导入论文" }}
+          </button>
+          <button
+            v-if="paperImporting"
+            type="button"
+            class="secondary"
+            data-action="cancel-import"
+            @click="stopImport"
+          >
+            {{ cancelling ? "取消中…" : "取消" }}
+          </button>
+        </div>
+        <p v-if="paperStage" class="hint" data-role="paper-progress">{{ paperStage }}</p>
+      </section>
+
+      </div>
 
       <p v-if="error" class="error" data-role="course-error">{{ error }}</p>
 
-      <footer class="foot">
+      <footer class="foot" v-show="tab === 'course' && courseSource === 'local'">
         <button type="button" class="ghost" data-action="cancel-add-course" @click="emit('close')">
           取消
         </button>
@@ -901,7 +961,9 @@ async function submit() {
   background: rgba(0, 0, 0, 0.45);
 }
 .dialog {
-  width: min(560px, calc(100vw - 48px));
+  width: min(600px, calc(100vw - 48px));
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
   padding: 16px;
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -985,7 +1047,63 @@ async function submit() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 8px;
+  margin-bottom: 10px;
+}
+/* Course vs paper: two big halves so the first click already tells the two
+   jobs apart, instead of stacking every form into one long scroll. */
+.kind-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-bottom: 12px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.kind-switch button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-dim);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.kind-switch button .sub {
+  font-size: 11px;
+  opacity: 0.8;
+}
+.kind-switch button.active {
+  background: var(--bg-elev);
+  color: var(--fg);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+/* Where the course comes from; only the chosen source is shown. */
+.source-switch {
+  display: flex;
+  gap: 2px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.source-switch button {
+  padding: 6px 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--fg-dim);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.source-switch button.active {
+  border-bottom-color: var(--accent);
+  color: var(--fg);
 }
 h2 {
   margin: 0;

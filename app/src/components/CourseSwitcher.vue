@@ -5,7 +5,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { courseStatuses, type CourseStatus } from "../api";
 import { useCoursesStore } from "../stores/courses";
 
-const emit = defineEmits<{ switched: []; add: [] }>();
+const emit = defineEmits<{ switched: []; add: []; "add-paper": [] }>();
 const store = useCoursesStore();
 const open = ref(false);
 const busyId = ref("");
@@ -76,6 +76,11 @@ async function remove(id: string) {
 function requestAdd() {
   open.value = false;
   emit("add");
+}
+
+function requestAddPaper() {
+  open.value = false;
+  emit("add-paper");
 }
 
 function onDocPointer(event: PointerEvent) {
@@ -156,6 +161,9 @@ onBeforeUnmount(() => {
       <div class="footer">
         <button type="button" class="add" data-action="add-course" @click="requestAdd">
           ＋ 添加课程…
+        </button>
+        <button type="button" class="add" data-action="add-paper" @click="requestAddPaper">
+          📄 添加论文…
         </button>
       </div>
       <p v-if="store.error" class="error">{{ store.error }}</p>

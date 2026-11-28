@@ -127,6 +127,13 @@ const videoSrc = ref("");
 const videoElKey = ref(0); // forces the <video> element to reload on episode change
 const settingsOpen = ref(false);
 const courseDialogOpen = ref(false);
+/** Which form the dialog shows first: a course (video) or a paper (arXiv). */
+const courseDialogTab = ref<"course" | "paper">("course");
+
+function openCourseDialog(tab: "course" | "paper") {
+  courseDialogTab.value = tab;
+  courseDialogOpen.value = true;
+}
 
 // ---- subtitles ----------------------------------------------------------
 // The teacher's accent is hard to follow, so the transcript can be shown over
@@ -1169,7 +1176,11 @@ async function reloadLlm() {
       <span class="app-title">{{ courses.active?.title ?? "课程" }}</span>
       <span v-if="linkage.followMode" class="badge follow-on">跟随模式</span>
       <span v-else class="badge follow-off">已暂停跟随</span>
-      <CourseSwitcher @switched="onCourseSwitched" @add="courseDialogOpen = true" />
+      <CourseSwitcher
+        @switched="onCourseSwitched"
+        @add="openCourseDialog('course')"
+        @add-paper="openCourseDialog('paper')"
+      />
       <button
         v-if="canAutoChapters && !chapterJob"
         class="chapter-auto-btn"
@@ -1201,6 +1212,7 @@ async function reloadLlm() {
       />
       <AddCourseDialog
         :visible="courseDialogOpen"
+        :initial-tab="courseDialogTab"
         @close="courseDialogOpen = false"
         @added="onCourseAdded"
       />

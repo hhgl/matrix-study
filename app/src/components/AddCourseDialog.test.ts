@@ -145,11 +145,32 @@ beforeEach(() => {
   cancelTask.mockReset().mockResolvedValue(undefined);
 });
 
-function mountDialog(visible = true) {
+function mountDialog(visible = true, initialTab: "course" | "paper" = "course") {
   return mount(AddCourseDialog, {
-    props: { visible },
+    props: { visible, initialTab },
     global: { plugins: [pinia] },
   });
+}
+
+/** v-show sets `display: none` inline; jsdom has no layout, so `isVisible()`
+ *  would miss a hidden ancestor. This walks up to the pane instead. */
+function shown(w: ReturnType<typeof mountDialog>, selector: string): boolean {
+  const el = w.find(selector);
+  if (!el.exists()) return false;
+  for (let node = el.element as HTMLElement | null; node; node = node.parentElement) {
+    if (node.style?.display === "none") return false;
+    if (node.classList?.contains("dialog")) break;
+  }
+  return true;
+}
+
+/** Switch the visible form the way a user would (course → source / paper). */
+async function showSource(w: ReturnType<typeof mountDialog>, id: "bili" | "ocw" | "local") {
+  await w.find(`[data-source="${id}"]`).trigger("click");
+}
+
+async function showPaper(w: ReturnType<typeof mountDialog>) {
+  await w.find('[data-action="import-tab-paper"]').trigger("click");
 }
 
 describe("AddCourseDialog", () => {
@@ -160,6 +181,7 @@ describe("AddCourseDialog", () => {
 
   it("scans a directory and shows what it found", async () => {
     const w = mountDialog();
+    await showSource(w, "local");
     await w.find('[data-role="course-path"]').setValue("/media/physics");
     await w.find('[data-action="scan-course"]').trigger("click");
     await flushPromises();
@@ -176,6 +198,7 @@ describe("AddCourseDialog", () => {
 
   it("adds the course with the edited title and emits it", async () => {
     const w = mountDialog();
+    await showSource(w, "local");
     await w.find('[data-role="course-path"]').setValue("/media/physics");
     await w.find('[data-action="scan-course"]').trigger("click");
     await flushPromises();
@@ -188,6 +211,7 @@ describe("AddCourseDialog", () => {
 
   it("disables adding before a scan succeeds", async () => {
     const w = mountDialog();
+    await showSource(w, "local");
     expect(w.find('[data-action="confirm-add-course"]').attributes("disabled")).toBeDefined();
   });
 
@@ -203,6 +227,7 @@ describe("AddCourseDialog", () => {
 
   it("lets the user pick a folder and scans it right away", async () => {
     const w = mountDialog();
+    await showSource(w, "local");
     openFolder.mockResolvedValue("/media/physics");
     await w.find("[data-action='pick-course-dir']").trigger("click");
     await flushPromises();
@@ -218,6 +243,7 @@ describe("AddCourseDialog", () => {
 
   it("does nothing when the folder picker is cancelled", async () => {
     const w = mountDialog();
+    await showSource(w, "local");
     openFolder.mockResolvedValue(null);
     await w.find("[data-action='pick-course-dir']").trigger("click");
     await flushPromises();
@@ -330,6 +356,7 @@ describe("AddCourseDialog", () => {
 
   it("probes an OCW page and previews its handouts", async () => {
     const w = mountDialog();
+    await showSource(w, "ocw");
     await w.find("[data-role='ocw-url']").setValue("https://ocw.example/?p=9");
     await w.find("[data-action='probe-ocw']").trigger("click");
     await flushPromises();
@@ -368,6 +395,7 @@ describe("AddCourseDialog", () => {
 
   it("imports an OCW course with the proxy and title", async () => {
     const w = mountDialog();
+    await showSource(w, "ocw");
     await w.find("[data-role='ocw-url']").setValue("https://ocw.example/?p=9");
     await w.find("[data-action='probe-ocw']").trigger("click");
     await flushPromises();
@@ -403,6 +431,7 @@ describe("AddCourseDialog", () => {
 
   it("downloads the videos from a Bilibili mirror when one is given", async () => {
     const w = mountDialog();
+    await showSource(w, "ocw");
     await w.find("[data-role='ocw-url']").setValue("https://ocw.example/?p=9");
     await w.find("[data-action='probe-ocw']").trigger("click");
     await flushPromises();
@@ -419,6 +448,39 @@ describe("AddCourseDialog", () => {
       true,
       "https://www.bilibili.com/video/BV1v94y1x7gx",
     );
+  });
+
+  it("opens on the course tab with only the Bilibili form visible", () => {
+    const w = mountDialog();
+    expect(w.find('[data-action="import-tab-course"]').attributes("aria-selected")).toBe("true");
+    expect(shown(w, '[data-role="bilibili-url"]')).toBe(true);
+    expect(shown(w, '[data-role="ocw-url"]')).toBe(false);
+    expect(shown(w, '[data-role="course-path"]')).toBe(false);
+    expect(shown(w, '[data-role="paper-input"]')).toBe(false);
+  });
+
+  it("opens on the paper tab when asked to and hides every course form", () => {
+    const w = mountDialog(true, "paper");
+    expect(w.find('[data-action="import-tab-paper"]').attributes("aria-selected")).toBe("true");
+    expect(w.find("h2").text()).toBe("添加论文");
+    expect(shown(w, '[data-role="paper-input"]')).toBe(true);
+    expect(shown(w, '[data-role="bilibili-url"]')).toBe(false);
+    expect(shown(w, '[data-role="ocw-url"]')).toBe(false);
+    expect(shown(w, '[data-role="course-path"]')).toBe(false);
+  });
+
+  it("switches between the three course sources without showing the others", async () => {
+    const w = mountDialog();
+    await showSource(w, "ocw");
+    expect(shown(w, '[data-role="ocw-url"]')).toBe(true);
+    expect(shown(w, '[data-role="bilibili-url"]')).toBe(false);
+    await showSource(w, "local");
+    expect(shown(w, '[data-role="course-path"]')).toBe(true);
+    expect(shown(w, '[data-action="confirm-add-course"]')).toBe(true);
+    expect(shown(w, '[data-role="ocw-url"]')).toBe(false);
+    // the local form's footer must not appear under a URL source
+    await showSource(w, "bili");
+    expect(shown(w, '[data-action="confirm-add-course"]')).toBe(false);
   });
 
   it("emits close from the cancel button", async () => {
@@ -458,6 +520,7 @@ describe("AddCourseDialog", () => {
 
   it("previews an arXiv paper before importing it", async () => {
     const w = mountDialog();
+    await showPaper(w);
     await w.find("[data-role='paper-input']").setValue("2310.06825");
     await w.find("[data-action='probe-paper']").trigger("click");
     await flushPromises();
@@ -471,6 +534,7 @@ describe("AddCourseDialog", () => {
 
   it("imports a paper with the chosen folder", async () => {
     const w = mountDialog();
+    await showPaper(w);
     await w.find("[data-role='paper-input']").setValue("https://arxiv.org/abs/2310.06825");
     await w.find("[data-action='probe-paper']").trigger("click");
     await flushPromises();
