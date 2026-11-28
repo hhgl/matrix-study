@@ -56,6 +56,11 @@ describe("formula mode wiring", () => {
     expect(ask).toContain("why");
   });
 
+  it("loads the KaTeX stylesheet so formulas are typeset instead of shown as literal $…$", () => {
+    const main = readFileSync(join(process.cwd(), "src/main.ts"), "utf8");
+    expect(main).toContain('import "katex/dist/katex.min.css"');
+  });
+
   it("the viewer exposes textNear so the explainer gets the surrounding sentences", () => {
     expect(viewer).toMatch(/defineExpose\(\{[\s\S]*?textNear/);
     expect(viewer).toContain("positionedText");

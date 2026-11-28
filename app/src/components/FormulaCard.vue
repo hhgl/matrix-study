@@ -22,6 +22,7 @@ const LEVEL_LABELS: Array<{ value: FormulaLevel; label: string }> = [
 ];
 
 const open = reactive({
+  overview: true,
   intuition: true,
   symbols: true,
   steps: false,
@@ -65,8 +66,8 @@ function mathHtml(latex: string): string {
   return renderMarkdown(text.includes("$") ? text : `$$\n${text}\n$$`);
 }
 
-function textHtml(text: string): string {
-  return renderMarkdown(text);
+function textHtml(text: string | undefined): string {
+  return renderMarkdown(text ?? "");
 }
 
 function askStep(step: { latex: string; why: string; title: string }) {
@@ -146,11 +147,24 @@ async function copy(kind: "latex" | "markdown") {
       </div>
     </header>
 
-    <div v-if="imageUrl" class="crop" data-role="formula-crop">
-      <img :src="imageUrl" alt="公式截图" />
-    </div>
-
-    <div class="latex" data-role="formula-latex" v-html="mathHtml(explanation.latex)" />
+    <section class="fold" :class="{ open: open.overview }" data-role="fold-overview">
+      <button
+        type="button"
+        class="fold-head"
+        data-action="toggle-overview"
+        :aria-expanded="open.overview"
+        @click="toggle('overview')"
+      >
+        <span class="chev">▸</span><span class="name">原图与公式</span>
+        <span class="hint">{{ open.overview ? "点击收起" : "点击展开" }}</span>
+      </button>
+      <div v-if="open.overview" class="overview-body" data-role="formula-overview">
+        <div v-if="imageUrl" class="crop" data-role="formula-crop">
+          <img :src="imageUrl" alt="公式截图" />
+        </div>
+        <div class="latex" data-role="formula-latex" v-html="mathHtml(explanation.latex)" />
+      </div>
+    </section>
 
     <section class="fold" :class="{ open: open.intuition }" data-role="fold-intuition">
       <button type="button" class="fold-head" data-action="toggle-intuition" @click="toggle('intuition')">
@@ -169,8 +183,8 @@ async function copy(kind: "latex" | "markdown") {
         <tbody>
           <tr v-for="s in explanation.symbols" :key="s.symbol">
             <td v-html="mathHtml('$' + s.symbol + '$')" />
-            <td>{{ s.meaning }}</td>
-            <td class="kind">{{ s.kind }}</td>
+            <td v-html="textHtml(s.meaning)" />
+            <td class="kind" v-html="textHtml(s.kind)" />
           </tr>
         </tbody>
       </table>
@@ -320,6 +334,12 @@ async function copy(kind: "latex" | "markdown") {
 }
 .fold {
   border-top: 1px solid var(--line);
+}
+.overview-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 8px;
 }
 .fold-head {
   width: 100%;

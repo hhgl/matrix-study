@@ -20,7 +20,7 @@ function sample(overrides: Partial<FormulaExplanation> = {}): FormulaExplanation
     latex: "\\mathbb{E}[|\\hat R - R|] \\le \\sqrt{\\frac{\\log(1/\\delta)}{2m}}",
     intuition: "样本越多，误差上界以 1/√m 的速度变小。",
     symbols: [
-      { symbol: "m", meaning: "样本数", kind: "正整数" },
+      { symbol: "m", meaning: "样本数", kind: "正整数 $m \\ge 1$" },
       { symbol: "\\delta", meaning: "失败概率上界" },
     ],
     steps: [
@@ -48,6 +48,13 @@ describe("FormulaCard", () => {
     const symbols = w.findAll("[data-role='formula-symbols'] tbody tr");
     expect(symbols).toHaveLength(2);
     expect(symbols[0].text()).toContain("样本数");
+    expect(symbols[0].html()).not.toContain("$");
+    expect(symbols[0].html()).toContain("katex");
+    // the crop + LaTeX block has its own fold and starts open
+    expect(w.find("[data-role='formula-overview']").exists()).toBe(true);
+    await w.find("[data-action='toggle-overview']").trigger("click");
+    expect(w.find("[data-role='formula-overview']").exists()).toBe(false);
+    expect(w.find("[data-role='formula-latex']").exists()).toBe(false);
     // steps / prerequisites / pitfalls start folded
     expect(w.find("[data-role='formula-steps']").exists()).toBe(false);
     expect(w.find("[data-role='formula-prerequisites']").exists()).toBe(false);
