@@ -252,6 +252,8 @@ async function onPdfSelect(rect: Rect) {
 
 function onPdfSelectCancel() {
   trace("box-select cancelled by user");
+  // "取消" on the confirm bar ends the whole crop mode, not just this drag.
+  exitCropModes();
 }
 
 // Video pane: capture the current video frame as a PNG and queue it for the
@@ -438,9 +440,13 @@ async function openInsightsTab() {
 const figureMode = ref(false);
 
 function toggleFigureMode() {
-  if (formulaMode.value) formulaMode.value = false;
-  figureMode.value = !figureMode.value;
-  selectionMode.value = figureMode.value;
+  if (figureMode.value) {
+    exitCropModes();
+    return;
+  }
+  figureMode.value = true;
+  formulaMode.value = false;
+  selectionMode.value = true;
   cropError.value = "";
 }
 
@@ -459,9 +465,13 @@ const formulaMode = ref(false);
 let lastFormulaCrop: { imageBase64: string; pdfPage: number; context: string } | null = null;
 
 function toggleFormulaMode() {
-  formulaMode.value = !formulaMode.value;
-  selectionMode.value = formulaMode.value;
-  if (formulaMode.value) figureMode.value = false;
+  if (formulaMode.value) {
+    exitCropModes();
+    return;
+  }
+  formulaMode.value = true;
+  figureMode.value = false;
+  selectionMode.value = true;
   cropError.value = "";
 }
 
@@ -735,7 +745,23 @@ function onPdfTextAction(payload: { action: TextAction; text: string }) {
 }
 
 function toggleSelectionMode() {
-  selectionMode.value = !selectionMode.value;
+  // Plain box-select: turning it on leaves formula/figure mode, turning it off
+  // leaves every crop mode so the toolbar never ends up with a stuck active one.
+  if (selectionMode.value) {
+    exitCropModes();
+    return;
+  }
+  figureMode.value = false;
+  formulaMode.value = false;
+  selectionMode.value = true;
+  cropError.value = "";
+}
+
+/** Leave every crop mode (formula / figure / plain box-select) and hide the overlay. */
+function exitCropModes() {
+  formulaMode.value = false;
+  figureMode.value = false;
+  selectionMode.value = false;
   cropError.value = "";
 }
 
@@ -988,7 +1014,12 @@ onMounted(() => {
 });
 
 function onEscape(event: KeyboardEvent) {
-  if (event.key === "Escape" && chatFullscreen.value) {
+  if (event.key !== "Escape") return;
+  if (selectionMode.value || formulaMode.value || figureMode.value) {
+    exitCropModes();
+    return;
+  }
+  if (chatFullscreen.value) {
     chatFullscreen.value = false;
   }
 }

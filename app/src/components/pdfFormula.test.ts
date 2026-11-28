@@ -18,10 +18,26 @@ describe("formula mode wiring", () => {
 
   it("keeps formula mode and figure mode mutually exclusive", () => {
     const toggle = app.match(/function toggleFormulaMode\(\) \{[\s\S]*?\n\}/)?.[0] ?? "";
-    expect(toggle).toContain("selectionMode.value = formulaMode.value");
+    expect(toggle).toContain("selectionMode.value = true");
     expect(toggle).toContain("figureMode.value = false");
     const figure = app.match(/function toggleFigureMode\(\) \{[\s\S]*?\n\}/)?.[0] ?? "";
     expect(figure).toContain("formulaMode.value = false");
+  });
+
+  it("every way out of a crop mode clears all three flags (no stuck active button)", () => {
+    // One shared exit that resets formula / figure / plain box-select together.
+    const exit = app.match(/function exitCropModes\(\) \{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(exit).toContain("formulaMode.value = false");
+    expect(exit).toContain("figureMode.value = false");
+    expect(exit).toContain("selectionMode.value = false");
+    // Toggling an active mode off, the plain box-select button, the confirm
+    // bar's "取消", and Escape all route through it.
+    for (const name of ["toggleFormulaMode", "toggleFigureMode", "toggleSelectionMode", "onPdfSelectCancel"]) {
+      const fn = app.match(new RegExp(`function ${name}\\(\\)? ?\\{[\\s\\S]*?\\n\\}`))?.[0] ?? "";
+      expect(fn, name).toContain("exitCropModes()");
+    }
+    const escape = app.match(/function onEscape\(event: KeyboardEvent\) \{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(escape).toContain("exitCropModes()");
   });
 
   it("routes a crop to the explainer before the figure branch and passes the level", () => {
