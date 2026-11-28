@@ -40,6 +40,7 @@ fn parse_kind(kind: &str) -> Result<AssetKind, String> {
         "video" => Ok(AssetKind::Video),
         "transcript" => Ok(AssetKind::Transcript),
         "derivation" => Ok(AssetKind::Derivation),
+        "formula" => Ok(AssetKind::Formula),
         other => Err(format!("unknown asset kind: {other}")),
     }
 }
@@ -163,6 +164,47 @@ pub async fn analyze_figure(
 ) -> Result<crate::derivation::Derivation, String> {
     let png = crate::derivation::decode_base64(&image_base64)?;
     state.analyze_figure(&course_id, pdf_page, &png).await
+}
+
+/// Explains a formula cropped out of the current page, at a chosen depth level.
+#[tauri::command]
+pub async fn explain_formula(
+    state: State<'_, AppState>,
+    course_id: String,
+    pdf_page: i64,
+    image_base64: String,
+    context_text: Option<String>,
+    level: Option<String>,
+    force: Option<bool>,
+) -> Result<crate::formula::FormulaExplanation, String> {
+    let png = crate::derivation::decode_base64(&image_base64)?;
+    state
+        .explain_formula(
+            &course_id,
+            pdf_page,
+            &png,
+            context_text.as_deref().unwrap_or(""),
+            level.as_deref().unwrap_or("intuition"),
+            force.unwrap_or(false),
+        )
+        .await
+}
+
+#[tauri::command]
+pub fn list_formulas(
+    state: State<'_, AppState>,
+    course_id: Option<String>,
+    limit: Option<u32>,
+) -> Result<Vec<crate::formula::FormulaExplanation>, String> {
+    let course_id = course_id.unwrap_or_else(|| state.course().id.clone());
+    let limit = limit.unwrap_or(100).clamp(1, 500) as usize;
+    state.open_store()?.list_formulas(&course_id, limit)
+}
+
+#[tauri::command]
+pub fn delete_formula(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.open_store()?.delete_formula(&id)?;
+    Ok(())
 }
 
 /// Structured overview of a paper (cached; `force` regenerates it).

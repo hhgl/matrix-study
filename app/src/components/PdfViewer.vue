@@ -62,11 +62,52 @@ const emit = defineEmits<{
 // parent can grab it via template ref + getCurrentInstance or by passing an
 // external ref. Simpler: emit the canvas reference once it's ready and let
 // the parent stash it.
+/**
+ * Text around a page-local CSS-px rect: items that overlap the rect first
+ * (top to bottom), then the nearest lines above/below as context. Used to give
+ * the formula explainer the sentences surrounding the formula.
+ */
+function textNear(rect: { x: number; y: number; width: number; height: number }, maxChars = 600): string {
+  const cx = rect.x + rect.width / 2;
+  const cy = rect.y + rect.height / 2;
+  const inside = positionedText.filter(
+    (it) => it.x < rect.x + rect.width && it.x + Math.max(it.w, 1) > rect.x && it.y < rect.y + rect.height && it.y + it.h > rect.y,
+  );
+  const scored = positionedText
+    .filter((it) => !inside.includes(it))
+    .map((it) => ({ it, d: Math.hypot(it.x + it.w / 2 - cx, it.y + it.h / 2 - cy) }))
+    .sort((a, b) => a.d - b.d)
+    .slice(0, 40)
+    .map((s) => s.it);
+  const lines = new Map<number, PositionedText[]>();
+  const push = (it: PositionedText) => {
+    const key = Math.round(it.y / 4);
+    const bucket = lines.get(key) ?? [];
+    bucket.push(it);
+    lines.set(key, bucket);
+  };
+  inside.forEach(push);
+  scored.forEach(push);
+  const ordered = [...lines.keys()].sort((a, b) => a - b);
+  return ordered
+    .map((key) =>
+      (lines.get(key) ?? [])
+        .slice()
+        .sort((a, b) => a.x - b.x)
+        .map((it) => it.str)
+        .join(" "),
+    )
+    .join("\n")
+    .replace(/\s+/g, " ")
+    .slice(0, maxChars);
+}
+
 defineExpose({
   getCanvas: () => canvasRef.value,
   goPrev,
   goNext,
   getNumPages: () => numPages.value,
+  textNear,
 });
 
 const canvasRef = ref<HTMLCanvasElement | null>(null);
@@ -76,6 +117,9 @@ const actionsVisible = ref(false);
 /** Page the current selection belongs to — the note only shows on that page. */
 const textSelPage = ref<number | null>(null);
 const pageText = ref("");
+/** Text items with page-local positions (CSS px), kept for `textNear`. */
+type PositionedText = { str: string; x: number; y: number; w: number; h: number };
+let positionedText: PositionedText[] = [];
 const wrapScrollTop = ref(0);
 const textSel = ref<{
   text: string;
@@ -125,7 +169,17 @@ async function renderTextLayer(pdfPage: pdfjsLib.PDFPageProxy, scale: number) {
     viewport,
   });
   await layer.render();
-  const rawItems = (textContent as { items?: Array<{ str?: string; hasEOL?: boolean }> }).items ?? [];
+  const rawItems = (textContent as {
+    items?: Array<{ str?: string; hasEOL?: boolean; transform?: number[]; width?: number; height?: number }>;
+  }).items ?? [];
+  positionedText = rawItems
+    .filter((item) => (item.str ?? "").trim() !== "" && Array.isArray(item.transform) && item.transform.length >= 6)
+    .map((item) => {
+      const tx = item.transform ?? [1, 0, 0, 1, 0, 0];
+      // pdf.js transform: [a, b, c, d, e, f]; (e, f) is the baseline origin in viewport units.
+      const size = Math.max(Math.hypot(tx[0], tx[1]), Math.hypot(tx[2], tx[3]), 1);
+      return { str: item.str ?? "", x: tx[4], y: tx[5] - size, w: item.width ?? 0, h: size };
+    });
   pageText.value = rawItems
     .map((item) => `${item.str ?? ""}${item.hasEOL ? "\n" : " "}`)
     .join("")

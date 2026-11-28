@@ -8,7 +8,7 @@ import type { Index } from "../lib/segmentQuery";
 
 export type { Index };
 
-export type AssetKind = "pdf" | "video" | "transcript" | "derivation";
+export type AssetKind = "pdf" | "video" | "transcript" | "derivation" | "formula";
 
 export interface LlmConfig {
   providerName: string;
@@ -583,6 +583,80 @@ export function analyzeFigure(
   imageBase64: string,
 ): Promise<Derivation> {
   return invoke<Derivation>("analyze_figure", { courseId, pdfPage, imageBase64 });
+}
+
+// ── Formula explanations ───────────────────────────────────────────────────
+
+export type FormulaLevel = "intuition" | "undergraduate" | "rigorous";
+
+export interface FormulaSymbol {
+  symbol: string;
+  meaning: string;
+  kind?: string;
+}
+
+export interface FormulaStep {
+  title: string;
+  latex: string;
+  why: string;
+}
+
+export interface FormulaPrerequisite {
+  concept: string;
+  oneLiner: string;
+  whyHere: string;
+}
+
+export interface FormulaCheck {
+  question: string;
+  answer: string;
+}
+
+export interface FormulaExplanation {
+  id: string;
+  courseId: string;
+  pdfPage: number;
+  fingerprint: string;
+  level: FormulaLevel | string;
+  imagePath: string;
+  title: string;
+  latex: string;
+  intuition: string;
+  symbols: FormulaSymbol[];
+  steps: FormulaStep[];
+  prerequisites: FormulaPrerequisite[];
+  pitfalls: string[];
+  check: FormulaCheck;
+  confidence: "high" | "medium" | "low" | string;
+  model: string;
+  createdAt: number;
+}
+
+/** Explains a formula crop; cached per (crop, level) on the backend. */
+export function explainFormula(
+  courseId: string,
+  pdfPage: number,
+  imageBase64: string,
+  context: string,
+  level: string,
+  force = false,
+): Promise<FormulaExplanation> {
+  return invoke<FormulaExplanation>("explain_formula", {
+    courseId,
+    pdfPage,
+    imageBase64,
+    contextText: context,
+    level,
+    force,
+  });
+}
+
+export function listFormulas(courseId: string, limit = 100): Promise<FormulaExplanation[]> {
+  return invoke<FormulaExplanation[]>("list_formulas", { courseId, limit });
+}
+
+export function deleteFormula(id: string): Promise<void> {
+  return invoke<void>("delete_formula", { id });
 }
 
 export function onPaperProgress(

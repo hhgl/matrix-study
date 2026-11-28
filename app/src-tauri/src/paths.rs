@@ -13,6 +13,8 @@ pub enum AssetKind {
     Transcript,
     /// PNG frames captured from the video, stored with the derivations.
     Derivation,
+    /// Formula crops saved with their explanations.
+    Formula,
 }
 
 impl AssetKind {
@@ -22,6 +24,7 @@ impl AssetKind {
             AssetKind::Video => &["mp4", "m4v", "mov"],
             AssetKind::Transcript => &["json"],
             AssetKind::Derivation => &["png"],
+            AssetKind::Formula => &["png"],
         }
     }
 }

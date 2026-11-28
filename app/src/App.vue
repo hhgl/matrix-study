@@ -9,6 +9,7 @@ import { useChatStore } from "./stores/chat";
 import { useCoursesStore } from "./stores/courses";
 import { useDerivationsStore } from "./stores/derivations";
 import { useHighlightsStore } from "./stores/highlights";
+import { useFormulasStore } from "./stores/formulas";
 import { useSplitLayout } from "./composables/useSplitLayout";
 import IndexTree from "./components/IndexTree.vue";
 import PdfViewer from "./components/PdfViewer.vue";
@@ -17,11 +18,12 @@ import ChatPanel from "./components/ChatPanel.vue";
 import DerivationPanel from "./components/DerivationPanel.vue";
 import PaperInsightsPanel from "./components/PaperInsightsPanel.vue";
 import NotesPanel from "./components/NotesPanel.vue";
+import FormulaPanel from "./components/FormulaPanel.vue";
 import Divider from "./components/Divider.vue";
 import EpisodePicker from "./components/EpisodePicker.vue";
 import { paperInsights, annotateText } from "./api";
 import { looksChinese } from "./lib/textDetect";
-import type { Citation, Derivation, PaperSummary } from "./api";
+import type { Citation, Derivation, PaperSummary, FormulaExplanation, FormulaLevel } from "./api";
 import ModelPicker from "./components/ModelPicker.vue";
 import CourseSwitcher from "./components/CourseSwitcher.vue";
 import AddCourseDialog from "./components/AddCourseDialog.vue";
@@ -46,6 +48,7 @@ const chat = useChatStore();
 const courses = useCoursesStore();
 const derivations = useDerivationsStore();
 const highlights = useHighlightsStore();
+const formulas = useFormulasStore();
 const layout = useSplitLayout();
 
 // Background chapter generation for courses added without chapter data; the
@@ -219,6 +222,18 @@ async function onPdfSelect(rect: Rect) {
   try {
     const blob = await cropCanvasToPng(canvas, crop);
     const dataBase64 = await blobToBase64(blob);
+    if (formulaMode.value) {
+      trace(`box-select captured ${crop.sw}x${crop.sh}px, explaining formula`);
+      selectionMode.value = false;
+      formulaMode.value = false;
+      lastFormulaCrop = {
+        imageBase64: dataBase64,
+        pdfPage: Math.max(1, linkage.pdfPage),
+        context: await formulaContext(rect),
+      };
+      await explainPdfFormula(dataBase64);
+      return;
+    }
     if (figureMode.value) {
       trace(`box-select captured ${crop.sw}x${crop.sh}px, analysing figure`);
       selectionMode.value = false;
@@ -264,7 +279,7 @@ async function captureVideoFrame() {
 // Middle-pane tabs: the textbook and the derivations read from captured
 // frames. Both stay mounted (v-show) so switching back does not reload the
 // PDF or lose scroll state.
-const centerTab = ref<"pdf" | "derivations" | "insights" | "notes">("pdf");
+const centerTab = ref<"pdf" | "derivations" | "insights" | "formulas" | "notes">("pdf");
 
 /// Papers have no video pane: the center column takes the whole width.
 const isPaper = computed(() => (courses.active?.kind ?? "") === "paper");
@@ -423,6 +438,7 @@ async function openInsightsTab() {
 const figureMode = ref(false);
 
 function toggleFigureMode() {
+  if (formulaMode.value) formulaMode.value = false;
   figureMode.value = !figureMode.value;
   selectionMode.value = figureMode.value;
   cropError.value = "";
@@ -438,11 +454,93 @@ async function analyzePdfFigure(dataBase64: string) {
   );
   if (record) centerTab.value = "derivations";
 }
+// ── Formula explainer (crop a formula, get a teachable explanation) ───────
+const formulaMode = ref(false);
+let lastFormulaCrop: { imageBase64: string; pdfPage: number; context: string } | null = null;
+
+function toggleFormulaMode() {
+  formulaMode.value = !formulaMode.value;
+  selectionMode.value = formulaMode.value;
+  if (formulaMode.value) figureMode.value = false;
+  cropError.value = "";
+}
+
+/** Sentence(s) around the crop: the page text closest to the selected box. */
+async function formulaContext(rect: Rect): Promise<string> {
+  const viewer = pdfViewerRef.value;
+  if (!viewer) return "";
+  try {
+    return await viewer.textNear?.({ x: rect.left, y: rect.top, width: rect.width, height: rect.height }) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+async function explainPdfFormula(dataBase64: string, level: FormulaLevel = "intuition", force = false) {
+  const courseId = courses.active?.id ?? "";
+  if (!courseId || !lastFormulaCrop) return;
+  centerTab.value = "formulas";
+  const record = await formulas.explain(
+    courseId,
+    lastFormulaCrop.pdfPage,
+    dataBase64,
+    lastFormulaCrop.context,
+    level,
+    force,
+  );
+  if (record) cropError.value = "";
+}
+
+function onFormulaLevel(level: FormulaLevel) {
+  if (!lastFormulaCrop) return;
+  void explainPdfFormula(lastFormulaCrop.imageBase64, level);
+}
+
+function onFormulaAsk(payload: { latex: string; why: string; title: string }) {
+  const f = formulas.current;
+  const lines = [
+    `关于公式「${f?.title ?? ""}」（第 ${f?.pdfPage ?? "?"} 页）的这一步推导：`,
+    "",
+    `$$${payload.latex}$$`,
+    "",
+    `这一步的说明是：${payload.why || "（模型没有给出理由）"}`,
+    "",
+    "请把这一步为什么成立讲清楚：用到了哪个定义或定理？能不能用一个具体例子说明？",
+  ];
+  chat.setDraft(lines.join("\n"));
+}
+
+async function onFormulaSaveNote(f: FormulaExplanation) {
+  const courseId = courses.active?.id ?? "";
+  if (!courseId) return;
+  await highlights.add({
+    courseId,
+    pdfPage: f.pdfPage,
+    text: f.latex,
+    rect: { x: 0.05, y: 0.05, width: 0.9, height: 0.04 },
+    section: sectionForPage(f.pdfPage),
+    color: "blue",
+    note: `公式：${f.title}\n${f.intuition}`,
+    translation: f.latex,
+    explanation: f.steps.map((s) => `${s.title}：${s.why}`).join("\n"),
+  });
+}
+
+async function loadFormulas() {
+  const courseId = courses.active?.id ?? "";
+  if (!courseId) return;
+  await formulas.load(courseId);
+}
+
 watch(isPaper, (paper) => {
   if (paper) centerTab.value = "pdf";
   paperSummary.value = null;
   paperSummaryError.value = "";
   figureMode.value = false;
+  formulaMode.value = false;
+  lastFormulaCrop = null;
+  formulas.clear();
+  if (paper) void loadFormulas();
 });
 // Fullscreen chat hides the three panes and lets the Q&A area take the window.
 const chatFullscreen = ref(false);
@@ -1142,6 +1240,18 @@ async function reloadLlm() {
               v-if="isPaper"
               type="button"
               role="tab"
+              data-tab="formulas"
+              :class="{ active: centerTab === 'formulas' }"
+              :aria-selected="centerTab === 'formulas'"
+              @click="centerTab = 'formulas'"
+            >
+              公式
+              <span v-if="formulas.items.length" class="tab-count">{{ formulas.items.length }}</span>
+            </button>
+            <button
+              v-if="isPaper"
+              type="button"
+              role="tab"
               data-tab="notes"
               :class="{ active: centerTab === 'notes' }"
               :aria-selected="centerTab === 'notes'"
@@ -1207,9 +1317,19 @@ async function reloadLlm() {
               {{ selectionMode && !figureMode ? '取消框选' : '框选截图' }}
             </button>
             <button
+              v-if="isPaper"
+              type="button"
+              data-action="toggle-formula-mode"
+              :class="{ active: formulaMode }"
+              @click="toggleFormulaMode"
+            >
+              {{ formulaMode ? '取消公式' : '解释公式' }}
+            </button>
+            <button
               type="button"
               data-action="toggle-figure-mode"
-              :class="{ active: figureMode }"
+              :class="{ active: figureMode && !formulaMode }"
+              :disabled="formulaMode"
               @click="toggleFigureMode"
             >
               {{ figureMode ? '取消解读' : '解读图表' }}
@@ -1243,6 +1363,22 @@ async function reloadLlm() {
             @jump="onDerivationJump"
             @ask="askAboutDerivation"
             @retry="retryDerivation"
+          />
+          <FormulaPanel
+            v-if="isPaper"
+            v-show="centerTab === 'formulas'"
+            :current="formulas.current"
+            :items="formulas.items"
+            :pending="formulas.pending"
+            :error="formulas.error"
+            :loading="formulas.loading"
+            @level="onFormulaLevel"
+            @ask="onFormulaAsk"
+            @save-note="onFormulaSaveNote"
+            @jump="(page) => { centerTab = 'pdf'; linkage.setPdfPage(page); }"
+            @delete="(id) => formulas.remove(id)"
+            @select="(f) => (formulas.current = f)"
+            @retry="() => lastFormulaCrop && explainPdfFormula(lastFormulaCrop.imageBase64)"
           />
           <NotesPanel v-if="isPaper" v-show="centerTab === 'notes'" @jump="onHighlightJump" />
           <PaperInsightsPanel

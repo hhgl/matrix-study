@@ -359,6 +359,121 @@ impl AppState {
         result
     }
 
+    /// Explains a formula cropped out of the paper at three depth levels.
+    pub async fn explain_formula(
+        &self,
+        course_id: &str,
+        pdf_page: i64,
+        png: &[u8],
+        context: &str,
+        level: &str,
+        force: bool,
+    ) -> Result<crate::formula::FormulaExplanation, String> {
+        let course = self.course();
+        if course.id != course_id {
+            return Err("只能解释当前论文里的公式".to_string());
+        }
+        if png.is_empty() {
+            return Err("图片数据为空".to_string());
+        }
+        if self.analysis_busy.swap(true, Ordering::SeqCst) {
+            return Err("上一张图还在识别中，请稍候".to_string());
+        }
+        let result = async {
+            let endpoint = self.chat_endpoint()?;
+            self.explain_formula_with(&endpoint, &course, pdf_page, png, context, level, force)
+                .await
+        }
+        .await;
+        self.analysis_busy.store(false, Ordering::SeqCst);
+        result
+    }
+
+    /// Same as [`AppState::explain_formula`] but with an explicit endpoint.
+    pub async fn explain_formula_with(
+        &self,
+        endpoint: &ChatEndpoint,
+        course: &Course,
+        pdf_page: i64,
+        png: &[u8],
+        context: &str,
+        level: &str,
+        force: bool,
+    ) -> Result<crate::formula::FormulaExplanation, String> {
+        let level = crate::formula::normalize_level(level);
+        let fp = format!(
+            "{}-{}",
+            derivation::fingerprint(png),
+            derivation::fingerprint(level.as_bytes())
+        );
+        let mut store = self.open_store()?;
+        if !force {
+            if let Some(existing) = store.find_formula_by_fingerprint(&course.id, &fp)? {
+                return Ok(existing);
+            }
+        }
+        let id = format!("fx-{}", now_millis());
+        let image_path = format!("data/formulas/{id}.png");
+        let absolute = course.path.join(&image_path);
+        if let Some(parent) = absolute.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        }
+        std::fs::write(&absolute, png)
+            .map_err(|e| format!("cannot write {}: {e}", absolute.display()))?;
+        let cleanup = |absolute: &std::path::Path| {
+            let _ = std::fs::remove_file(absolute);
+        };
+
+        let images = vec![crate::llm::Image {
+            media_type: "image/png".to_string(),
+            data_base64: crate::autochapters::base64_encode(png),
+        }];
+        let raw = match crate::llm::complete_with_images(
+            endpoint,
+            crate::formula::SYSTEM_PROMPT,
+            &crate::formula::explanation_prompt(&level, context),
+            &images,
+            3000,
+        )
+        .await
+        {
+            Ok(raw) => raw,
+            Err(error) => {
+                cleanup(&absolute);
+                return Err(explain_vision_error(error));
+            }
+        };
+        let draft = match crate::formula::parse_explanation(&raw) {
+            Ok(draft) => draft,
+            Err(error) => {
+                cleanup(&absolute);
+                return Err(error);
+            }
+        };
+        let record = crate::formula::FormulaExplanation {
+            id,
+            course_id: course.id.clone(),
+            pdf_page: pdf_page.max(1),
+            fingerprint: fp,
+            level,
+            image_path,
+            title: draft.title,
+            latex: draft.latex,
+            intuition: draft.intuition,
+            symbols: draft.symbols,
+            steps: draft.steps,
+            prerequisites: draft.prerequisites,
+            pitfalls: draft.pitfalls,
+            check: draft.check,
+            confidence: draft.confidence,
+            model: endpoint.model.clone(),
+            created_at: now_millis(),
+        };
+        store.insert_formula(&record)?;
+        Ok(record)
+    }
+
     /// Same as [`AppState::analyze_figure`] but with an explicit endpoint.
     pub async fn analyze_figure_with(
         &self,
@@ -2848,6 +2963,39 @@ mod tests {
         format!("http://{addr}")
     }
 
+    /// Mock Anthropic endpoint that keeps answering (several requests on one server).
+    async fn spawn_mock_json_server_multi(body: String, requests: usize) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for _ in 0..requests {
+                let (mut socket, _) = match listener.accept().await {
+                    Ok(pair) => pair,
+                    Err(_) => break,
+                };
+                use tokio::io::AsyncBufReadExt;
+                let reader = tokio::io::BufReader::new(&mut socket);
+                let mut lines = reader.lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if line.is_empty() {
+                        break;
+                    }
+                }
+                drop(lines);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                use tokio::io::AsyncWriteExt;
+                socket.write_all(response.as_bytes()).await.unwrap();
+                socket.flush().await.unwrap();
+                let _ = socket.shutdown().await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
     fn chapter_state() -> (tempfile::TempDir, AppState, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let course_dir = dir.path().join("course");
@@ -3272,6 +3420,89 @@ mod tests {
             .unwrap();
         assert_eq!(again.id, first.id);
         assert_eq!(state.open_store().unwrap().list_derivations(&course.id, 10).unwrap().len(), 1);
+    }
+
+    fn formula_body(level_hint: &str) -> String {
+        let steps = if level_hint == "intuition" {
+            serde_json::json!([])
+        } else {
+            serde_json::json!([{"title": "取期望", "latex": "\\mathbb{E}[|\\hat R-R|]", "why": "先看平均误差"}])
+        };
+        let answer = serde_json::json!({
+            "title": "估计误差的收敛速度",
+            "latex": "\\mathbb{E}[|\\hat R - R|] \\le \\sqrt{\\frac{\\log(1/\\delta)}{2m}}",
+            "intuition": "样本越多误差越小。",
+            "symbols": [{"symbol": "m", "meaning": "样本数", "kind": "正整数"}],
+            "steps": steps,
+            "prerequisites": [{"concept": "期望", "one_liner": "加权平均", "why_here": "误差的长期平均"}],
+            "pitfalls": ["delta 越小界越松"],
+            "check": {"question": "m 翻四倍？", "answer": "约减半"},
+            "confidence": "high"
+        })
+        .to_string();
+        serde_json::json!({"content": [{"type": "text", "text": answer}]}).to_string()
+    }
+
+    #[tokio::test]
+    async fn explain_formula_caches_per_level_and_keeps_the_crop() {
+        let (_dir, state) = paper_state();
+        let endpoint = ChatEndpoint {
+            base_url: spawn_mock_json_server_multi(formula_body("intuition"), 4).await,
+            auth_token: "token".into(),
+            model: "vision-model".into(),
+            system: "system".into(),
+            vision: true,
+        };
+        let course = state.course();
+        let png = b"\x89PNG formula".to_vec();
+
+        let first = state
+            .explain_formula_with(&endpoint, &course, 3, &png, "The bound follows from Hoeffding.", "intuition", false)
+            .await
+            .unwrap();
+        assert_eq!(first.level, "intuition");
+        assert!(first.steps.is_empty());
+        assert_eq!(first.symbols.len(), 1);
+        assert_eq!(first.pdf_page, 3);
+        assert!(course.path.join(&first.image_path).is_file());
+
+        // Same crop + same level: served from the cache, no second request.
+        let again = state
+            .explain_formula_with(&endpoint, &course, 3, &png, "", "intuition", false)
+            .await
+            .unwrap();
+        assert_eq!(again.id, first.id);
+
+        // Same crop, another level: a different cache entry.
+        let other = state
+            .explain_formula_with(&endpoint, &course, 3, &png, "", "undergraduate", false)
+            .await
+            .unwrap();
+        assert_ne!(other.id, first.id);
+        assert_eq!(other.level, "undergraduate");
+        assert_eq!(
+            state.open_store().unwrap().list_formulas(&course.id, 10).unwrap().len(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn explain_formula_wraps_vision_rejections() {
+        let (_dir, state) = paper_state();
+        let endpoint = ChatEndpoint {
+            base_url: spawn_mock_status_server("400", "model does not support image input".into()).await,
+            auth_token: "token".into(),
+            model: "text-only".into(),
+            system: "system".into(),
+            vision: false,
+        };
+        let course = state.course();
+        let error = state
+            .explain_formula_with(&endpoint, &course, 1, b"png", "", "intuition", false)
+            .await
+            .unwrap_err();
+        assert!(error.contains("不支持图片"), "unexpected: {error}");
+        assert!(!course.path.join("data/formulas").join("fx-1.png").exists());
     }
 
     #[tokio::test]

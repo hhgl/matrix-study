@@ -8,6 +8,7 @@ mod ccs;
 mod corrections;
 pub mod courses;
 mod derivation;
+pub mod formula;
 pub mod highlight;
 mod dub;
 mod compaction;
@@ -88,6 +89,9 @@ pub fn run() {
             commands::rebuild_dub_subtitles,
             commands::analyze_frame,
             commands::analyze_figure,
+            commands::explain_formula,
+            commands::list_formulas,
+            commands::delete_formula,
             commands::paper_insights,
             commands::list_highlights,
             commands::translate_text,

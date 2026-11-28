@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 12;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -105,6 +105,7 @@ impl SessionStore {
             migrate_v9(&conn)?;
             migrate_v10(&conn)?;
             migrate_v11(&conn)?;
+            migrate_v12(&conn)?;
         } else if version == 1 {
             migrate_v2(&conn)?;
             migrate_v3(&conn)?;
@@ -116,6 +117,7 @@ impl SessionStore {
             migrate_v9(&conn)?;
             migrate_v10(&conn)?;
             migrate_v11(&conn)?;
+            migrate_v12(&conn)?;
         } else if version == 2 {
             migrate_v3(&conn)?;
             migrate_v4(&conn)?;
@@ -126,6 +128,7 @@ impl SessionStore {
             migrate_v9(&conn)?;
             migrate_v10(&conn)?;
             migrate_v11(&conn)?;
+            migrate_v12(&conn)?;
         } else if version == 3 {
             migrate_v4(&conn)?;
             migrate_v5(&conn)?;
@@ -135,6 +138,7 @@ impl SessionStore {
             migrate_v9(&conn)?;
             migrate_v10(&conn)?;
             migrate_v11(&conn)?;
+            migrate_v12(&conn)?;
         } else if version == 4 {
             migrate_v5(&conn)?;
             migrate_v6(&conn)?;
@@ -143,6 +147,7 @@ impl SessionStore {
             migrate_v9(&conn)?;
             migrate_v10(&conn)?;
             migrate_v11(&conn)?;
+            migrate_v12(&conn)?;
         } else if version == 5 {
             migrate_v6(&conn)?;
             migrate_v7(&conn)?;
@@ -150,26 +155,34 @@ impl SessionStore {
             migrate_v9(&conn)?;
             migrate_v10(&conn)?;
             migrate_v11(&conn)?;
+            migrate_v12(&conn)?;
         } else if version == 6 {
             migrate_v7(&conn)?;
             migrate_v8(&conn)?;
             migrate_v9(&conn)?;
             migrate_v10(&conn)?;
             migrate_v11(&conn)?;
+            migrate_v12(&conn)?;
         } else if version == 7 {
             migrate_v8(&conn)?;
             migrate_v9(&conn)?;
             migrate_v10(&conn)?;
             migrate_v11(&conn)?;
+            migrate_v12(&conn)?;
         } else if version == 8 {
             migrate_v9(&conn)?;
             migrate_v10(&conn)?;
             migrate_v11(&conn)?;
+            migrate_v12(&conn)?;
         } else if version == 9 {
             migrate_v10(&conn)?;
             migrate_v11(&conn)?;
+            migrate_v12(&conn)?;
         } else if version == 10 {
             migrate_v11(&conn)?;
+            migrate_v12(&conn)?;
+        } else if version == 11 {
+            migrate_v12(&conn)?;
         } else if version != SCHEMA_VERSION {
             return Err(format!(
                 "unsupported schema version {version} (expected {SCHEMA_VERSION})"
@@ -477,6 +490,121 @@ impl SessionStore {
         let removed = self
             .conn
             .execute("DELETE FROM derivations WHERE id = ?1", params![id])
+            .map_err(e)?;
+        Ok(removed > 0)
+    }
+
+    pub fn insert_formula(&mut self, f: &crate::formula::FormulaExplanation) -> Result<(), String> {
+        let payload = crate::formula::FormulaDraft {
+            title: f.title.clone(),
+            latex: f.latex.clone(),
+            intuition: f.intuition.clone(),
+            symbols: f.symbols.clone(),
+            steps: f.steps.clone(),
+            prerequisites: f.prerequisites.clone(),
+            pitfalls: f.pitfalls.clone(),
+            check: f.check.clone(),
+            confidence: f.confidence.clone(),
+        };
+        let payload = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO formula_explanations
+                   (id, course_id, pdf_page, fingerprint, level, image_path,
+                    title, latex, payload_json, confidence, model, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    f.id,
+                    f.course_id,
+                    f.pdf_page,
+                    f.fingerprint,
+                    f.level,
+                    f.image_path,
+                    f.title,
+                    f.latex,
+                    payload,
+                    f.confidence,
+                    f.model,
+                    f.created_at
+                ],
+            )
+            .map_err(e)?;
+        Ok(())
+    }
+
+    fn formula_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<crate::formula::FormulaExplanation> {
+        let payload: String = row.get(8)?;
+        let draft: crate::formula::FormulaDraft = serde_json::from_str(&payload)
+            .unwrap_or_default();
+        Ok(crate::formula::FormulaExplanation {
+            id: row.get(0)?,
+            course_id: row.get(1)?,
+            pdf_page: row.get(2)?,
+            fingerprint: row.get(3)?,
+            level: row.get(4)?,
+            image_path: row.get(5)?,
+            title: row.get(6)?,
+            latex: row.get(7)?,
+            intuition: draft.intuition,
+            symbols: draft.symbols,
+            steps: draft.steps,
+            prerequisites: draft.prerequisites,
+            pitfalls: draft.pitfalls,
+            check: draft.check,
+            confidence: row.get(9)?,
+            model: row.get(10)?,
+            created_at: row.get(11)?,
+        })
+    }
+
+    const FORMULA_COLUMNS: &str =
+        "id, course_id, pdf_page, fingerprint, level, image_path, title, latex,
+                payload_json, confidence, model, created_at";
+
+    pub fn list_formulas(
+        &self,
+        course_id: &str,
+        limit: usize,
+    ) -> Result<Vec<crate::formula::FormulaExplanation>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT {} FROM formula_explanations
+                 WHERE course_id = ?1 ORDER BY created_at DESC LIMIT ?2",
+                Self::FORMULA_COLUMNS
+            ))
+            .map_err(e)?;
+        let rows = stmt
+            .query_map(params![course_id, limit as i64], Self::formula_from_row)
+            .map_err(e)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(e)
+    }
+
+    pub fn find_formula_by_fingerprint(
+        &self,
+        course_id: &str,
+        fingerprint: &str,
+    ) -> Result<Option<crate::formula::FormulaExplanation>, String> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {} FROM formula_explanations
+                     WHERE course_id = ?1 AND fingerprint = ?2
+                     ORDER BY created_at DESC LIMIT 1",
+                    Self::FORMULA_COLUMNS
+                ),
+                params![course_id, fingerprint],
+                Self::formula_from_row,
+            )
+            .optional()
+            .map_err(e)?)
+    }
+
+    pub fn delete_formula(&mut self, id: &str) -> Result<bool, String> {
+        let removed = self
+            .conn
+            .execute("DELETE FROM formula_explanations WHERE id = ?1", params![id])
             .map_err(e)?;
         Ok(removed > 0)
     }
@@ -831,6 +959,36 @@ fn next_stamp(conn: &Connection) -> Result<i64, String> {
 /// v5: captured video frames, analysed into structured derivations. Kept per
 /// course so switching packages does not mix them, and keyed by a content
 /// fingerprint so re-capturing the same frame reuses the previous answer.
+fn migrate_v12(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        r#"
+        BEGIN;
+        CREATE TABLE IF NOT EXISTS formula_explanations (
+          id TEXT PRIMARY KEY,
+          course_id TEXT NOT NULL,
+          pdf_page INTEGER NOT NULL,
+          fingerprint TEXT NOT NULL,
+          level TEXT NOT NULL,
+          image_path TEXT NOT NULL,
+          title TEXT NOT NULL,
+          latex TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          confidence TEXT NOT NULL,
+          model TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_formula_course
+          ON formula_explanations(course_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_formula_fingerprint
+          ON formula_explanations(course_id, fingerprint);
+        PRAGMA user_version = 12;
+        COMMIT;
+        "#,
+    )
+    .map_err(e)?;
+    Ok(())
+}
+
 fn migrate_v11(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         r#"
