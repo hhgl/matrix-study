@@ -166,13 +166,18 @@ describe("DiscoverView", () => {
     const w = mountView();
     await flushPromises();
     await flushPromises();
-    // one request for the whole page: titles and author lines of both papers
-    expect(translateMany).toHaveBeenCalledTimes(1);
+    // titles and author lines of both papers go in one request; each abstract
+    // (a paragraph) is a request of its own
+    expect(translateMany).toHaveBeenCalledTimes(3);
     const sent = translateMany.mock.calls[0][0] as string[];
     expect(sent).toContain(PAPERS[0].title);
     expect(sent).toContain(PAPERS[0].authors.join(", "));
     expect(sent).toContain(PAPERS[1].title);
     expect(sent).toHaveLength(4);
+    // each abstract is a paragraph and travels alone
+    expect(translateMany.mock.calls[1][0]).toEqual([PAPERS[0].abstract]);
+    expect(translateMany.mock.calls[2][0]).toEqual([PAPERS[1].abstract]);
+    expect(w.find('[data-role="card-abstract-zh"]').text()).toBe("译文");
     const card = w.find('[data-paper-id="2611.24778"]');
     expect(card.find('[data-role="card-title-zh"]').text()).toBe("反事实世界模型：会推理\"如果\"的 JEPA");
     expect(card.find('[data-role="card-authors-zh"]').text()).toBe("兰德尔·巴莱斯特里耶罗，杨立昆");
@@ -183,7 +188,8 @@ describe("DiscoverView", () => {
     await w.find('[data-action="pick-paper"]').trigger("click");
     await flushPromises();
     expect(w.find('[data-role="preview-title-zh"]').text()).toContain("反事实世界模型");
-    expect(translateMany).toHaveBeenCalledTimes(1);
+    expect(w.find('[data-role="preview-abstract-zh"]').text()).toBe("译文");
+    expect(translateMany).toHaveBeenCalledTimes(3);
   });
 
   it("does not translate by default and stops when toggled off", async () => {
@@ -195,7 +201,7 @@ describe("DiscoverView", () => {
     await w.find('[data-action="toggle-translate"]').trigger("click");
     await flushPromises();
     await flushPromises();
-    expect(translateMany).toHaveBeenCalledTimes(1);
+    expect(translateMany).toHaveBeenCalledTimes(3);
     expect(w.find('[data-role="card-title-zh"]').exists()).toBe(true);
     await w.find('[data-action="toggle-translate"]').trigger("click");
     await flushPromises();
@@ -211,10 +217,11 @@ describe("DiscoverView", () => {
     await flushPromises();
     await flushPromises();
     await flushPromises();
-    // 12 papers × (title + authors) = 24 passages → 10 + 10 + 4, sent in order
+    // 12 papers: titles + author lines (24) go 10 + 10 + 4, then each abstract alone
     const sizes = translateMany.mock.calls.map((call) => (call[0] as string[]).length);
-    expect(sizes).toEqual([10, 10, 4]);
+    expect(sizes).toEqual([10, 10, 4, ...Array(12).fill(1)]);
     expect(w.findAll('[data-role="card-title-zh"]')).toHaveLength(12);
+    expect(w.findAll('[data-role="card-abstract-zh"]')).toHaveLength(12);
   });
 
   it("shows a title echo that the model ended with a newline", async () => {

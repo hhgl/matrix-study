@@ -78,7 +78,9 @@ const category = ref("cs.LG");
 const text = ref("");
 const papers = ref<FeedPaper[]>([]);
 /** arXiv id → { title, authors } in Chinese, filled in after a listing loads. */
-const zh = ref<Record<string, { title: string; authors: string; settled?: { title?: boolean; authors?: boolean } }>>({});
+const zh = ref<
+  Record<string, { title: string; authors: string; abstract: string; settled?: { title?: boolean; authors?: boolean; abstract?: boolean } }>
+>({});
 const translating = ref(false);
 const translate = ref(localStorage.getItem(TRANSLATE_KEY) === "1");
 const total = ref(0);
@@ -173,54 +175,65 @@ async function load() {
  */
 async function translateListing(list: FeedPaper[]) {
   if (!translate.value || !list.length || translating.value) return;
-  const texts: string[] = [];
-  const slots: Array<{ paper: FeedPaper; field: "title" | "authors" }> = [];
+  // Two kinds of passages: short lines (titles, author names) that travel ten
+  // at a time, and abstracts (paragraphs) that each get a request of their own
+  // so a reasoning model has room to answer.
+  const shortTexts: string[] = [];
+  const shortSlots: Array<{ paper: FeedPaper; field: "title" | "authors" }> = [];
+  const abstracts: Array<{ paper: FeedPaper }> = [];
   for (const paper of list) {
     const done = zh.value[paper.arxivId];
     if (!done?.title && !done?.settled?.title && !isChinese(paper.title)) {
-      texts.push(paper.title);
-      slots.push({ paper, field: "title" });
+      shortTexts.push(paper.title);
+      shortSlots.push({ paper, field: "title" });
     }
     const authors = paper.authors.join(", ");
     if (!done?.authors && !done?.settled?.authors && !isChinese(authors)) {
-      texts.push(authors);
-      slots.push({ paper, field: "authors" });
+      shortTexts.push(authors);
+      shortSlots.push({ paper, field: "authors" });
+    }
+    if (!done?.abstract && !done?.settled?.abstract && !isChinese(paper.abstract)) {
+      abstracts.push({ paper });
     }
   }
-  if (!texts.length) return;
+  if (!shortTexts.length && !abstracts.length) return;
   translating.value = true;
-  trace(`translate listing: ${texts.length} passages in batches of ${TRANSLATE_BATCH}`);
-  // Reasoning models spend their output budget on thinking when a batch is
-  // long; keep each request short and let one failed batch cost only itself.
+  trace(`translate listing: ${shortTexts.length} lines, ${abstracts.length} abstracts`);
+  const apply = (texts: string[], slots: Array<{ paper: FeedPaper; field: "title" | "authors" | "abstract" }>, results: Array<string | null>) => {
+    results.forEach((text, i) => {
+      const slot = slots[i];
+      if (!text || !slot) return;
+      const previous = zh.value[slot.paper.arxivId];
+      const entry = previous ?? { title: "", authors: "", abstract: "" };
+      const settled = previous?.settled ?? {};
+      // unchanged English (a name list with no established Chinese form) is
+      // not a translation: remember it as settled so it is not asked again
+      const real = becameChinese(texts[i], text);
+      entry[slot.field] = real ? text.trim() : "";
+      settled[slot.field] = true;
+      zh.value[slot.paper.arxivId] = { ...entry, settled };
+    });
+  };
+  // A failed batch costs only itself; the listing is never hidden by an outage.
   try {
-    for (let start = 0; start < texts.length; start += TRANSLATE_BATCH) {
-      const batch = texts.slice(start, start + TRANSLATE_BATCH);
-      const batchSlots = slots.slice(start, start + TRANSLATE_BATCH);
+    for (let start = 0; start < shortTexts.length; start += TRANSLATE_BATCH) {
+      const batch = shortTexts.slice(start, start + TRANSLATE_BATCH);
       try {
-        const results = await translateMany(batch);
-        results.forEach((text, i) => {
-          const slot = batchSlots[i];
-          // A name list with no established Chinese form comes back unchanged
-          // (and is cached that way): do not print the English twice, but mark
-          // the slot as settled so it is not asked for again.
-          if (!text || !slot) return;
-          const previous = zh.value[slot.paper.arxivId];
-          const entry = previous ?? { title: "", authors: "" };
-          const settled = previous?.settled ?? {};
-          // unchanged English (a name list with no established Chinese form) is
-          // not a translation: remember it as settled so it is not asked again
-          const real = becameChinese(batch[i], text);
-          entry[slot.field] = real ? text.trim() : "";
-          settled[slot.field] = true;
-          zh.value[slot.paper.arxivId] = { ...entry, settled };
-        });
+        apply(batch, shortSlots.slice(start, start + TRANSLATE_BATCH), await translateMany(batch));
       } catch (e) {
-        // a translation outage must not hide the listing, but leave a trace
         trace(`translate listing batch failed: ${message(e)}`);
+      }
+    }
+    for (const { paper } of abstracts) {
+      try {
+        apply([paper.abstract], [{ paper, field: "abstract" }], await translateMany([paper.abstract]));
+      } catch (e) {
+        trace(`translate listing abstract failed: ${message(e)}`);
       }
     }
   } finally {
     translating.value = false;
+    trace(`translate listing: done, ${Object.values(zh.value).filter((z) => z.abstract).length} abstracts shown`);
   }
 }
 
@@ -884,6 +897,7 @@ defineExpose({
               <span v-if="translate && zh[paper.arxivId]?.authors" class="zh author-zh" data-role="card-authors-zh">{{ zh[paper.arxivId].authors }}</span>
             </span>
             <span class="card-abstract">{{ paper.abstract }}</span>
+            <span v-if="translate && zh[paper.arxivId]?.abstract" class="card-abstract zh" data-role="card-abstract-zh">{{ zh[paper.arxivId].abstract }}</span>
             <span class="card-tags">
               <span class="tag">{{ paper.primaryCategory }}</span>
               <span>{{ paper.published }}</span>
@@ -922,6 +936,7 @@ defineExpose({
             >arXiv ↗</a>
           </p>
           <p class="preview-abstract">{{ selected.abstract }}</p>
+          <p v-if="translate && zh[selected.arxivId]?.abstract" class="preview-abstract zh" data-role="preview-abstract-zh">{{ zh[selected.arxivId].abstract }}</p>
           <p v-if="preview" class="preview-status" data-role="preview-status">
             {{ preview.hasHtml ? "有 HTML 版 · 公式与章节更准" : "只有 PDF · 章节按页分" }}
             <span v-if="preview.year">· {{ preview.year }}</span>
@@ -1222,8 +1237,14 @@ h1 {
   min-width: 0;
 }
 .card-authors .zh,
-.preview-authors.zh {
+.preview-authors.zh,
+.card-abstract.zh,
+.preview-abstract.zh {
   color: var(--fg);
+}
+.card-abstract.zh {
+  margin-top: 2px;
+  -webkit-line-clamp: 2;
 }
 .card-authors .author-zh {
   flex-basis: 100%;
