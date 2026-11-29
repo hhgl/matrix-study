@@ -17,10 +17,15 @@ describe("structureBody", () => {
       "<p>The UE shall:</p><p>1&gt; if the timer is running:</p><p>2&gt; stop the timer.</p><p>Done.</p>",
     );
     expect(out).toContain('<ol class="clause-list steps">');
-    expect(out).toContain('<li class="step" data-step="1"><span class="step-n">1&gt;</span> if the timer is running:</li>');
-    expect(out).toContain('<li class="step" data-step="2"><span class="step-n">2&gt;</span> stop the timer.</li>');
+    // steps are prose too: each one carries an index (the step marker stays outside the source text)
+    expect(out).toContain(
+      `<li class="step" data-step="1" data-prose="1" data-source="if the timer is running:"><span class="step-n">1&gt;</span> if the timer is running:</li>`,
+    );
+    expect(out).toContain(
+      `<li class="step" data-step="2" data-prose="2" data-source="stop the timer."><span class="step-n">2&gt;</span> stop the timer.</li>`,
+    );
     // the paragraph after the steps leaves the list
-    expect(out.endsWith(`</ol>${prose(1, "Done.")}`)).toBe(true);
+    expect(out.endsWith(`</ol>${prose(3, "Done.")}`)).toBe(true);
   });
 
   it("turns dash bullets into a list but leaves dashes that are minus signs alone", () => {
@@ -28,9 +33,12 @@ describe("structureBody", () => {
       "<p>the radio related information:</p><p>- the plmn-IdentityList;</p><p>- the trackingAreaCodeList.</p><p>-107 dBm is the limit.</p>",
     );
     expect(out).toContain('<ul class="clause-list bullets">');
-    expect(count(out, "<li>")).toBe(2);
-    expect(out).toContain("<li>the plmn-IdentityList;</li>");
-    expect(out).toContain(prose(1, "-107 dBm is the limit."));
+    expect(count(out, "<li")).toBe(2);
+    // short list entries are below the translation threshold: indexed but with no source, so nothing is sent
+    // both bullets are indexed (the leading paragraph is 0), whatever their length
+    expect(out).toContain('<li data-prose="1" data-source="the plmn-IdentityList;">the plmn-IdentityList;</li>');
+    expect(out).toContain('<li data-prose="2" data-source="the trackingAreaCodeList.">the trackingAreaCodeList.</li>');
+    expect(out).toContain(prose(3, "-107 dBm is the limit."));
   });
 
   it("wraps a picture and the caption that follows it into a figure", () => {

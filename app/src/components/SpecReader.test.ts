@@ -159,6 +159,32 @@ describe("SpecReader", () => {
     expect(translateDocument.mock.calls[0][0]).toContain("The present document specifies the NR RRC protocol.");
   });
 
+  it("translates the bullet items between two paragraphs, not only the paragraphs", async () => {
+    specHtml.mockResolvedValue(`
+<h1 id="scope">1 Scope</h1><p>The scope of the present document also includes:</p>
+<p>- the radio related information transported in a transparent container between source gNB and target gNB upon inter gNB handover;</p>
+<p>- the radio related information transported in a transparent container between a source or target gNB and another system upon inter RAT handover.</p>
+<p>The RRC protocol is also used to configure the radio interface between an IAB-node and its parent node.</p>
+`);
+    translateDocument.mockImplementation(async (texts: string[]) => texts.map((t) => `译:${t.slice(0, 10)}`));
+    localStorage.setItem("matrixstudy.spec.translate", "1");
+    const w = mountReader();
+    await flushPromises();
+    // the two dash bullets are on the wire together with the paragraphs around them…
+    const sent = translateDocument.mock.calls.flatMap((call) => call[0] as string[]);
+    expect(sent.map((t) => t.slice(0, 14))).toEqual([
+      "The scope of t",
+      "the radio rela",
+      "the radio rela",
+      "The RRC protoc",
+    ]);
+    // …and each one gets its own Chinese line inside the list item
+    const lines = Array.from(w.element.querySelectorAll("[data-role='zh-line']") as NodeListOf<HTMLElement>).map(
+      (el) => el.textContent,
+    );
+    expect(lines).toEqual(["译:The scope ", "译:the radio ", "译:the radio ", "译:The RRC pr"]);
+  });
+
   it("turns translation off and remembers the choice", async () => {
     localStorage.setItem("matrixstudy.spec.translate", "1");
     translateDocument.mockResolvedValue(["本文件规定了 NR RRC 协议。", "架构。"]);

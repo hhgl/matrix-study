@@ -34,11 +34,13 @@ let proseCounter = 0;
  * plain text in `data-source`, so the reader can batch the sources without
  * scraping the DOM and later drop the Chinese into the element.
  */
-function markProse(tag: string, attrs: string, inner: string): string {
+function markProse(tag: string, attrs: string, inner: string, source?: string): string {
   if (!proseMarking) return `<${tag}${attrs}>${inner}</${tag}>`;
   const index = proseCounter++;
-  return `<${tag}${attrs} data-prose="${index}" data-source="${escapeAttr(plain(inner))}">${inner}</${tag}>`;
+  const text = source ?? plain(inner);
+  return `<${tag}${attrs} data-prose="${index}" data-source="${escapeAttr(text)}">${inner}</${tag}>`;
 }
+
 
 function escapeAttr(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
@@ -190,14 +192,17 @@ export function structureBody(body: string): string {
     if (step && !/<(em|strong)>/.test(inner.slice(0, 4))) {
       flushDefinitions();
       if (!list || list.kind !== "steps") flushList();
-      (list ??= { kind: "steps", items: [] }).items.push(`<li class="step" data-step="${step[1]}"><span class="step-n">${step[1]}&gt;</span> ${step[2]}</li>`);
+      // the step marker ("1>") is layout, not text: the source is the step itself
+      (list ??= { kind: "steps", items: [] }).items.push(
+        markProse("li", ` class="step" data-step="${step[1]}"`, `<span class="step-n">${step[1]}&gt;</span> ${step[2]}`, plain(step[2])),
+      );
       continue;
     }
     // dash bullet ("- the radio related information …")
     if (/^[-–]\s+\S/.test(inner) && !/^[-–]\s*\d/.test(inner)) {
       flushDefinitions();
       if (!list || list.kind !== "bullets") flushList();
-      (list ??= { kind: "bullets", items: [] }).items.push(`<li>${inner.replace(/^[-–]\s+/, "")}</li>`);
+      (list ??= { kind: "bullets", items: [] }).items.push(markProse("li", "", inner.replace(/^[-–]\s+/, "")));
       continue;
     }
     flushList();
