@@ -25,9 +25,10 @@ import { paperInsights, annotateText } from "./api";
 import { looksChinese } from "./lib/textDetect";
 import type { Citation, Course, Derivation, PaperSummary, FormulaExplanation, FormulaLevel } from "./api";
 import ModelPicker from "./components/ModelPicker.vue";
-import CourseSwitcher from "./components/CourseSwitcher.vue";
 import AddCourseDialog from "./components/AddCourseDialog.vue";
 import DiscoverView from "./components/DiscoverView.vue";
+import LibraryPanel from "./components/LibraryPanel.vue";
+import SideRail from "./components/SideRail.vue";
 import SettingsPanel from "./components/SettingsPanel.vue";
 import SubtitlePanel from "./components/SubtitlePanel.vue";
 import { loadTranscriptLines, type SubtitleLine } from "./api";
@@ -145,6 +146,28 @@ function closeDiscover() {
 async function onDiscovered(course: Course) {
   await onCourseAdded(course);
   closeDiscover();
+}
+
+/**
+ * The library column (alphaXiv-style list of courses and papers). It stays
+ * open across sessions; the rail toggles it. Opening it always shows the reader.
+ */
+const LIBRARY_KEY = "matrixstudy.library.open";
+const libraryOpen = ref(localStorage.getItem(LIBRARY_KEY) !== "0");
+const libraryFocus = ref<"all" | "paper">("all");
+watch(libraryOpen, (open) => localStorage.setItem(LIBRARY_KEY, open ? "1" : "0"));
+function toggleLibrary(focus: "all" | "paper") {
+  if (discovering.value) {
+    // coming from 探索: show the reader with the column open
+    closeDiscover();
+    libraryFocus.value = focus;
+    libraryOpen.value = true;
+    return;
+  }
+  // clicking the same rail item again folds the column
+  const same = libraryOpen.value && libraryFocus.value === focus;
+  libraryFocus.value = focus;
+  libraryOpen.value = !same;
 }
 
 /** Which form the dialog shows first: a course (video) or a paper (arXiv). */
@@ -1192,16 +1215,28 @@ async function reloadLlm() {
 
 <template>
   <div class="app">
+   <div class="shell">
+    <SideRail
+      :view="mainView"
+      :library-open="libraryOpen"
+      :library-focus="libraryFocus"
+      @discover="discovering ? closeDiscover() : openDiscover()"
+      @library="toggleLibrary"
+    />
+    <LibraryPanel
+      :open="libraryOpen"
+      :focus="libraryFocus"
+      @close="libraryOpen = false"
+      @switched="onCourseSwitched"
+      @add="openCourseDialog('course')"
+      @add-paper="openCourseDialog('paper')"
+      @discover="openDiscover"
+    />
+    <div class="main">
     <header class="titlebar">
       <span class="app-title">{{ courses.active?.title ?? "课程" }}</span>
       <span v-if="linkage.followMode" class="badge follow-on">跟随模式</span>
       <span v-else class="badge follow-off">已暂停跟随</span>
-      <CourseSwitcher
-        @switched="onCourseSwitched"
-        @add="openCourseDialog('course')"
-        @add-paper="openCourseDialog('paper')"
-        @discover="openDiscover"
-      />
       <button
         class="discover-btn"
         :class="{ on: discovering }"
@@ -1605,6 +1640,8 @@ async function reloadLlm() {
         />
       </footer>
     </div>
+    </div>
+    </div>
 
     <EpisodePicker
       v-if="pendingPicker && indexStore.index"
@@ -1659,6 +1696,19 @@ body,
   display: flex;
   flex-direction: column;
   height: 100%;
+}
+.shell {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+}
+.main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
 }
 .titlebar {
   display: flex;
