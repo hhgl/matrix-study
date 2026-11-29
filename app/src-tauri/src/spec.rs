@@ -657,6 +657,82 @@ pub fn unzip_docx(zip_path: &Path, dest_dir: &Path) -> Result<PathBuf, String> {
 
 /// Runs pandoc (`docx -> html5`) and returns the HTML. pandoc keeps the
 /// docx's heading ids, which is what makes clause anchors work.
+/// Strips everything from pandoc's standalone output that must never leak
+/// into the host page: the `<head>` (title, embedded `<style>` with
+/// `body { max-width: 36em; padding: 50px }`, `html { background }`) and any
+/// stray `<style>`/`<link>` tags. Injected via `v-html`, a `<style>` applies
+/// to the *whole* app, so only the `<body>`'s markup may survive.
+pub fn strip_document_chrome(html: &str) -> String {
+    // The whole <head> … </head> block (title, meta, pandoc's default <style>).
+    let headless = cut_block(html, "<head", "</head>");
+    let html: &str = headless.as_str();
+    // Any stray <style>/<link> in the body, wrappers, and their close tags.
+    // HTML tag names are case-insensitive, so is this.
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    'outer: while let Some(i) = rest.find('<') {
+        // (<style> is a block, handled by cut_block below; the rest are single tags)
+        for open in ["<link", "<head", "<html", "<body", "<!doctype", "</html", "</body"] {
+            if tag_at(rest, i, open) {
+                out.push_str(&rest[..i]);
+                let Some(j) = rest[i..].find('>') else { break 'outer };
+                rest = &rest[i + j + 1..];
+                continue 'outer;
+            }
+        }
+        out.push_str(&rest[..i + 1]);
+        rest = &rest[i + 1..];
+    }
+    out.push_str(rest);
+    cut_block(out.as_str(), "<style", "</style>").trim().to_string()
+}
+
+/// Removes every `<open …>…</close>` block; an unterminated open tag drops the rest.
+fn cut_block(html: &str, open: &str, close: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(i) = find_tag(rest, open) {
+        out.push_str(&rest[..i]);
+        let Some(j) = find_ci(&rest[i..], close) else { return out };
+        rest = &rest[i + j + close.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn find_ci(hay: &str, needle: &str) -> Option<usize> {
+    hay.to_lowercase().find(&needle.to_lowercase())
+}
+
+/// True when `html[at..]` starts with the tag `open` ("<head") *as a tag*:
+/// the name must be followed by whitespace, ">" or "/", so `<header` is not `<head`.
+fn tag_at(html: &str, at: usize, open: &str) -> bool {
+    let Some(rest) = html.get(at..) else { return false };
+    if rest.len() < open.len() || !rest.to_lowercase().starts_with(&open.to_lowercase()) {
+        return false;
+    }
+    match rest[open.len()..].chars().next() {
+        Some(c) => c.is_whitespace() || c == '>' || c == '/',
+        None => false,
+    }
+}
+
+/// Finds an opening tag by name, case-insensitively. The name must be followed
+/// by whitespace, ">" or "/" so that `<header` never counts as `<head`.
+fn find_tag(hay: &str, open: &str) -> Option<usize> {
+    let lower = hay.to_lowercase();
+    let name = open.to_lowercase();
+    let mut from = 0;
+    while let Some(i) = lower[from..].find(&name) {
+        let after = lower[from + i + name.len()..].chars().next();
+        match after {
+            Some(c) if c.is_whitespace() || c == '>' || c == '/' => return Some(from + i),
+            _ => from += i + name.len(),
+        }
+    }
+    None
+}
+
 pub fn run_pandoc(docx: &Path, title: &str) -> Result<String, String> {
     let output = match std::process::Command::new("pandoc")
         .arg(docx)
@@ -675,7 +751,8 @@ pub fn run_pandoc(docx: &Path, title: &str) -> Result<String, String> {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!("pandoc 转换失败：{}", collapse_ws(&stderr)));
     }
-    String::from_utf8(output.stdout).map_err(|e| format!("pandoc 输出不是 UTF-8：{e}"))
+    let html = String::from_utf8(output.stdout).map_err(|e| format!("pandoc 输出不是 UTF-8：{e}"))?;
+    Ok(strip_document_chrome(&html))
 }
 
 /// Fetches the archive listing and turns it into version rows.
@@ -736,6 +813,27 @@ pub fn chunks_from_dir(data_dir: &Path) -> Vec<crate::retrieval::Chunk> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_header_element_is_not_mistaken_for_the_head_block() {
+        let raw = "<header id=\"title-block-header\"><h1 class=\"title\">TS</h1></header><p>Body</p>";
+        assert_eq!(super::strip_document_chrome(raw), raw);
+    }
+
+    #[test]
+    fn pandoc_document_chrome_is_stripped_before_the_html_is_shown() {
+        let raw = "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>x</title><style>html{background:#fff}body{max-width:36em;padding:50px}</style></head><body><h1 id=\"scope\">1 Scope</h1><p>Body <b>text</b>.</p><style>body{color:red}</style><p>More</p></body></html>";
+        let out = super::strip_document_chrome(raw);
+        assert!(!out.contains("<style"), "{out}");
+        assert!(!out.contains("max-width:36em"));
+        assert!(!out.contains("<head"));
+        assert!(!out.to_lowercase().contains("<html"));
+        assert!(!out.to_lowercase().contains("<body"));
+        assert!(out.contains("<h1 id=\"scope\">1 Scope</h1>"));
+        assert!(out.contains("<p>Body <b>text</b>.</p><p>More</p>"));
+        // an unterminated style swallows the rest instead of leaking
+        assert_eq!(super::strip_document_chrome("<p>a</p><style>body{}"), "<p>a</p>");
+    }
+
     use super::*;
 
     fn v(code: &str, date: &str) -> SpecVersion {

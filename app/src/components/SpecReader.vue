@@ -6,6 +6,7 @@
 // printed page numbers are shown in the toolbar because a docx has no pages.
 import { nextTick, ref, watch } from "vue";
 import { specHtml } from "../api";
+import { stripDocumentChrome } from "../lib/sanitizeHtml";
 
 const props = defineProps<{
   /** Active course id; the document is re-read whenever it changes. */
@@ -28,7 +29,9 @@ async function load() {
   error.value = "";
   html.value = "";
   try {
-    html.value = await specHtml();
+    // Defence in depth: imports already strip this, but a package produced
+    // before that (or by hand) must never restyle the whole app.
+    html.value = stripDocumentChrome(await specHtml());
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
     loading.value = false;
