@@ -2,14 +2,20 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import DiscoverView from "./DiscoverView.vue";
 import type { Course, FeedPaper } from "../api";
+import { createPinia, setActivePinia } from "pinia";
+import { useCoursesStore, type CoursesBackend } from "../stores/courses";
 
 const discoverPapers = vi.fn();
 const probePaper = vi.fn();
 const importPaper = vi.fn();
+// Only the four functions this view calls go through the api module; the
+// library store is given a fake backend in beforeEach, so `...actual` is kept
+// for the types/consts without ever reaching for Tauri's invoke().
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return {
     ...actual,
+    listCourses: vi.fn(async () => ({ activeCourseId: "", courses: [] })),
     discoverPapers: (...a: unknown[]) => discoverPapers(...a),
     probePaper: (...a: unknown[]) => probePaper(...a),
     importPaper: (...a: unknown[]) => importPaper(...a),
@@ -53,15 +59,39 @@ const COURSE: Course = {
   dataDir: null,
   transcriptDir: null,
   pageOffset: 0,
+  kind: "paper",
 };
 
 function mountView(visible = true) {
   return mount(DiscoverView, { props: { visible }, attachTo: document.body });
 }
 
+/** The papers page lists what the library already holds, newest import first. */
+function primeLibrary() {
+  setActivePinia(createPinia());
+  const store = useCoursesStore();
+  const fake: CoursesBackend = {
+    listCourses: vi.fn(async () => ({
+      activeCourseId: COURSE.id,
+      courses: [
+        { id: "course-matrix", title: "工程矩阵理论", instructor: "", path: "/m", dataDir: null, transcriptDir: null, pageOffset: 0 },
+        { id: "paper-attn", title: "Attention Is All You Need", instructor: "", path: "/a", dataDir: null, transcriptDir: null, pageOffset: 0, kind: "paper" },
+        { ...COURSE, instructor: "Albert Q. Jiang" }, // imported last → shown first
+      ],
+    })),
+    scanCourse: vi.fn(),
+    addCourse: vi.fn(),
+    switchCourse: vi.fn(async () => COURSE),
+    removeCourse: vi.fn(async () => undefined),
+  };
+  store.bindBackend(fake);
+  return store.load();
+}
+
 describe("DiscoverView", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     localStorage.clear();
+    await primeLibrary();
     discoverPapers.mockReset().mockResolvedValue({ query: "cat:cs.LG", total: 242, papers: PAPERS });
     probePaper.mockReset().mockResolvedValue({
       arxivId: "2611.24778",
@@ -180,6 +210,20 @@ describe("DiscoverView", () => {
     await flushPromises();
     expect(w.find('[data-role="discover-error"]').text()).toContain("连接 arXiv 失败");
     expect(w.find('[data-role="discover-list"]').exists()).toBe(false);
+  });
+
+  it("shows the papers already imported above the arXiv feed and opens one in the reader", async () => {
+    const w = mountView();
+    await flushPromises();
+    const mine = w.findAll("[data-my-paper]");
+    // only papers, never courses; newest import first
+    expect(mine.map((m) => m.attributes("data-my-paper"))).toEqual([COURSE.id, "paper-attn"]);
+    expect(w.find('[data-role="my-papers"]').text()).toContain("我导入的论文 2");
+    await w.find(`[data-my-paper="${COURSE.id}"] [data-action="open-my-paper"]`).trigger("click");
+    expect(w.emitted("open")?.[0]).toEqual([expect.objectContaining({ id: COURSE.id })]);
+    // the active paper cannot be removed from here; the other one can
+    expect(w.find(`[data-my-paper="${COURSE.id}"] [data-action="remove-my-paper"]`).exists()).toBe(false);
+    expect(w.find(`[data-my-paper="paper-attn"] [data-action="remove-my-paper"]`).exists()).toBe(true);
   });
 
   it("closes on Escape unless an import is running", async () => {

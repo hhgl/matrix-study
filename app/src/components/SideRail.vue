@@ -1,44 +1,40 @@
 <script setup lang="ts">
-// The narrow icon rail on the far left (alphaXiv style). It has exactly the
-// jobs that need no context: open 探索, open the library, reach the reader.
-// Whether a click opens or folds the library is App's call (it owns the state).
+// The narrow icon rail on the far left (alphaXiv style). Two entries: the
+// papers page (arXiv 探索 + the papers already imported, one place) and the
+// course column. Whether a click opens or folds the column is App's call (it
+// owns the state); this component only reports which item was pressed.
 import { computed } from "vue";
 
 const props = defineProps<{
-  /** Which surface fills the workspace. */
-  view: "reader" | "discover";
-  /** Whether the library column is currently shown next to the rail. */
+  /** Whether the papers page fills the workspace. */
+  papersPage: boolean;
+  /** Whether the course column is currently shown next to the rail. */
   libraryOpen: boolean;
-  /** What the library column is focused on. */
-  libraryFocus: "all" | "paper";
 }>();
 const emit = defineEmits<{
-  (event: "discover"): void;
-  (event: "library", focus: "all" | "paper"): void;
-  (event: "reader"): void;
+  (event: "papers"): void;
+  (event: "library"): void;
 }>();
 
 const ITEMS = [
-  { id: "discover", glyph: "⌕", label: "探索", hint: "探索 arXiv：最新论文、搜索、作者订阅" },
+  { id: "papers", glyph: "📄", label: "论文", hint: "论文：探索 arXiv、我导入的论文" },
   { id: "library", glyph: "📖", label: "课程", hint: "我的课程" },
-  { id: "papers", glyph: "📄", label: "论文", hint: "我导入的论文" },
 ] as const;
 type ItemId = (typeof ITEMS)[number]["id"];
 
 /** One rail item counts as active at a time, so the user always knows where they are. */
 const active = computed<ItemId | null>(() => {
-  if (props.view === "discover") return "discover";
-  if (props.libraryOpen) return props.libraryFocus === "paper" ? "papers" : "library";
+  if (props.papersPage) return "papers";
+  if (props.libraryOpen) return "library";
   return null;
 });
 
 function click(id: ItemId) {
-  if (id === "discover") {
-    emit("discover");
+  if (id === "papers") {
+    emit("papers");
     return;
   }
-  const focus = id === "papers" ? "paper" : "all";
-  emit("library", focus);
+  emit("library");
 }
 </script>
 

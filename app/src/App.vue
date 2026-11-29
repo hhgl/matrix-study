@@ -130,44 +130,47 @@ const videoElKey = ref(0); // forces the <video> element to reload on episode ch
 const settingsOpen = ref(false);
 const courseDialogOpen = ref(false);
 /**
- * What fills the workspace: the three-pane reader, or the arXiv「探索」page.
- * The reader is only hidden (v-show), so video / PDF / scroll state survive.
+ * What fills the workspace: the three-pane reader, or the「论文」page — arXiv
+ * 探索 and the papers already imported live on the same page. The reader is
+ * only hidden (v-show), so video / PDF / scroll state survive.
  */
-const mainView = ref<"reader" | "discover">("reader");
-const discovering = computed(() => mainView.value === "discover");
-function openDiscover() {
-  mainView.value = "discover";
+const mainView = ref<"reader" | "papers">("reader");
+const onPapers = computed(() => mainView.value === "papers");
+function openPapers() {
+  mainView.value = "papers";
   chatFullscreen.value = false;
 }
-function closeDiscover() {
+function closePapers() {
   mainView.value = "reader";
 }
-/** A paper imported from 探索 becomes the active course; show it in the reader. */
-async function onDiscovered(course: Course) {
+/** A paper imported on the papers page becomes the active course; show it in the reader. */
+async function onPaperImported(course: Course) {
   await onCourseAdded(course);
-  closeDiscover();
+  closePapers();
+}
+/** Opening an already-imported paper from the list: same thing, minus the import. */
+function openLibraryPaper(course: Course) {
+  void onCourseAdded(course);
+  closePapers();
 }
 
 /**
- * The library column (alphaXiv-style list of courses and papers). It stays
- * open across sessions; the rail toggles it. Opening it always shows the reader.
+ * The course column (alphaXiv-style list of my courses). It stays open across
+ * sessions; the rail toggles it. Opening it always shows the reader — papers
+ * have their own page, so the column lists courses only.
  */
 const LIBRARY_KEY = "matrixstudy.library.open";
 const libraryOpen = ref(localStorage.getItem(LIBRARY_KEY) !== "0");
-const libraryFocus = ref<"all" | "paper">("all");
 watch(libraryOpen, (open) => localStorage.setItem(LIBRARY_KEY, open ? "1" : "0"));
-function toggleLibrary(focus: "all" | "paper") {
-  if (discovering.value) {
-    // coming from 探索: show the reader with the column open
-    closeDiscover();
-    libraryFocus.value = focus;
+function toggleLibrary() {
+  if (onPapers.value) {
+    // coming from the papers page: show the reader with the column open
+    closePapers();
     libraryOpen.value = true;
     return;
   }
   // clicking the same rail item again folds the column
-  const same = libraryOpen.value && libraryFocus.value === focus;
-  libraryFocus.value = focus;
-  libraryOpen.value = !same;
+  libraryOpen.value = !libraryOpen.value;
 }
 
 /** Which form the dialog shows first: a course (video) or a paper (arXiv). */
@@ -1217,20 +1220,17 @@ async function reloadLlm() {
   <div class="app">
    <div class="shell">
     <SideRail
-      :view="mainView"
+      :papers-page="onPapers"
       :library-open="libraryOpen"
-      :library-focus="libraryFocus"
-      @discover="discovering ? closeDiscover() : openDiscover()"
+      @papers="onPapers ? closePapers() : openPapers()"
       @library="toggleLibrary"
     />
     <LibraryPanel
       :open="libraryOpen"
-      :focus="libraryFocus"
       @close="libraryOpen = false"
       @switched="onCourseSwitched"
       @add="openCourseDialog('course')"
-      @add-paper="openCourseDialog('paper')"
-      @discover="openDiscover"
+      @papers="openPapers"
     />
     <div class="main">
     <header class="titlebar">
@@ -1239,12 +1239,12 @@ async function reloadLlm() {
       <span v-else class="badge follow-off">已暂停跟随</span>
       <button
         class="discover-btn"
-        :class="{ on: discovering }"
-        title="探索 arXiv：最新论文、搜索、作者订阅"
-        data-action="toggle-discover"
-        :aria-pressed="discovering"
-        @click="discovering ? closeDiscover() : openDiscover()"
-      >⌕ 探索</button>
+        :class="{ on: onPapers }"
+        title="论文：探索 arXiv、我导入的论文"
+        data-action="toggle-papers"
+        :aria-pressed="onPapers"
+        @click="onPapers ? closePapers() : openPapers()"
+      >📄 论文</button>
       <button
         v-if="canAutoChapters && !chapterJob"
         class="chapter-auto-btn"
@@ -1296,14 +1296,15 @@ async function reloadLlm() {
       :class="{ 'chat-fullscreen': chatFullscreen }"
     >
       <DiscoverView
-        :visible="discovering"
-        @close="closeDiscover"
-        @imported="onDiscovered"
+        :visible="onPapers"
+        @close="closePapers"
+        @imported="onPaperImported"
+        @open="openLibraryPaper"
       />
 
       <div
         ref="panesRef"
-        v-show="!discovering"
+        v-show="!onPapers"
         class="panes"
         :class="{ 'paper-mode': isPaper }"
       >

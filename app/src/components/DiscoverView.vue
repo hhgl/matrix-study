@@ -13,9 +13,19 @@ import {
   type FeedPaper,
   type PaperPreview,
 } from "../api";
+import { useCoursesStore } from "../stores/courses";
 
 const props = defineProps<{ visible: boolean }>();
-const emit = defineEmits<{ (event: "close"): void; (event: "imported", course: Course): void }>();
+const emit = defineEmits<{
+  (event: "close"): void;
+  (event: "imported", course: Course): void;
+  /** The user picked a paper that is already in the library: open it in the reader. */
+  (event: "open", course: Course): void;
+}>();
+
+const courses = useCoursesStore();
+/** The papers already imported, newest first by library order (they prepend). */
+const myPapers = computed(() => courses.courses.filter((c) => (c.kind ?? "") === "paper").reverse());
 
 /** The three ways to find a paper; each maps to one arXiv query shape. */
 const MODES: Array<{ id: "latest" | "search" | "author"; label: string; hint: string }> = [
@@ -157,6 +167,17 @@ async function importSelected() {
   }
 }
 
+async function removeMine(paper: Course) {
+  if (paper.id === courses.activeCourseId) return;
+  const ask = (globalThis as { confirm?: (message: string) => boolean }).confirm;
+  if (ask && !ask(`从列表中移除论文《${paper.title}》？\n磁盘上的文件不会被删除。`)) return;
+  try {
+    await courses.remove(paper.id);
+  } catch {
+    // the store keeps `error`
+  }
+}
+
 function authorLine(paper: FeedPaper): string {
   const names = paper.authors.map((a) => a.trim()).filter(Boolean);
   if (!names.length) return "";
@@ -190,11 +211,37 @@ defineExpose({ papers, selected, preview, importing, importedId, load, pick });
 <template>
   <section v-show="visible" class="discover" data-role="discover-view">
     <header class="top">
-      <h1>探索</h1>
+      <h1>论文</h1>
       <button type="button" class="ghost" data-action="close-discover" @click="emit('close')">
         返回阅读
       </button>
     </header>
+
+    <section v-if="myPapers.length" class="mine" data-role="my-papers">
+      <p class="mine-title">
+        我导入的论文 <span class="dim">{{ myPapers.length }}</span>
+      </p>
+      <ul class="mine-list">
+        <li v-for="paper in myPapers" :key="paper.id" class="mine-item" :data-my-paper="paper.id">
+          <button type="button" class="mine-main" data-action="open-my-paper" @click="emit('open', paper)">
+            <span class="mine-title-text">{{ paper.title }}</span>
+            <span v-if="paper.instructor" class="mine-sub">{{ paper.instructor }}</span>
+          </button>
+          <span v-if="paper.id === courses.activeCourseId" class="mine-now">当前</span>
+          <button
+            v-else
+            type="button"
+            class="mine-x"
+            title="从列表移除"
+            data-action="remove-my-paper"
+            :data-paper-remove="paper.id"
+            @click.stop="removeMine(paper)"
+          >×</button>
+        </li>
+      </ul>
+    </section>
+
+    <p class="section-label">探索 arXiv</p>
 
     <form class="search" data-role="discover-search" @submit.prevent="load">
       <span class="search-icon">⌕</span>
@@ -350,7 +397,85 @@ defineExpose({ papers, selected, preview, importing, importedId, load, pick });
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
+}
+/* the papers already imported sit above the arXiv feed: one page, two halves */
+.mine {
+  margin-bottom: 14px;
+  padding: 10px 14px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg-elev);
+}
+.mine-title {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.mine-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.mine-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 4px 6px 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg);
+}
+.mine-item:hover {
+  border-color: var(--accent);
+}
+.mine-main {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.mine-title-text {
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.mine-sub {
+  font-size: 11px;
+  color: var(--fg-dim);
+  white-space: nowrap;
+}
+.mine-x {
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+.mine-x:hover {
+  color: var(--danger);
+}
+.mine-now {
+  font-size: 11px;
+  color: var(--accent);
+}
+.section-label {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--fg-dim);
 }
 h1 {
   margin: 0;

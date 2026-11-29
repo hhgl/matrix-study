@@ -27,9 +27,9 @@ const STATUSES: Record<string, CourseStatus> = {
 
 let backend: { switchCourse: ReturnType<typeof vi.fn>; removeCourse: ReturnType<typeof vi.fn> };
 
-function mountPanel(props: Partial<{ open: boolean; focus: "all" | "paper" }> = {}) {
+function mountPanel(props: Partial<{ open: boolean }> = {}) {
   return mount(LibraryPanel, {
-    props: { open: true, focus: "all", ...props },
+    props: { open: true, ...props },
     attachTo: document.body,
   });
 }
@@ -53,17 +53,16 @@ describe("LibraryPanel", () => {
     );
   });
 
-  it("groups courses and papers and marks the active one", async () => {
+  it("lists the courses only (papers have their own page) and marks the active one", async () => {
     const store = useCoursesStore();
     await store.load();
     const w = mountPanel();
     await flushPromises();
     const groups = w.findAll(".group").map((g) => g.text());
-    expect(groups).toEqual(["课程", "论文"]);
-    const courseIds = w.findAll('[data-kind="course"]').map((b) => b.attributes("data-course-id"));
-    expect(courseIds).toEqual(["matrix", "ocw"]);
-    const paperIds = w.findAll('[data-kind="paper"]').map((b) => b.attributes("data-course-id"));
-    expect(paperIds).toEqual(["paper-mistral", "paper-attn"]);
+    expect(groups).toEqual(["课程"]);
+    const ids = w.findAll("[data-course-id]").map((b) => b.attributes("data-course-id"));
+    expect(ids).toEqual(["matrix", "ocw"]);
+    expect(w.find('[data-course-id="paper-mistral"]').exists()).toBe(false);
     const active = w.find('[data-course-id="matrix"]');
     expect(active.classes()).toContain("active");
     expect(active.attributes("aria-current")).toBe("page");
@@ -73,7 +72,6 @@ describe("LibraryPanel", () => {
     expect(w.find('[data-course-id="ocw"] [data-action="remove-course"]').exists()).toBe(true);
     // status lines come from the backend probe
     expect(active.text()).toContain("16 集 · 字幕 17 · 教材 ✓");
-    expect(w.find('[data-course-id="paper-mistral"]').text()).toContain("0 集 · 教材 ✓");
   });
 
   it("switches course on click and emits switched", async () => {
@@ -103,10 +101,10 @@ describe("LibraryPanel", () => {
     const confirm = vi.fn(() => true);
     Object.defineProperty(globalThis, "confirm", { value: confirm, configurable: true });
     const w = mountPanel();
-    await w.find('[data-course-id="paper-attn"] [data-action="remove-course"]').trigger("click");
+    await w.find('[data-course-id="ocw"] [data-action="remove-course"]').trigger("click");
     await flushPromises();
     expect(confirm).toHaveBeenCalledTimes(1);
-    expect(backend.removeCourse).toHaveBeenCalledWith("paper-attn");
+    expect(backend.removeCourse).toHaveBeenCalledWith("ocw");
     delete (globalThis as { confirm?: unknown }).confirm;
   });
 
@@ -116,32 +114,23 @@ describe("LibraryPanel", () => {
     const w = mountPanel();
     await w.find('[data-role="library-filter"]').setValue("陳伯寧");
     expect(w.findAll('[data-course-id]').map((b) => b.attributes("data-course-id"))).toEqual(["ocw"]);
-    await w.find('[data-role="library-filter"]').setValue("attention");
-    expect(w.findAll('[data-course-id]').map((b) => b.attributes("data-course-id"))).toEqual(["paper-attn"]);
+    await w.find('[data-role="library-filter"]').setValue("矩阵");
+    expect(w.findAll('[data-course-id]').map((b) => b.attributes("data-course-id"))).toEqual(["matrix"]);
     await w.find('[data-role="library-filter"]').setValue("nothing-here");
     expect(w.find('[data-role="library-empty"]').text()).toContain("没有匹配");
   });
 
-  it("focus=paper lists only the papers", async () => {
-    const store = useCoursesStore();
-    await store.load();
-    const w = mountPanel({ focus: "paper" });
-    expect(w.findAll(".group").map((g) => g.text())).toEqual(["论文"]);
-    expect(w.findAll('[data-kind="course"]')).toHaveLength(0);
-    expect(w.findAll('[data-kind="paper"]')).toHaveLength(2);
-  });
-
-  it("forwards the add / add-paper / discover actions", async () => {
+  it("forwards add / papers / close — one door to the papers page", async () => {
     const store = useCoursesStore();
     await store.load();
     const w = mountPanel();
+    expect(w.find('[data-action="library-add-paper"]').exists()).toBe(false);
+    expect(w.find('[data-action="library-discover"]').exists()).toBe(false);
     await w.find('[data-action="library-add-course"]').trigger("click");
-    await w.find('[data-action="library-add-paper"]').trigger("click");
-    await w.find('[data-action="library-discover"]').trigger("click");
+    await w.find('[data-action="library-papers"]').trigger("click");
     await w.find('[data-action="collapse-library"]').trigger("click");
     expect(w.emitted("add")).toHaveLength(1);
-    expect(w.emitted("add-paper")).toHaveLength(1);
-    expect(w.emitted("discover")).toHaveLength(1);
+    expect(w.emitted("papers")).toHaveLength(1);
     expect(w.emitted("close")).toHaveLength(1);
   });
 
