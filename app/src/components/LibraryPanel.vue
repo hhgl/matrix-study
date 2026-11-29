@@ -1,13 +1,17 @@
 <script setup lang="ts">
 // alphaXiv-style course column: every course in one list with a status line
 // and a one-click switch. Sits to the right of the icon rail and collapses
-// when the user wants the whole width. Papers are listed here too, under 课程,
-// so this one column is the only place that holds the library.
+// when the user wants the whole width. `focus` decides what it holds: the
+// courses column and the papers column are the same component shown one kind
+// at a time, so the two never mix.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { courseStatuses, type Course, type CourseStatus } from "../api";
 import { useCoursesStore } from "../stores/courses";
 
-const props = defineProps<{ open: boolean }>();
+export type LibraryFocus = "course" | "paper";
+const props = defineProps<{ open: boolean; focus?: LibraryFocus }>();
+const focus = computed<LibraryFocus>(() => props.focus ?? "course");
+const isPaperFocus = computed(() => focus.value === "paper");
 const emit = defineEmits<{
   (event: "close"): void;
   (event: "switched"): void;
@@ -27,8 +31,8 @@ function matches(course: Course): boolean {
   return !q || course.title.toLowerCase().includes(q) || (course.instructor ?? "").toLowerCase().includes(q);
 }
 const isPaper = (course: Course) => (course.kind ?? "") === "paper";
-const courses = computed(() => store.courses.filter((c) => !isPaper(c) && matches(c)));
-const papers = computed(() => store.courses.filter((c) => isPaper(c) && matches(c)).reverse());
+const courses = computed(() => (isPaperFocus.value ? [] : store.courses.filter((c) => !isPaper(c) && matches(c))));
+const papers = computed(() => (isPaperFocus.value ? store.courses.filter((c) => isPaper(c) && matches(c)).reverse() : []));
 const empty = computed(() => !courses.value.length && !papers.value.length);
 
 /** Badges are optional: a failed probe must not block switching courses. */
@@ -98,18 +102,24 @@ onMounted(() => {
 });
 onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 
-defineExpose({ courses, papers, statuses, query, pick, remove });
+defineExpose({ courses, papers, statuses, query, pick, remove, focus });
 </script>
 
 <template>
-  <aside v-show="open" class="library" data-role="library-panel" aria-label="我的课程与论文">
+  <aside
+    v-show="open"
+    class="library"
+    data-role="library-panel"
+    :data-focus="focus"
+    :aria-label="isPaperFocus ? '我的论文' : '我的课程'"
+  >
     <div class="head">
       <input
         v-model="query"
         type="search"
         spellcheck="false"
-        placeholder="筛选课程 / 论文"
-        aria-label="筛选课程"
+        :placeholder="isPaperFocus ? '筛选论文' : '筛选课程'"
+        :aria-label="isPaperFocus ? '筛选论文' : '筛选课程'"
         data-role="library-filter"
       />
       <button type="button" class="icon" title="收起列表" data-action="collapse-library" @click="emit('close')">
@@ -118,20 +128,21 @@ defineExpose({ courses, papers, statuses, query, pick, remove });
     </div>
 
     <div class="actions">
-      <button type="button" class="primary" data-action="library-add-course" @click="emit('add')">
+      <button v-if="!isPaperFocus" type="button" class="primary" data-action="library-add-course" @click="emit('add')">
         ＋ 添加课程
       </button>
-      <button type="button" class="ghost" data-action="library-add-paper" @click="emit('add-paper')">
+      <button v-else type="button" class="primary" data-action="library-add-paper" @click="emit('add-paper')">
         📄 添加论文
       </button>
       <button type="button" class="ghost" data-action="library-discover" @click="emit('discover')">
-        ⌕ 探索
+        ⌕ 探索 arXiv
       </button>
     </div>
 
     <p v-if="store.error" class="error" data-role="library-error">{{ store.error }}</p>
 
     <nav class="list" data-role="library-list">
+      <template v-if="!isPaperFocus">
       <p class="group">课程</p>
       <button
         v-for="course in courses"
@@ -162,6 +173,8 @@ defineExpose({ courses, papers, statuses, query, pick, remove });
         <span v-else class="now">当前</span>
       </button>
 
+      </template>
+      <template v-else>
       <p class="group">论文</p>
       <button
         v-for="course in papers"
@@ -192,8 +205,10 @@ defineExpose({ courses, papers, statuses, query, pick, remove });
         <span v-else class="now">当前</span>
       </button>
 
+      </template>
       <p v-if="empty" class="empty" data-role="library-empty">
-        {{ query.trim() ? "没有匹配的课程或论文。" : "还没有课程。点「＋ 添加课程」开始。" }}
+        <template v-if="query.trim()">{{ isPaperFocus ? "没有匹配的论文。" : "没有匹配的课程。" }}</template>
+        <template v-else>{{ isPaperFocus ? "还没有论文。点「📄 添加论文」或「⌕ 探索 arXiv」。" : "还没有课程。点「＋ 添加课程」开始。" }}</template>
       </p>
     </nav>
   </aside>

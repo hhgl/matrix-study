@@ -27,7 +27,7 @@ import type { Citation, Course, Derivation, PaperSummary, FormulaExplanation, Fo
 import ModelPicker from "./components/ModelPicker.vue";
 import AddCourseDialog from "./components/AddCourseDialog.vue";
 import DiscoverView from "./components/DiscoverView.vue";
-import LibraryPanel from "./components/LibraryPanel.vue";
+import LibraryPanel, { type LibraryFocus } from "./components/LibraryPanel.vue";
 import SideRail from "./components/SideRail.vue";
 import SettingsPanel from "./components/SettingsPanel.vue";
 import SubtitlePanel from "./components/SubtitlePanel.vue";
@@ -150,22 +150,33 @@ async function onPaperImported(course: Course) {
 }
 
 /**
- * The course column (alphaXiv-style list of my courses). It stays open across
- * sessions; the rail toggles it. Opening it always shows the reader — papers
- * have their own page, so the column lists courses only.
+ * The library column next to the rail (alphaXiv-style). It has two faces —
+ * courses and papers — chosen by the rail item that opened it, so the two
+ * kinds never share one list. The open/fold state and the focus survive a
+ * restart. Opening it always returns from the full-page arXiv 探索 to the
+ * reader; the papers column has its own button to go there.
  */
 const LIBRARY_KEY = "matrixstudy.library.open";
+const LIBRARY_FOCUS_KEY = "matrixstudy.library.focus";
 const libraryOpen = ref(localStorage.getItem(LIBRARY_KEY) !== "0");
+const libraryFocus = ref<LibraryFocus>(localStorage.getItem(LIBRARY_FOCUS_KEY) === "paper" ? "paper" : "course");
 watch(libraryOpen, (open) => localStorage.setItem(LIBRARY_KEY, open ? "1" : "0"));
-function toggleLibrary() {
+watch(libraryFocus, (focus) => localStorage.setItem(LIBRARY_FOCUS_KEY, focus));
+function toggleLibrary(focus: LibraryFocus) {
   if (onPapers.value) {
-    // coming from the papers page: show the reader with the column open
+    // coming back from the papers page: show the reader with the column open
     closePapers();
+    libraryFocus.value = focus;
     libraryOpen.value = true;
     return;
   }
-  // clicking the same rail item again folds the column
-  libraryOpen.value = !libraryOpen.value;
+  if (libraryOpen.value && libraryFocus.value === focus) {
+    // clicking the same rail item again folds the column
+    libraryOpen.value = false;
+    return;
+  }
+  libraryFocus.value = focus;
+  libraryOpen.value = true;
 }
 
 /** Which form the dialog shows first: a course (video) or a paper (arXiv). */
@@ -1217,15 +1228,17 @@ async function reloadLlm() {
     <SideRail
       :papers-page="onPapers"
       :library-open="libraryOpen"
-      @papers="onPapers ? closePapers() : openPapers()"
+      :library-focus="libraryFocus"
       @library="toggleLibrary"
     />
     <LibraryPanel
       :open="libraryOpen"
+      :focus="libraryFocus"
       @close="libraryOpen = false"
       @switched="onCourseSwitched"
       @add="openCourseDialog('course')"
-      @papers="openPapers"
+      @add-paper="openCourseDialog('paper')"
+      @discover="openPapers"
     />
     <div class="main">
     <header class="titlebar">
