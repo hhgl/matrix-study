@@ -391,7 +391,9 @@ describe("DiscoverView", () => {
     await flushPromises();
     expect(discoverPapers).not.toHaveBeenCalled();
     expect(searchBilibili).not.toHaveBeenCalled(); // nothing searched until the user asks
-    expect(w.find('[data-source="bilibili"]').attributes("aria-selected")).toBe("true");
+    // no catalogue tabs: the entry point decides which catalogue is shown
+    expect(w.find('[role="tablist"]').exists()).toBe(false);
+    expect(w.find('[data-role="discover-kind"]').text()).toBe("B 站课程");
     expect(w.find('[data-role="preview-empty"]').text()).toContain("搜索后点一个视频");
 
     // an empty keyword is explained instead of firing a request
@@ -455,7 +457,7 @@ describe("DiscoverView", () => {
     const w = mount(DiscoverView, { props: { visible: true, source: "spec" }, attachTo: document.body });
     await flushPromises();
     expect(discoverPapers).not.toHaveBeenCalled();
-    expect(w.find('[data-source="spec"]').attributes("aria-selected")).toBe("true");
+    expect(w.find('[data-role="discover-kind"]').text()).toBe("3GPP 规范");
     const specs = w.findAll("[data-spec]");
     expect(specs.map((li) => li.attributes("data-spec"))).toContain("38.331");
     expect(specs.map((li) => li.attributes("data-spec") ?? "")).toEqual(

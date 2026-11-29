@@ -52,12 +52,12 @@ const MODES: Array<{ id: "latest" | "search" | "author"; label: string; hint: st
 ];
 const CATEGORIES = ["cs.LG", "cs.CV", "cs.CL", "cs.AI", "cs.NI", "cs.IT", "cs.RO", "stat.ML", "math.OC", "quant-ph"];
 const PAGE = 24;
-/** The two catalogues this page can show. */
-const SOURCES: Array<{ id: DiscoverSource; label: string }> = [
-  { id: "bilibili", label: "B 站课程" },
-  { id: "arxiv", label: "arXiv 论文" },
-  { id: "spec", label: "3GPP 规范" },
-];
+/** Name of the catalogue shown in the page header; which one is set by the entry point. */
+const SOURCE_LABELS: Record<DiscoverSource, string> = {
+  bilibili: "B 站课程",
+  arxiv: "arXiv 论文",
+  spec: "3GPP 规范",
+};
 /** Saved searches, so the page opens on what you were tracking last time. */
 const SOURCES_KEY = "matrixstudy.discover.sources";
 /** "1" when the user wants the English listing echoed in Chinese, like a bilingual feed. */
@@ -346,6 +346,16 @@ const source = ref<DiscoverSource>(props.source ?? "arxiv");
 watch(
   () => props.source,
   (next) => {
+    if (!next || next === source.value) return;
+    source.value = next;
+    error.value = "";
+    specError.value = "";
+    biliError.value = "";
+  },
+);
+watch(
+  () => props.source,
+  (next) => {
     if (next) source.value = next;
   },
 );
@@ -372,14 +382,6 @@ const specVersions = computed(() => {
 });
 const specActive = computed(() => specChosen.value ?? specPreview.value?.recommended ?? null);
 const specBusy = computed(() => importing.value || specImporting.value);
-
-function switchSource(next: DiscoverSource) {
-  if (source.value === next) return;
-  source.value = next;
-  error.value = "";
-  specError.value = "";
-  biliError.value = "";
-}
 
 async function probeSpecNumber(input: string) {
   const text = input.trim();
@@ -641,18 +643,7 @@ defineExpose({
 <template>
   <section v-show="visible" class="discover" data-role="discover-view">
     <header class="top">
-      <nav class="sources" role="tablist" aria-label="资料来源">
-        <button
-          v-for="s in SOURCES"
-          :key="s.id"
-          type="button"
-          role="tab"
-          :class="{ active: source === s.id }"
-          :aria-selected="source === s.id"
-          :data-source="s.id"
-          @click="switchSource(s.id)"
-        >{{ s.label }}</button>
-      </nav>
+      <span class="page-kind" data-role="discover-kind">{{ SOURCE_LABELS[source] }}</span>
       <button type="button" class="ghost" data-action="close-discover" @click="emit('close')">
         返回阅读
       </button>
@@ -1034,28 +1025,11 @@ defineExpose({
   margin-bottom: 10px;
 }
 /* catalogue switch: arXiv papers | 3GPP specs */
-.sources {
-  display: flex;
-  gap: 4px;
-  padding: 3px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--bg-elev);
-}
-.sources button {
-  height: 28px;
-  padding: 0 14px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--fg-dim);
+.page-kind {
   font-size: 13px;
-  cursor: pointer;
-}
-.sources button.active {
-  background: var(--accent-soft);
-  color: var(--fg);
   font-weight: 600;
+  color: var(--fg-dim);
+  letter-spacing: 0.02em;
 }
 /* 3GPP version list: newest first, frozen versions emphasised */
 .versions {
