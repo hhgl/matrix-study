@@ -1117,17 +1117,18 @@ canvas {
   margin: 0;
 }
 .mix-src {
-  color: var(--fg-dim);
+  color: var(--fg);
   font-family: ui-serif, Georgia, "Times New Roman", serif;
-  font-size: 11.5px;
-  line-height: 1.5;
+  font-size: 13.5px;
+  line-height: 1.7;
+  margin: 0 0 3px !important;
   text-align: justify;
 }
 .mix-zh {
   color: var(--fg);
   font-size: 13.5px;
   line-height: 1.7;
-  margin: 3px 0 14px !important;
+  margin: 0 0 14px !important;
   text-align: justify;
 }
 .mix-heading {
