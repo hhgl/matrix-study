@@ -9,7 +9,7 @@
 // `selectCancel`). The actual canvas-pixel cropping + PNG encoding is done by
 // the parent so PdfViewer stays free of canvas-data concerns.
 
-import { ref, watch, onMounted, onBeforeUnmount, computed, nextTick } from "vue";
+import { ref, watch, onMounted, onBeforeUnmount, computed } from "vue";
 import * as pdfjsLib from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { reportError, trace } from "../lib/frontendLog";
@@ -20,7 +20,7 @@ import MarginNote from "./MarginNote.vue";
 import { expandToSentence } from "../lib/sentence";
 import { fitScale } from "../lib/pdfFit";
 import { translateDocument, onTranslatedLine } from "../api";
-import { groupLines, groupParagraphs, layoutPage, wrapByCharacters, type ReflowLayout } from "../lib/pdfReflow";
+import { groupLines, groupParagraphs, MIN_CHARS } from "../lib/pdfReflow";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -128,65 +128,49 @@ const canvasRef = ref<HTMLCanvasElement | null>(null);
 const textLayerRef = ref<HTMLDivElement | null>(null);
 const pageStyle = ref<Record<string, string>>({ width: "0px", height: "0px" });
 
-// ── paragraph translation on the canvas ──────────────────────────────────────
-// The page is re-laid out: every original line keeps its pixels and its x, and
-// a band with the Chinese is inserted after the last line of each paragraph.
-// `pageStyle` follows the layout, so the scroll box and the text layer stay in
-// sync with what is drawn.
+// ── paragraph translation as HTML overlay bands ──────────────────────────────
+// The canvas always shows the pristine page; each paragraph's Chinese is an
+// absolutely positioned HTML band that covers the paragraph's box. Nothing on
+// the page is repainted or moved, so the page height, the scroll box and the
+// text layer keep their original geometry.
 const translated = computed(() => props.translated === true);
-const ZH_FONT_RATIO = 0.92;
-let reflow: ReflowLayout | null = null;
 let reflowLines: ReturnType<typeof groupLines> = [];
 let reflowParagraphs: ReturnType<typeof groupParagraphs> = [];
-/** Chinese lines per paragraph index, as shown on the page. */
-const zhByParagraph = ref<Map<number, string[]>>(new Map());
-const zhFontPx = ref(12);
+/** Chinese translation per paragraph index. */
+const zhByParagraph = ref<Map<number, string>>(new Map());
 let translateRun = 0;
 let stopTranslated: (() => void) | null = null;
-const reflowReady = ref(false);
 
 /** Paragraph texts of the current page, in document order (index = paragraph). */
 function paragraphTexts(): string[] {
   return reflowParagraphs.map((p) => p.text.replace(/\s+/g, " ").trim());
 }
 
-/** Measure Chinese text with the canvas font so the bands are the right size. */
-function wrapZh(text: string, width: number, fontPx: number): string[] {
-  const canvas = canvasRef.value;
-  const ctx = canvas?.getContext("2d");
-  if (!ctx) return wrapByCharacters(text, width, fontPx);
-  ctx.save();
-  ctx.font = `${fontPx}px "PingFang SC", "Hiragino Sans GB", "Songti SC", "Noto Serif CJK SC", serif`;
-  const out: string[] = [];
-  let rest = text.replace(/\s+/g, " ").trim();
-  while (ctx.measureText(rest).width > width && rest.length > 1) {
-    // Prefer a break after punctuation near the limit, else a hard break.
-    let cut = 0;
-    for (let i = 0; i < rest.length; i++) {
-      if (ctx.measureText(rest.slice(0, i + 1)).width > width) break;
-      cut = i + 1;
-    }
-    let soft = -1;
-    for (const mark of "。，、；：！？") {
-      const at = rest.lastIndexOf(mark, cut - 1);
-      if (at > soft && at >= cut * 0.5) soft = at + 1;
-    }
-    if (soft > 0) cut = soft;
-    out.push(rest.slice(0, cut).trim());
-    rest = rest.slice(cut).trim();
-  }
-  if (rest) out.push(rest);
-  ctx.restore();
-  return out.length ? out : [text.trim()];
+/** Reactive snapshot of the reflow paragraphs, refreshed when a page's text
+ * layer is (re)grouped; the plain `let` above feeds this on each regroup. */
+const translatedParagraphs = ref<ReturnType<typeof groupParagraphs>>([]);
+function syncParagraphs() {
+  translatedParagraphs.value = reflowParagraphs;
 }
 
-function buildLayout(): ReflowLayout {
-  const translations = new Map<number, string>();
-  for (const [p, lines] of zhByParagraph.value) if (lines.length) translations.set(p, lines.join(""));
-  const fontPx = Math.max(10, Math.round((reflowLines[0]?.bottom ?? 0) - (reflowLines[0]?.top ?? 0)) * ZH_FONT_RATIO) || 12;
-  zhFontPx.value = fontPx;
-  return layoutPage(reflowLines, reflowParagraphs, { fontPx, wrap: wrapZh, translations });
-}
+/**
+ * The mixed reading flow shown beside the page while translation is on: each
+ * paragraph renders its English source followed by its Chinese translation.
+ * Paragraphs too short to translate (headings, page numbers) pass through.
+ */
+const mixParagraphs = computed(() => {
+  const src = translatedParagraphs.value;
+  return src.map((paragraph, i) => {
+    const text = paragraph.text.replace(/\s+/g, " ").trim();
+    return {
+      i,
+      text,
+      zh: zhByParagraph.value.get(i) ?? "",
+      heading: text.length < MIN_CHARS,
+    };
+  });
+});
+
 const actionsVisible = ref(false);
 /** Page the current selection belongs to — the note only shows on that page. */
 const textSelPage = ref<number | null>(null);
@@ -194,6 +178,7 @@ const pageText = ref("");
 /** Text items with page-local positions (CSS px), kept for `textNear`. */
 type PositionedText = { str: string; x: number; y: number; w: number; h: number };
 let positionedText: PositionedText[] = [];
+let activeRenderTask: { cancel(): void; promise: Promise<unknown> } | null = null;
 const wrapScrollTop = ref(0);
 const textSel = ref<{
   text: string;
@@ -234,117 +219,19 @@ async function loadDoc() {
   }
 }
 
-// ── the reflow painter ───────────────────────────────────────────────────────
-// One off-screen canvas holds the pristine page (device pixels). The visible
-// canvas is the rebuilt page: each original line is copied from the pristine
-// page at its new y, and the Chinese band is drawn right after it. The text
-// layer spans are moved by the same offsets so selection still works.
-let pristine: HTMLCanvasElement | null = null;
-
-async function renderReflowed(pdfPage: pdfjsLib.PDFPageProxy, viewport: pdfjsLib.PageViewport, dpr: number, baseScale: number) {
-  const canvas = canvasRef.value;
-  if (!canvas) return;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-  // 1. the pristine page, once per page
-  if (!pristine || pristine.width !== Math.floor(viewport.width) || pristine.height !== Math.floor(viewport.height)) {
-    pristine = document.createElement("canvas");
-    pristine.width = Math.floor(viewport.width);
-    pristine.height = Math.floor(viewport.height);
-    const pctx = pristine.getContext("2d");
-    if (!pctx) return;
-    await pdfPage.render({ canvasContext: pctx, viewport, canvas: pristine }).promise;
-  }
-  // 2. the layout: needs the text items (from the text layer pass that ran before)
-  if (!reflowLines.length || !reflowParagraphs.length) {
-    reflow = null;
-    reflowReady.value = false;
-    canvas.width = pristine.width;
-    canvas.height = pristine.height;
-    ctx.drawImage(pristine, 0, 0);
-    pageStyle.value.height = `${Math.floor(viewport.height / dpr)}px`;
-    return;
-  }
-  reflow = buildLayout();
-  const scale = baseScale * dpr;
-  const cssHeight = Math.ceil(reflow.height);
-  canvas.width = Math.floor(viewport.width);
-  canvas.height = Math.floor(cssHeight * dpr);
-  canvas.style.width = `${Math.floor(viewport.width / dpr)}px`;
-  canvas.style.height = `${cssHeight}px`;
-  pageStyle.value.height = `${cssHeight}px`;
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  // 3. copy each original line strip to its new place
-  const strips = stripRanges(reflowLines);
-  for (const strip of strips) {
-    const targetTop = reflow.placements.find((pl) => pl.line === strip.first)?.top ?? strip.top;
-    const sy = Math.round(strip.top * scale);
-    const sh = Math.max(1, Math.round(strip.bottom * scale) - sy);
-    ctx.drawImage(pristine, 0, sy, pristine.width, sh, 0, Math.round(targetTop * scale), canvas.width, sh);
-  }
-  // 4. the Chinese
-  ctx.fillStyle = "#1f3a5f";
-  ctx.font = `${zhFontPx.value * scale}px "PingFang SC", "Hiragino Sans GB", "Songti SC", "Noto Serif CJK SC", serif`;
-  ctx.textBaseline = "top";
-  for (const band of reflow.bands) {
-    const x = band.left * scale;
-    band.lines.forEach((text, i) => {
-      ctx.fillText(text, x, (band.top + i * zhFontPx.value * 1.45) * scale);
-    });
-  }
-  // 5. move the text layer spans onto the moved lines
-  shiftTextLayer();
-  reflowReady.value = true;
-  trace(
-    `reflowed page ${pdfPage.pageNumber}: ${reflowLines.length} lines, ${reflow.bands.length} bands, +${reflow.grown}px`,
-  );
-}
-
-/** Vertical ranges of lines that are consecutive on the page and share a fate (copied in one piece). */
-function stripRanges(lines: typeof reflowLines): Array<{ top: number; bottom: number; first: number }> {
-  const out: Array<{ top: number; bottom: number; first: number }> = [];
-  lines.forEach((line, i) => {
-    const last = out[out.length - 1];
-    if (last && line.top - last.bottom <= 2 && (reflow?.placements.find((pl) => pl.line === i)?.top ?? 0) - (reflow?.placements.find((pl) => pl.line === last.first)?.top ?? 0) === line.top - last.top) {
-      last.bottom = line.bottom;
-    } else {
-      out.push({ top: line.top, bottom: line.bottom, first: i });
-    }
-  });
-  return out;
-}
-
-/** Translate every text-layer span by the offset its line moved (pdf.js sets left/top in %). */
-function shiftTextLayer() {
-  const layer = textLayerRef.value;
-  if (!layer || !reflow) return;
-  const spans = Array.from(layer.querySelectorAll<HTMLElement>("span"));
-  if (!spans.length) return;
-  // pdf.js leaves the spans in text-content order; we map them to lines by their
-  // own top position (percent of the *original* page height).
-  const layerHeight = layer.clientHeight || parseFloat(pageStyle.value.height) || 1;
-  const moves = reflow.placements
-    .map((pl) => ({ from: reflowLines[pl.line].top, to: pl.top }))
-    .sort((a, b) => a.from - b.from);
-  for (const span of spans) {
-    const top = (parseFloat(span.style.top) / 100) * layerHeight;
-    let best = moves[0];
-    for (const m of moves) if (Math.abs(m.from - top) < Math.abs(best.from - top)) best = m;
-    const shift = best.to - best.from;
-    if (shift !== 0) span.style.top = `${((top + shift) / layerHeight) * 100}%`;
-  }
-}
-
-/** Ask for the paragraphs of this page that are not translated yet. */
 async function translatePage() {
   if (!translated.value || !reflowParagraphs.length) return;
   const myToken = ++translateRun;
   const texts = paragraphTexts();
+  trace(
+    `paragraphs page ${props.page}: ${reflowParagraphs
+      .map((p, i) => `${i}@${Math.round(p.top)},${Math.round(p.left)}w${Math.round(p.right - p.left)}:${p.text.slice(0, 16).replace(/\s+/g, " ")}`)
+      .join(" | ")}`,
+  );
   const wanted: number[] = [];
   const sources: string[] = [];
   texts.forEach((text, i) => {
-    if (text.length >= 25 && !(zhByParagraph.value.get(i)?.length)) {
+    if (text.length >= MIN_CHARS && !zhByParagraph.value.has(i)) {
       wanted.push(i);
       sources.push(text);
     }
@@ -376,35 +263,13 @@ async function translatePage() {
   }
 }
 
-/** Record one paragraph's translation and repaint (batched per animation frame). */
-let repaintScheduled = false;
+/** Record one paragraph's translation; the overlay band appears reactively. */
 function setZh(paragraph: number, text: string) {
-  const width = Math.max(reflowParagraphs[paragraph]?.right - reflowParagraphs[paragraph]?.left, 1);
-  const fontPx = zhFontPx.value || 12;
-  const lines = wrapZh(text, width, fontPx);
+  if (!text) return;
   const next = new Map(zhByParagraph.value);
-  next.set(paragraph, lines);
+  next.set(paragraph, text);
   zhByParagraph.value = next;
-  if (repaintScheduled) return;
-  repaintScheduled = true;
-  requestAnimationFrame(() => {
-    repaintScheduled = false;
-    void repaintReflowed();
-  });
 }
-
-/** Repaint the current page from the pristine copy with the current layout (no pdf.js work). */
-async function repaintReflowed() {
-  if (!translated.value || !pristine) return;
-  const canvas = canvasRef.value;
-  if (!canvas) return;
-  const dpr = window.devicePixelRatio || 1;
-  const scale = pristine.width / parseFloat(pageStyle.value.width || String(pristine.width));
-  await renderReflowed(currentPdfPage!, currentViewport!, dpr, scale / dpr);
-}
-
-let currentPdfPage: pdfjsLib.PDFPageProxy | null = null;
-let currentViewport: pdfjsLib.PageViewport | null = null;
 
 // A transparent text layer sits on top of the canvas so the user can select
 // sentences with the mouse; pdf.js positions absolutely-placed spans.
@@ -425,17 +290,26 @@ async function renderTextLayer(pdfPage: pdfjsLib.PDFPageProxy, scale: number) {
   }).items ?? [];
   positionedText = rawItems
     .filter((item) => (item.str ?? "").trim() !== "" && Array.isArray(item.transform) && item.transform.length >= 6)
-    .map((item) => {
+    .map((item): PositionedText | null => {
       const tx = item.transform ?? [1, 0, 0, 1, 0, 0];
       // pdf.js transform: [a, b, c, d, e, f]; (e, f) is the baseline origin in viewport units.
+      // Rotated text (arXiv stamps, sidebar watermarks) has a non-axis-aligned
+      // matrix; its items sit on fake "baselines" that would pollute the line
+      // grouping, so they are skipped for grouping and overlays.
+      if (Math.abs(tx[1]) > 0.01 || Math.abs(tx[2]) > 0.01) return null;
       const size = Math.max(Math.hypot(tx[0], tx[1]), Math.hypot(tx[2], tx[3]), 1);
       return { str: item.str ?? "", x: tx[4], y: tx[5] - size, w: item.width ?? 0, h: size };
-    });
+    })
+    .filter((item): item is PositionedText => item !== null);
   pageText.value = rawItems
     .map((item) => `${item.str ?? ""}${item.hasEOL ? "\n" : " "}`)
     .join("")
     .replace(/\s+/g, " ");
   trace(`text layer page ${pdfPage.pageNumber}: ${rawItems.length} spans, ${el.childElementCount} nodes`);
+  reflowLines = groupLines(positionedText);
+  reflowParagraphs = groupParagraphs(reflowLines);
+  syncParagraphs();
+  if (translated.value) void translatePage();
 }
 
 function onTextMouseUp() {
@@ -741,23 +615,25 @@ async function renderPage(pageNum: number) {
     await renderTextLayer(pdfPage, baseScale);
     measurePage();
     if (myToken !== renderToken) return;
-    currentPdfPage = pdfPage;
-    currentViewport = viewport;
-    if (translated.value) {
-      // the items are in page-local CSS px at baseScale; group them now
-      reflowLines = groupLines(positionedText);
-      reflowParagraphs = groupParagraphs(reflowLines);
+    pageStyle.value.height = `${Math.floor(viewport.height / dpr)}px`;
+    // A re-render on the same canvas must cancel the in-flight one first, or
+    // pdf.js rejects with "Cannot use the same canvas during multiple render()
+    // operations" (rapid page flips, refits).
+    activeRenderTask?.cancel();
+    try {
+      await activeRenderTask?.promise;
+    } catch {
+      /* cancelled — expected */
     }
-
-    if (translated.value) {
-      await renderReflowed(pdfPage, viewport, dpr, baseScale);
-      if (myToken !== renderToken) return;
-    } else {
-      reflow = null;
-      reflowReady.value = false;
-      pageStyle.value.height = `${Math.floor(viewport.height / dpr)}px`;
-      const renderTask = pdfPage.render({ canvasContext: ctx, viewport, canvas });
+    const renderTask = pdfPage.render({ canvasContext: ctx, viewport, canvas });
+    activeRenderTask = renderTask;
+    try {
       await renderTask.promise;
+    } catch (re) {
+      if (myToken !== renderToken || (re instanceof Error && re.name === "RenderingCancelledException")) return;
+      throw re;
+    } finally {
+      if (activeRenderTask === renderTask) activeRenderTask = null;
     }
 
     let nonWhite = 0;
@@ -775,7 +651,6 @@ async function renderPage(pageNum: number) {
     trace(
       `rendered page ${pageNum}: canvas ${canvas.width}x${canvas.height} css ${canvas.style.width}x${canvas.style.height} ink=${nonWhite}/${sampled}`,
     );
-    void translatePage();
     // A page that shrank (width fit → page fit, or a wider column) must start at
     // its top; a leftover scroll offset would hide the header for good.
     const wrap = canvasWrapRef.value;
@@ -955,20 +830,21 @@ onMounted(() => {
 });
 watch(() => props.src, () => {
   zhByParagraph.value = new Map();
-  pristine = null;
+  translateRun += 1;
   void loadDoc();
 });
-watch(translated, async () => {
+watch(translated, () => {
   zhByParagraph.value = new Map();
-  pristine = null;
-  await nextTick();
-  await renderPage(props.page);
+  translateRun += 1;
+  stopTranslated?.();
+  stopTranslated = null;
+  if (translated.value && reflowParagraphs.length) void translatePage();
 });
 watch(
   () => props.page,
   () => {
     zhByParagraph.value = new Map();
-    pristine = null;
+    translateRun += 1;
   },
 );
 watch(
@@ -995,6 +871,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="pdf-viewer">
     <div ref="bodyRef" class="pdf-body">
+      
       <div ref="canvasWrapRef" class="canvas-wrap" @scroll="measurePage">
         <div ref="pageRef" class="page" :style="pageStyle">
           <canvas ref="canvasRef" />
@@ -1072,6 +949,14 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </div>
+      </div>
+        <div v-if="translated" class="mix-pane" data-test="mix-pane">
+          <div v-for="para in mixParagraphs" :key="para.i" class="mix-block">
+            <p v-if="para.heading" class="mix-heading">{{ para.text }}</p>
+            <p v-else class="mix-src">{{ para.text }}</p>
+            <p v-if="!para.heading" class="mix-zh" :data-para="para.i">{{ para.zh || "…" }}</p>
+          </div>
+        </div>
         <div v-if="loading" class="overlay">加载中…</div>
         <div v-if="error" class="overlay error">{{ error }}</div>
       <div
@@ -1126,7 +1011,6 @@ onBeforeUnmount(() => {
           />
         </div>
       </div>
-      </div>
     </div>
   </div>
 </template>
@@ -1177,6 +1061,9 @@ onBeforeUnmount(() => {
   position: relative;
   flex: 1;
   min-height: 0;
+  /* allow the wrap to shrink when the mix pane opens: a flex item defaults to
+     min-width:auto and would otherwise push the pane out of the viewport */
+  min-width: 0;
   overflow: auto;
   display: block;
   padding: 12px;
@@ -1209,8 +1096,45 @@ canvas {
 .hl-pink {
   background: rgba(255, 160, 200, 0.4);
 }
+/* The text layer is `inset: 0` of the page box (official viewer CSS), so it is
+   as tall as the page. Its geometry never changes. */
 .textLayer {
   z-index: 2;
+}
+/* Mixed reading pane: the page's paragraphs as HTML, each English source
+   followed by its Chinese translation. The canvas keeps the page's figures and
+   formulas; the pane carries the bilingual text flow. */
+.mix-pane {
+  width: 40%;
+  min-width: 300px;
+  overflow-y: auto;
+  border-left: 1px solid var(--line);
+  background: var(--bg);
+  padding: 14px 18px 24px;
+  font-family: "PingFang SC", "Hiragino Sans GB", "Songti SC", "Noto Serif CJK SC", serif;
+}
+.mix-pane p {
+  margin: 0;
+}
+.mix-src {
+  color: var(--fg-dim);
+  font-family: ui-serif, Georgia, "Times New Roman", serif;
+  font-size: 11.5px;
+  line-height: 1.5;
+  text-align: justify;
+}
+.mix-zh {
+  color: var(--fg);
+  font-size: 13.5px;
+  line-height: 1.7;
+  margin: 3px 0 14px !important;
+  text-align: justify;
+}
+.mix-heading {
+  color: var(--fg);
+  font-weight: 600;
+  font-size: 13.5px;
+  margin: 14px 0 8px !important;
 }
 .textLayer ::selection {
   background: rgba(106, 166, 255, 0.45);

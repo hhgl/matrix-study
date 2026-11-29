@@ -1,20 +1,12 @@
 /**
- * Reflow a PDF page so that a Chinese translation can be printed under each
- * paragraph — on the canvas itself.
+ * Group a PDF page's text items into visual lines and paragraphs so the viewer
+ * can translate paragraph by paragraph.
  *
- * A PDF is a drawing: the text has no flow. What we can do is
- *
- *   1. group the page's text items into lines (same baseline) and the lines
- *      into paragraphs (vertical gaps larger than the line pitch),
- *   2. decide, for every paragraph, how much room its translation needs at a
- *      given font size,
- *   3. rebuild the page as a stack of bands: each original line keeps its
- *      pixels and its x position, and the translation of a paragraph is
- *      inserted right after its last line.
- *
- * The result is a *layout*: for every original line the y position it moves
- * to, plus the translation bands. `PdfViewer` paints the original page strip
- * by strip at those offsets and then draws the Chinese in the bands.
+ * A PDF is a drawing: the text has no flow. What we can do is group the page's
+ * text items into lines (same baseline) and the lines into paragraphs
+ * (vertical gaps larger than the line pitch). The viewer then overlays each
+ * paragraph's Chinese translation on top of the paragraph's box as an HTML
+ * band — the canvas itself is never repainted.
  *
  * Everything here is pure (numbers in, numbers out) so it can be unit tested
  * without a canvas.
@@ -47,60 +39,13 @@ export interface ReflowParagraph {
   text: string;
 }
 
-/** Where an original line ends up after the insert. */
-export interface ReflowPlacement {
-  /** Index into `lines`. */
-  line: number;
-  /** New top of the line, in output coordinates. */
-  top: number;
-}
-
-/** A Chinese translation band. */
-export interface ReflowBand {
-  paragraph: number;
-  top: number;
-  height: number;
-  left: number;
-  width: number;
-  /** The translation, already wrapped by the caller's measure. */
-  lines: string[];
-}
-
-export interface ReflowLayout {
-  placements: ReflowPlacement[];
-  bands: ReflowBand[];
-  /** Total height of the rebuilt page. */
-  height: number;
-  /** How much the content was shifted by at the bottom (0 when nothing moved). */
-  grown: number;
-}
-
-export interface ReflowOptions {
-  /** Lines whose baselines are within this distance are the same line. */
-  lineTolerance?: number;
-  /** A vertical gap larger than this many line heights starts a new paragraph. */
-  paragraphGap?: number;
-  /** Paragraphs shorter than this are not translated (captions, labels, page numbers). */
-  minChars?: number;
-  /** Font size of the Chinese, in page CSS pixels. */
-  fontPx: number;
-  /** Line height of the Chinese as a multiple of the font size. */
-  zhLineHeight?: number;
-  /** Space above and below a translation band. */
-  bandPadding?: number;
-  /** Measures how a text wraps inside a width: returns the wrapped lines. */
-  wrap: (text: string, width: number, fontPx: number) => string[];
-  /** Translations by paragraph index; missing means "no translation". */
-  translations: Map<number, string>;
-}
-
 const DEFAULTS = {
   lineTolerance: 3,
-  paragraphGap: 1.6,
-  minChars: 25,
-  zhLineHeight: 1.45,
-  bandPadding: 5,
+  paragraphGap: 1.4,
 };
+
+/** Paragraphs shorter than this are not translated (captions, labels, page numbers). */
+export const MIN_CHARS = 25;
 
 /** Group items into visual lines (same baseline, within a tolerance), top of the page first. */
 export function groupLines(items: ReflowItem[], tolerance = DEFAULTS.lineTolerance): ReflowLine[] {
@@ -109,7 +54,15 @@ export function groupLines(items: ReflowItem[], tolerance = DEFAULTS.lineToleran
   const lines: ReflowLine[] = [];
   for (const item of kept) {
     const last = lines[lines.length - 1];
-    if (last && Math.abs(item.y - last.items[0].y) <= tolerance) {
+    // Same baseline *and* close enough to be the same run of text. A big
+    // horizontal gap on the same baseline is the gutter of a two-column page:
+    // the right-column line starts a new line object so the two columns can be
+    // laid out independently.
+    // `last.right` is only up to date after the final pass below, so compute
+    // the running right edge of the line being built here.
+    const lastRight = last ? Math.max(...last.items.map((it) => it.x + it.w)) : 0;
+    const sameRun = last && Math.abs(item.y - last.items[0].y) <= tolerance && item.x - lastRight <= Math.max(40, item.h * 3);
+    if (sameRun) {
       last.items.push(item);
     } else {
       lines.push({ items: [item], text: "", top: item.y, bottom: item.y + item.h, left: item.x, right: item.x + item.w, paragraph: -1 });
@@ -142,12 +95,18 @@ function joinItems(items: ReflowItem[]): string {
 }
 
 /** Group lines into paragraphs: a vertical gap larger than `gap × line height` breaks. */
-export function groupParagraphs(lines: ReflowLine[], gap = DEFAULTS.paragraphGap): ReflowParagraph[] {
+export function groupParagraphs(lines: ReflowLine[], gap = DEFAULTS.paragraphGap, gutterX?: number | null): ReflowParagraph[] {
+  const gutter = gutterX === undefined ? findGutter(lines)?.x ?? null : gutterX;
   const paragraphs: ReflowParagraph[] = [];
+  // The last paragraph of each column: on a two-column page the right-column
+  // line on a baseline comes right after the left-column one in `lines`, but
+  // it continues the right column's previous line, not the left one.
+  const lastOfColumn: Array<ReflowParagraph | undefined> = [undefined, undefined];
   for (const line of lines) {
-    const last = paragraphs[paragraphs.length - 1];
+    const column = columnOf(line, gutter);
+    const last = column === -1 ? undefined : lastOfColumn[column];
     const prevLine = last?.lines[last.lines.length - 1];
-    if (last && prevLine && continuesParagraph(prevLine, line, gap)) {
+    if (last && prevLine && continuesParagraph(prevLine, line, gap, gutter)) {
       line.paragraph = paragraphs.length - 1;
       last.lines.push(line);
       last.top = Math.min(last.top, line.top);
@@ -158,7 +117,9 @@ export function groupParagraphs(lines: ReflowLine[], gap = DEFAULTS.paragraphGap
       continue;
     }
     line.paragraph = paragraphs.length;
-    paragraphs.push({ lines: [line], top: line.top, bottom: line.bottom, left: line.left, right: line.right, text: line.text });
+    const paragraph = { lines: [line], top: line.top, bottom: line.bottom, left: line.left, right: line.right, text: line.text };
+    paragraphs.push(paragraph);
+    if (column !== -1) lastOfColumn[column] = paragraph;
   }
   return paragraphs;
 }
@@ -172,8 +133,12 @@ export function groupParagraphs(lines: ReflowLine[], gap = DEFAULTS.paragraphGap
  *   long as the column is a new paragraph — but pdf.js gives us no indent
  *   information for justified text, so we only trust the gap for those.
  */
-export function continuesParagraph(prev: ReflowLine, line: ReflowLine, gap: number): boolean {
+export function continuesParagraph(prev: ReflowLine, line: ReflowLine, gap: number, gutterX: number | null = null): boolean {
   const pitch = Math.max(prev.bottom - prev.top, line.bottom - line.top, 1);
+  // Two-column pages: a line never continues a paragraph that lives in the
+  // other column (the right-column line on the same baseline follows the
+  // left-column one in reading order).
+  if (gutterX !== null && columnOf(prev, gutterX) !== columnOf(line, gutterX)) return false;
   // Line pitch is the distance between two consecutive baselines; a paragraph
   // break is a gap clearly larger than that. Using (bottom → top) of the boxes
   // underestimates the pitch for tightly set text, so compare with the pitch
@@ -182,74 +147,67 @@ export function continuesParagraph(prev: ReflowLine, line: ReflowLine, gap: numb
   // in papers has 15–25% leading, a paragraph break is ≥ 1.8× the pitch. The
   // box height is the font size, so compare the gap between the boxes.
   const advance = line.top - prev.top;
-  if (advance > pitch * gap + 4) return false;
+  if (advance > pitch * gap + 2) return false;
   // Different columns of the same page (two-column papers) never join.
   if (line.left > prev.right - pitch) return false;
   // A line that starts noticeably to the right of the previous one and is short
   // is a page number, a heading number or a floating label.
   if (line.left - prev.left > pitch * 1.2 && line.right - line.left < prev.right - prev.left) return false;
+  // A line that starts far to the LEFT of the previous one returns to the main
+  // text column from a float sitting next to it (a table row, an equation
+  // number). Hanging-indent continuations dedent by less than this.
+  if (prev.left - line.left > pitch * 2.2) return false;
   // A short line (a paragraph's last line) followed by one that starts further
   // right and does not reach beyond it: the previous paragraph ended.
   if (prev.right - prev.left < (line.right - line.left) * 0.6 && line.left - prev.left > pitch * 0.5) return false;
+  // Two centred lines (a title over an author block, a heading over its rule)
+  // do not share a left edge with the body text: they are separate paragraphs
+  // even when the vertical gap is small.
+  if (Math.abs((prev.left + prev.right) / 2 - (line.left + line.right) / 2) <= pitch && Math.abs(prev.left - line.left) > pitch * 1.2) return false;
   return true;
 }
 
 /**
- * Build the layout. Lines keep their relative order and x; translations are
- * inserted after the last line of their paragraph. Paragraphs that are too
- * short or have no translation are passed through untouched.
+ * Which column (text flow) a line belongs to. Two-column pages have a gutter in
+ * the middle; a line that starts right of the gutter is in the right column,
+ * anything else in the left one. A single-column page puts everything in the
+ * left column.
  */
-export function layoutPage(lines: ReflowLine[], paragraphs: ReflowParagraph[], options: ReflowOptions): ReflowLayout {
-  const fontPx = options.fontPx;
-  const lineHeight = fontPx * (options.zhLineHeight ?? DEFAULTS.zhLineHeight);
-  const padding = options.bandPadding ?? DEFAULTS.bandPadding;
-  const minChars = options.minChars ?? DEFAULTS.minChars;
-  const byParagraph = new Map<number, ReflowLine[]>();
-  for (const line of lines) byParagraph.set(line.paragraph, [...(byParagraph.get(line.paragraph) ?? []), line]);
-
-  const placements: ReflowPlacement[] = [];
-  const bands: ReflowBand[] = [];
-  let cursor = 0;
-  let grown = 0;
-  for (let p = 0; p < paragraphs.length; p++) {
-    const paragraph = paragraphs[p];
-    const paragraphLines = byParagraph.get(p) ?? [];
-    const translation = options.translations.get(p)?.trim() ?? "";
-    const translatable = translation.length > 0 && paragraph.text.replace(/\s+/g, " ").length >= minChars;
-    // Keep the original gap above the paragraph: `cursor` is the bottom of the
-    // previous band (or of the previous paragraph), in output coordinates.
-    const gapAbove = Math.max(0, paragraph.top - (p === 0 ? 0 : paragraphs[p - 1].bottom));
-    cursor += gapAbove;
-    for (const line of paragraphLines) {
-      placements.push({ line: lines.indexOf(line), top: cursor + (line.top - paragraph.top) });
-    }
-    cursor += paragraph.bottom - paragraph.top;
-    if (translatable) {
-      const width = Math.max(paragraph.right - paragraph.left, 1);
-      const wrapped = options.wrap(translation, width, fontPx);
-      const bandHeight = wrapped.length * lineHeight + padding * 2;
-      bands.push({ paragraph: p, top: cursor + padding, height: bandHeight, left: paragraph.left, width, lines: wrapped });
-      cursor += bandHeight;
-      grown += bandHeight;
-    }
-  }
-  return { placements, bands, height: cursor, grown };
+export function columnOf(line: ReflowLine, gutterX: number | null): 0 | 1 | -1 {
+  if (gutterX === null) return 0;
+  // A line that starts left of the gutter and ends right of it spans both columns.
+  if (line.left < gutterX && line.right > gutterX) return -1;
+  return line.left >= gutterX ? 1 : 0;
 }
 
-/** Chinese text of a translation, wrapped by character count when no measurer is available. */
-export function wrapByCharacters(text: string, width: number, fontPx: number): string[] {
-  const perLine = Math.max(1, Math.floor(width / fontPx));
-  const out: string[] = [];
-  let rest = text.replace(/\s+/g, " ").trim();
-  while (rest.length > perLine) {
-    // Prefer a break after punctuation, otherwise a hard break.
-    let cut = rest.lastIndexOf("。", perLine);
-    if (cut < perLine * 0.5) cut = rest.lastIndexOf("，", perLine);
-    if (cut < perLine * 0.5) cut = rest.lastIndexOf(" ", perLine);
-    if (cut < perLine * 0.5) cut = perLine - 1;
-    out.push(rest.slice(0, cut + 1).trim());
-    rest = rest.slice(cut + 1).trim();
+/**
+ * Find the gutter of a two-column page: the x range that no line crosses. When
+ * the lines form two clear groups (left ones end before x, right ones start
+ * after x) the page is two-column, otherwise it returns null.
+ */
+export function findGutter(lines: ReflowLine[]): { x: number } | null {
+  // The gutter is the widest vertical gap that (a) is crossed by few lines and
+  // (b) leaves a clear majority of the lines on either side of it. Candidates
+  // are every line edge; pages with few lines are single-column by decree.
+  if (lines.length < 8) return null;
+  const pageLeft = Math.min(...lines.map((l) => l.left));
+  const pageRight = Math.max(...lines.map((l) => l.right));
+  const pageWidth = Math.max(1, pageRight - pageLeft);
+  const edges = Array.from(new Set(lines.flatMap((l) => [l.left, l.right]))).sort((a, b) => a - b);
+  let best: { x: number; width: number } | null = null;
+  for (let i = 0; i < edges.length - 1; i++) {
+    const lo = edges[i];
+    const hi = edges[i + 1];
+    const width = hi - lo;
+    // The gutter lies well inside the page, never at its margins.
+    if (lo < pageLeft + pageWidth * 0.3 || hi > pageRight - pageWidth * 0.3) continue;
+    const crossing = lines.filter((l) => l.left < lo && l.right > hi).length;
+    const left = lines.filter((l) => l.right <= lo).length;
+    const right = lines.filter((l) => l.left >= hi).length;
+    if (crossing > lines.length * 0.3) continue;
+    if (left < 2 || right < 2) continue;
+    if (!best || width > best.width) best = { x: (lo + hi) / 2, width };
   }
-  if (rest) out.push(rest);
-  return out;
+  return best ? { x: best.x } : null;
 }
+

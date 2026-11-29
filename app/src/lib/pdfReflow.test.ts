@@ -1,22 +1,28 @@
 import { describe, expect, it } from "vitest";
-import { groupLines, groupParagraphs, layoutPage, wrapByCharacters, type ReflowItem } from "./pdfReflow";
+import { findGutter, groupLines, groupParagraphs, type ReflowItem } from "./pdfReflow";
 
 /** Build a text item the way pdf.js does: `y` is the top of its box. */
 function item(str: string, x: number, y: number, w = str.length * 6, h = 10): ReflowItem {
   return { str, x, y, w, h };
 }
 
-function wrap(text: string, width: number, fontPx: number): string[] {
-  return wrapByCharacters(text, width, fontPx);
-}
-
 describe("groupLines", () => {
   it("puts items that share a baseline on one line, left to right", () => {
-    const lines = groupLines([item("world", 60, 100.5), item("Hello", 10, 100), item("!", 100, 101)]);
+    const lines = groupLines([item("world", 40, 100.5), item("Hello", 10, 100), item("!", 70, 101)]);
     expect(lines).toHaveLength(1);
     expect(lines[0].text).toBe("Hello world !");
     expect(lines[0].left).toBe(10);
-    expect(lines[0].right).toBe(106);
+    expect(lines[0].right).toBe(76);
+  });
+
+  it("splits two items on the same baseline when a gutter lies between them", () => {
+    const lines = groupLines([item("left column", 10, 100, 200), item("right column", 300, 100, 200)]);
+    expect(lines.map((l) => l.text)).toEqual(["left column", "right column"]);
+    expect(lines.map((l) => l.left)).toEqual([10, 300]);
+  });
+
+  it("joins items separated by a word gap", () => {
+    expect(groupLines([item("left", 10, 100, 200), item("right", 220, 100, 200)])[0].text).toBe("left right");
   });
 
   it("keeps lines that are far apart apart, top to bottom", () => {
@@ -51,6 +57,37 @@ describe("groupParagraphs", () => {
     expect(paragraphs).toHaveLength(2);
   });
 
+  it("splits when the vertical gap is a paper-style paragraph break (1.7x the pitch)", () => {
+    const lines = groupLines([
+      item("changes made to FlashAttention and xFormers bring a solid speed", 10, 100, 500),
+      item("Rolling Buffer Cache. A fixed attention span means we can use a", 10, 117, 500),
+    ]);
+    const paragraphs = groupParagraphs(lines);
+    expect(paragraphs.map((p) => p.text.split(" ")[0])).toEqual(["changes", "Rolling"]);
+  });
+
+  it("splits when a line returns to the main column from a float beside it", () => {
+    const lines = groupLines([
+      item("Mistral 7B is based on a transformer architecture with notable", 10, 100, 500),
+      item("dim", 420, 111, 30),
+      item("4096", 470, 111, 30),
+      item("parameters of the architecture compared to Llama, it introduces", 10, 122, 500),
+    ]);
+    const paragraphs = groupParagraphs(lines);
+    // the table row stays its own paragraph; the body text continues as one
+    expect(paragraphs.map((p) => p.text.slice(0, 8))).toEqual(["Mistral ", "dim 4096", "paramete"]);
+  });
+
+  it("keeps a centred title and a centred author block apart", () => {
+    const lines = groupLines([
+      item("Mistral 7B", 300, 100, 120),
+      item("Albert Q. Jiang, ..., William El Sayed", 150, 112, 420),
+      item("We introduce Mistral 7B, a 7-billion-parameter language model.", 60, 150, 540),
+    ]);
+    const paragraphs = groupParagraphs(lines);
+    expect(paragraphs.map((p) => p.text.split(" ")[0])).toEqual(["Mistral", "Albert", "We"]);
+  });
+
   it("does not join a right-aligned page number to the last body line", () => {
     const lines = groupLines([item("last body line of the page.", 10, 700), item("7", 500, 712, 6)]);
     const paragraphs = groupParagraphs(lines);
@@ -59,71 +96,49 @@ describe("groupParagraphs", () => {
   });
 });
 
-describe("layoutPage", () => {
-  it("inserts a band after the paragraph's last line and pushes everything below down", () => {
+describe("two-column pages", () => {
+  // Left column x 10..280, right column x 370..640, gutter 280..370.
+  const two = (l: string, r: string, y: number) => [item(l, 10, y, 270), item(r, 370, y, 270)];
+  function body() {
+    return groupLines([
+      item("A title that spans the whole width of the page", 100, 40, 380),
+      ...two("Left column paragraph one, line one.", "Right column paragraph one, line one.", 100),
+      ...two("Left column paragraph one, line two.", "Right column paragraph one, line two.", 114),
+      ...two("Left column paragraph one, line three.", "Right column paragraph one, line three.", 128),
+      ...two("Left paragraph two, line one of it.", "Right paragraph two, line one of it.", 170),
+      ...two("Left paragraph two, line two of it.", "Right paragraph two, line two of it.", 184),
+      ...two("Left paragraph two, line three.", "Right paragraph two, line three.", 198),
+    ]);
+  }
+
+  it("finds the gutter when no line crosses the middle", () => {
+    expect(findGutter(body())?.x).toBeGreaterThan(280);
+    expect(findGutter(body())?.x).toBeLessThan(370);
+    expect(findGutter(groupLines([item("single column text", 10, 100), item("more text", 10, 114)]))).toBeNull();
+  });
+
+  it("keeps the two columns independent: right-column lines do not continue left paragraphs", () => {
+    const paragraphs = groupParagraphs(body());
+    // title, left para one, right para one, left para two, right para two
+    expect(paragraphs).toHaveLength(5);
+    expect(paragraphs[1].text).toContain("Left column paragraph one");
+    expect(paragraphs[2].text).not.toContain("Left column");
+    expect(paragraphs[3].text).toContain("Left paragraph two");
+    expect(paragraphs[4].text).toContain("Right paragraph two");
+  });
+
+  it("treats a wide block between the columns as its own paragraph", () => {
     const lines = groupLines([
-      item("The quick brown fox jumps over the lazy dog again.", 10, 100),
-      item("Second paragraph that is long enough to translate too.", 10, 140),
+      ...two("Left column paragraph one, line one.", "Right column paragraph one, line one.", 100),
+      ...two("Left column paragraph one, line two.", "Right column paragraph one, line two.", 114),
+      item("A wide table that crosses the gutter with a lot of cells", 10, 160, 630),
+      ...two("Left column paragraph two, line one.", "Right column paragraph two, line one.", 200),
+      ...two("Left column paragraph two, line two.", "Right column paragraph two, line two.", 214),
     ]);
     const paragraphs = groupParagraphs(lines);
-    const translations = new Map([[0, "敏捷的棕色狐狸再次跳过懒狗。"], [1, "第二段也足够长，可以翻译。"]]);
-    const layout = layoutPage(lines, paragraphs, { fontPx: 10, wrap, translations });
-    // one Chinese line of 14.5px plus 5px padding above and below
-    const band = 14.5 + 10;
-    // first paragraph stays put, its band sits right under its last line
-    expect(layout.placements[0].top).toBe(100);
-    expect(layout.bands[0]).toMatchObject({ paragraph: 0, top: 110 + 5, height: band, left: 10, width: 300 });
-    expect(layout.bands[0].lines).toEqual(["敏捷的棕色狐狸再次跳过懒狗。"]);
-    // the second paragraph moves down by exactly the first band and gets its own
-    expect(layout.placements[1].top).toBe(140 + band);
-    expect(layout.bands[1].top).toBe(140 + band + 10 + 5);
-    expect(layout.height).toBe(140 + band + 10 + band);
-    expect(layout.grown).toBe(2 * band);
-  });
-
-  it("leaves short paragraphs (captions, numbers) alone", () => {
-    const lines = groupLines([item("7", 480, 100, 6), item("Figure 1: the model.", 10, 112)]);
-    const paragraphs = groupParagraphs(lines);
-    const translations = new Map([[0, "图 7"], [1, "图 1：模型。"]]);
-    const layout = layoutPage(lines, paragraphs, { fontPx: 10, wrap, translations });
-    expect(layout.bands).toHaveLength(0);
-    expect(layout.grown).toBe(0);
-    // the page number keeps its place and its column
-    expect(layout.placements[0].top).toBe(100);
-  });
-
-  it("passes a paragraph without a translation through untouched", () => {
-    const lines = groupLines([item("First paragraph of the introduction.", 10, 100), item("Second paragraph of the introduction.", 10, 140)]);
-    const paragraphs = groupParagraphs(lines);
-    const layout = layoutPage(lines, paragraphs, { fontPx: 10, wrap, translations: new Map([[1, "引言的第二段。"]]) });
-    expect(layout.bands).toHaveLength(1);
-    expect(layout.bands[0].paragraph).toBe(1);
-    expect(layout.placements[0].top).toBe(100);
-    expect(layout.placements[1].top).toBe(140);
-    expect(layout.height).toBe(150 + 5 + 14.5 + 5);
-  });
-
-  it("measures the band with the caller's wrap function", () => {
-    const lines = groupLines([item("A paragraph wide enough to need two lines of Chinese.", 10, 100, 300)]);
-    const paragraphs = groupParagraphs(lines);
-    const layout = layoutPage(lines, paragraphs, {
-      fontPx: 10,
-      // half the width: 300px / 10px / 2 = 15 chars per line, the text has 17
-      wrap: (text, width, px) => wrapByCharacters(text, width / 2, px),
-      translations: new Map([[0, "一段足够宽的中文需要两行来显示哦。"]]),
-    });
-    expect(layout.bands[0].lines).toHaveLength(2);
-    expect(layout.bands[0].height).toBe(layout.bands[0].lines.length * 14.5 + 10);
-  });
-});
-
-describe("wrapByCharacters", () => {
-  it("breaks after punctuation when it can", () => {
-    // 10 chars per line: prefer the last full stop before the limit
-    expect(wrapByCharacters("第一句。第二句很长很长。", 60, 6)).toEqual(["第一句。第二句很长很", "长。"]);
-    expect(wrapByCharacters("第一句。第二句。第三句。", 54, 6)).toEqual(["第一句。第二句。", "第三句。"]);
-  });
-  it("returns a single short line as is", () => {
-    expect(wrapByCharacters("短句。", 300, 12)).toEqual(["短句。"]);
+    // left1, right1, table, left2, right2
+    expect(paragraphs).toHaveLength(5);
+    expect(paragraphs[2].text).toContain("wide table");
+    expect(paragraphs[2].lines).toHaveLength(1);
   });
 });

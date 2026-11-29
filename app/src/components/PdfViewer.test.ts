@@ -51,13 +51,15 @@ vi.mock("pdfjs-dist", () => ({
 }));
 
 /** Two paragraphs of text items, as pdf.js reports them (transform: [a,b,c,d,e,f]; (e,f) = baseline). */
+// Real PDFs set body text at ~1.1-1.2x the font box; paragraph breaks land at
+// ~1.5x+. Line pitch here: 14px on a 12px box; the paragraph gap: 40px.
 const PARAGRAPHS = [
   { str: "Attention Is All", transform: [12, 0, 0, 12, 10, 30], width: 90, hasEOL: true },
-  { str: "The dominant sequence transduction models", transform: [12, 0, 0, 12, 10, 50], width: 300, hasEOL: true },
-  { str: "are based on complex recurrent or convolutional", transform: [12, 0, 0, 12, 10, 70], width: 320, hasEOL: true },
-  { str: "networks.", transform: [12, 0, 0, 12, 10, 90], width: 70, hasEOL: true },
-  { str: "We propose a new simple architecture,", transform: [12, 0, 0, 12, 10, 130], width: 280, hasEOL: true },
-  { str: "the Transformer, based solely on attention.", transform: [12, 0, 0, 12, 10, 150], width: 300, hasEOL: true },
+  { str: "The dominant sequence transduction models", transform: [12, 0, 0, 12, 10, 44], width: 300, hasEOL: true },
+  { str: "are based on complex recurrent or convolutional", transform: [12, 0, 0, 12, 10, 58], width: 320, hasEOL: true },
+  { str: "networks.", transform: [12, 0, 0, 12, 10, 72], width: 70, hasEOL: true },
+  { str: "We propose a new simple architecture,", transform: [12, 0, 0, 12, 10, 112], width: 280, hasEOL: true },
+  { str: "the Transformer, based solely on attention.", transform: [12, 0, 0, 12, 10, 126], width: 300, hasEOL: true },
 ];
 
 function setDoc(doc: ReturnType<typeof makeFakeDoc>) {
@@ -343,7 +345,7 @@ it("emits select(cssRect) when the user drags and confirms a region", async () =
     expect(page.style.getPropertyValue("--total-scale-factor")).toBe("1.2");
   });
 
-  it("asks for the paragraphs of the page and prints the Chinese under each one when translation is on", async () => {
+  it("asks for the paragraphs of the page and mixes each Chinese translation under its source when translation is on", async () => {
     const doc = makeFakeDoc(1, PARAGRAPHS);
     setDoc(doc);
     translateDocument.mockImplementation(async (texts: string[]) => texts.map((t) => `译:${t.slice(0, 8)}`));
@@ -359,9 +361,30 @@ it("emits select(cssRect) when the user drags and confirms a region", async () =
     // every paragraph is sent whole, with its line breaks folded to spaces
     expect(requested[0].endsWith("networks.")).toBe(true);
     expect(requested[1].endsWith("attention.")).toBe(true);
-    // the page grew to make room for the two Chinese bands (200px original)
+    // the canvas keeps the pristine geometry: the page does NOT grow
+    // (240px is the fit-scale fallback for the 100x200 page in jsdom)
     const page = w.element.querySelector(".page") as HTMLElement;
-    expect(parseFloat(page.style.height)).toBeGreaterThan(200);
+    expect(page.style.height).toBe("240px");
+    // the mixed flow renders beside the page: source paragraph + translation
+    const pane = w.find('[data-test="mix-pane"]');
+    expect(pane.exists()).toBe(true);
+    // the translation streams through a macrotask boundary; wait (bounded) for it
+    let zh = w.findAll(".mix-zh");
+    for (let i = 0; i < 25 && zh.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+      await flushPromises();
+      zh = w.findAll(".mix-zh");
+    }
+    expect(zh).toHaveLength(2);
+    expect(zh[0].text()).toBe("译:Attentio");
+    expect(zh[1].text()).toBe("译:We propo");
+    // each translation follows its own source paragraph
+    const srcs = w.findAll(".mix-src");
+    expect(srcs).toHaveLength(2);
+    expect(srcs[0].text()).toContain("Attention Is");
+    // the switch off → the pane disappears
+    await w.setProps({ translated: false });
+    expect(w.find('[data-test="mix-pane"]').exists()).toBe(false);
     w.unmount();
   });
 
