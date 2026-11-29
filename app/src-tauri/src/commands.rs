@@ -1570,6 +1570,22 @@ pub async fn probe_paper(input: String) -> Result<PaperPreview, String> {
     Ok(meta.into())
 }
 
+/// Discovers papers the way alphaXiv's "探索" page does: a keyword search, a
+/// category listing (newest first) or an author feed, read from the arXiv API.
+#[tauri::command]
+pub async fn discover_papers(
+    input: Option<String>,
+    category: Option<String>,
+    max: Option<usize>,
+) -> Result<crate::paper::Feed, String> {
+    let kind = crate::paper::FeedKind::from_input(
+        input.as_deref().unwrap_or(""),
+        category.as_deref().unwrap_or(""),
+    );
+    let client = crate::paper::client()?;
+    crate::paper::fetch_feed(&client, &kind, max.unwrap_or(20)).await
+}
+
 /// Downloads a paper (PDF + HTML rendering), builds the reading tree and adds
 /// it to the library as a course of `kind: "paper"`.
 #[tauri::command]
@@ -1654,6 +1670,171 @@ pub async fn import_paper(
         Some(meta.authors.join(", "))
     };
     register_course(&app, &state, &dir, Some(meta.title.clone()), instructor, "paper")
+}
+
+/// Reads the 3GPP archive listing for a spec so the UI can offer a Release
+/// picker. Accepts a spec number, a `TS 38.331` string or an archive URL.
+#[tauri::command]
+pub async fn probe_spec(
+    input: String,
+    release: Option<u8>,
+) -> Result<crate::spec::SpecPreview, String> {
+    let spec = crate::spec::parse_spec_id(&input)
+        .ok_or_else(|| format!("无法识别规范号「{input}」：请输入 38.331 这样的编号"))?;
+    let release = release.unwrap_or(crate::spec::DEFAULT_RELEASE);
+    let client = crate::paper::client()?;
+    let versions = crate::spec::fetch_versions(&client, &spec).await?;
+    let recommended = crate::spec::latest_released(&versions, release)
+        .ok_or_else(|| format!("{spec} 没有 Rel-{release} 的版本"))?;
+    let meta = crate::spec::SpecMeta {
+        number: spec.clone(),
+        title: crate::spec::spec_title(&spec),
+        release: recommended.release,
+        version: recommended.version.clone(),
+        code: recommended.code.clone(),
+        published: recommended.date.clone(),
+        url: crate::spec::version_url(&spec, &recommended.code),
+    };
+    Ok(crate::spec::SpecPreview {
+        meta,
+        versions,
+        recommended,
+    })
+}
+
+/// Serves the converted spec document to the reader.
+#[tauri::command]
+pub fn spec_html(state: State<'_, AppState>) -> Result<String, String> {
+    let course = state.course();
+    let path = course.data_dir().join(crate::spec::SPEC_HTML);
+    std::fs::read_to_string(&path)
+        .map_err(|e| format!("无法读取 {}：{e}。请重新导入该规范。", path.display()))
+}
+
+/// Downloads a 3GPP spec (docx in a zip), converts it to HTML with pandoc,
+/// derives the clause tree + retrieval chunks and registers it as a course of
+/// `kind: "spec"`. Progress is reported on `spec-progress`.
+#[tauri::command]
+pub async fn import_spec(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: String,
+    release: Option<u8>,
+    version: Option<String>,
+    base_dir: Option<String>,
+) -> Result<crate::courses::Course, String> {
+    let spec = crate::spec::parse_spec_id(&input)
+        .ok_or_else(|| format!("无法识别规范号「{input}」：请输入 38.331 这样的编号"))?;
+    let progress = |stage: &str, detail: String| {
+        let _ = app.emit(
+            "spec-progress",
+            serde_json::json!({ "stage": stage, "detail": detail }),
+        );
+    };
+    state.begin_task();
+    let _cancel = state.cancel_flag();
+
+    progress("metadata", format!("正在读取 {spec} 的版本列表…"));
+    let client = crate::paper::client()?;
+    let versions = crate::spec::fetch_versions(&client, &spec).await?;
+    let chosen = match version.as_deref().filter(|v| !v.is_empty()) {
+        Some(v) => versions
+            .iter()
+            .find(|row| row.code == v || row.version == v)
+            .cloned()
+            .ok_or_else(|| format!("{spec} 没有版本 {v}"))?,
+        None => crate::spec::latest_released(&versions, release.unwrap_or(crate::spec::DEFAULT_RELEASE))
+            .ok_or_else(|| format!("{spec} 没有 Rel-{} 的版本", release.unwrap_or(crate::spec::DEFAULT_RELEASE)))?,
+    };
+    let meta = crate::spec::SpecMeta {
+        number: spec.clone(),
+        title: crate::spec::spec_title(&spec),
+        release: chosen.release,
+        version: chosen.version.clone(),
+        code: chosen.code.clone(),
+        published: chosen.date.clone(),
+        url: crate::spec::version_url(&spec, &chosen.code),
+    };
+
+    let base = base_dir
+        .map(std::path::PathBuf::from)
+        .or_else(dirs::document_dir)
+        .or_else(dirs::home_dir)
+        .ok_or_else(|| "找不到可用的文档目录".to_string())?;
+    let dir = base.join(format!("3GPP {} V{}", spec, chosen.version));
+    std::fs::create_dir_all(dir.join("data")).map_err(|e| format!("无法创建规范目录：{e}"))?;
+    std::fs::create_dir_all(dir.join("source")).map_err(|e| format!("无法创建规范目录：{e}"))?;
+
+    progress("download", format!("正在下载 {} ({} {})…", meta.url.rsplit('/').next().unwrap_or(""), chosen.date, chosen.size));
+    let zip_path = dir.join("source").join(format!("{}-{}.zip", spec.replace('.', ""), chosen.code));
+    if !zip_path.is_file() {
+        crate::spec::download_zip(&client, &meta.url, &zip_path).await?;
+    }
+    if state.is_cancelled() {
+        return Err("已取消：下载的压缩包已保留".to_string());
+    }
+
+    progress("convert", "正在解压并用 pandoc 转换…".to_string());
+    let zip_for_unzip = zip_path.clone();
+    let source_dir = dir.join("source");
+    let docx = tauri::async_runtime::spawn_blocking(move || {
+        crate::spec::unzip_docx(&zip_for_unzip, &source_dir)
+    })
+    .await
+    .map_err(|e| format!("解压失败：{e}"))??;
+    let docx_for_pandoc = docx.clone();
+    let title = format!("3GPP TS {spec} V{}", chosen.version);
+    let html = tauri::async_runtime::spawn_blocking(move || {
+        crate::spec::run_pandoc(&docx_for_pandoc, &title)
+    })
+    .await
+    .map_err(|e| format!("转换失败：{e}"))??;
+
+    progress("index", "正在整理条款目录…".to_string());
+    let headings = crate::spec::headings(&html);
+    let toc = crate::spec::toc_pages(&html);
+    let bodies = crate::spec::sectionize(&html, &headings);
+    let index = crate::spec::build_index(&meta, &headings, &toc);
+    let chunks = crate::spec::chunks(&headings, &bodies, &toc);
+    std::fs::write(dir.join("data").join(crate::spec::SPEC_HTML), &html)
+        .map_err(|e| format!("无法写入规范正文：{e}"))?;
+    std::fs::write(
+        dir.join("data").join("index.json"),
+        serde_json::to_string_pretty(&index).map_err(|e| format!("无法生成索引：{e}"))?,
+    )
+    .map_err(|e| format!("无法写入索引：{e}"))?;
+    std::fs::write(
+        dir.join("data").join(crate::spec::SPEC_TEXT),
+        serde_json::to_string(&chunks).map_err(|e| format!("无法生成检索片段：{e}"))?,
+    )
+    .map_err(|e| format!("无法写入检索片段：{e}"))?;
+    crate::spec::write_meta(&dir.join("data"), &meta)?;
+    std::fs::write(
+        dir.join(crate::courses::COURSE_FILE),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "title": format!("3GPP TS {spec} V{}", chosen.version),
+            "instructor": "3GPP",
+            "source": meta.url,
+            "kind": "spec",
+        }))
+        .map_err(|e| format!("无法写入规范信息：{e}"))?,
+    )
+    .map_err(|e| format!("无法写入规范信息：{e}"))?;
+    // The zip is a download artefact; the docx is the kept original.
+    let _ = std::fs::remove_file(&zip_path);
+
+    progress(
+        "register",
+        format!(
+            "{} 章 / {} 节，{} 个条款，{} 个检索片段",
+            index.chapters.len(),
+            index.chapters.iter().map(|c| c.sections.len()).sum::<usize>(),
+            headings.len(),
+            chunks.len()
+        ),
+    );
+    let title = format!("3GPP TS {spec} V{}", chosen.version);
+    register_course(&app, &state, &dir, Some(title), Some("3GPP".to_string()), "spec")
 }
 
 /// Asks the running long task (course import / Whisper transcription) to stop.

@@ -1,7 +1,7 @@
 <script setup lang="ts">
-// The narrow icon rail on the far left (alphaXiv style). Two entries, each
-// opening its own column: 论文 shows the papers column, 课程 the courses
-// column — the two kinds never share a list. Whether a click opens or folds
+// The narrow icon rail on the far left (alphaXiv style). Three entries, each
+// opening its own column: 论文 shows the papers column, 协议 the 3GPP specs
+// column, 课程 the courses column — the kinds never share a list. Whether a click opens or folds
 // the column is App's call (it owns the state); this component only reports
 // which item was pressed. The full-page arXiv 探索 (reached from the papers
 // column) also lights up 论文, since that is where it belongs.
@@ -9,8 +9,10 @@ import { computed } from "vue";
 import type { LibraryFocus } from "./LibraryPanel.vue";
 
 const props = defineProps<{
-  /** Whether the full-page arXiv 探索 fills the workspace. */
+  /** Whether the full-page 探索 (arXiv or 3GPP) fills the workspace. */
   papersPage: boolean;
+  /** Which catalogue the 探索 page shows, so the right rail item lights up. */
+  discoverSource?: "arxiv" | "spec";
   /** Whether a column is currently shown next to the rail. */
   libraryOpen: boolean;
   /** Which column that is. */
@@ -22,13 +24,14 @@ const emit = defineEmits<{
 
 const ITEMS = [
   { id: "paper", glyph: "📄", label: "论文", hint: "我导入的论文" },
+  { id: "spec", glyph: "📐", label: "协议", hint: "我导入的 3GPP 协议" },
   { id: "course", glyph: "📖", label: "课程", hint: "我的课程" },
 ] as const satisfies readonly { id: LibraryFocus; glyph: string; label: string; hint: string }[];
 type ItemId = LibraryFocus;
 
 /** One rail item counts as active at a time, so the user always knows where they are. */
 const active = computed<ItemId | null>(() => {
-  if (props.papersPage) return "paper";
+  if (props.papersPage) return props.discoverSource === "spec" ? "spec" : "paper";
   if (props.libraryOpen) return props.libraryFocus;
   return null;
 });

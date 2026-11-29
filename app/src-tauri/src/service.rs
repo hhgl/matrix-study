@@ -843,18 +843,16 @@ impl AppState {
             let dir = course.transcript_dir();
             entries.push((format!("course:{}", course.id), 0, 0));
             self.push_dir_signature(&mut entries, &dir);
-            if let Ok(meta) = std::fs::metadata(course.data_dir().join(crate::paper::TEXT_FILE)) {
-                let mtime = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                entries.push((
-                    format!("{}/paper_text.json", course.id),
-                    meta.len(),
-                    mtime,
-                ));
+            for file in [crate::paper::TEXT_FILE, crate::spec::SPEC_TEXT] {
+                if let Ok(meta) = std::fs::metadata(course.data_dir().join(file)) {
+                    let mtime = meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    entries.push((format!("{}/{}", course.id, file), meta.len(), mtime));
+                }
             }
             if let Ok(meta) = std::fs::metadata(course.data_dir().join("courseware.json")) {
                 let mtime = meta
@@ -1428,6 +1426,7 @@ impl AppState {
         }
         out.extend(self.courseware_chunks(&course.data_dir()));
         out.extend(crate::paper::chunks_from_dir(&course.data_dir()));
+        out.extend(crate::spec::chunks_from_dir(&course.data_dir()));
         Ok(out)
     }
 

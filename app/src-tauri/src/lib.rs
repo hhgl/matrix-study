@@ -27,6 +27,7 @@ pub mod paper;
 mod paths;
 mod retrieval;
 pub mod service;
+pub mod spec;
 mod settings;
 mod store;
 mod transcript;
@@ -110,7 +111,11 @@ pub fn run() {
             commands::import_ocw,
             commands::import_bilibili,
             commands::probe_paper,
+            commands::discover_papers,
             commands::import_paper,
+            commands::probe_spec,
+            commands::import_spec,
+            commands::spec_html,
             commands::attach_textbook,
             commands::download_textbook
         ])

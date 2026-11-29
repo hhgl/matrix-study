@@ -12,6 +12,7 @@ Tauri 2 + Vue 3 + TypeScript + Rust，本地优先：课程内容、索引、对
 - **截图推导**：`📷 截取当前帧` 把画面交给视觉模型，生成「标题 / 分步推导 / 符号表 / 结论」卡片；`✂ 框选板书` 只截黑板提高识别率，`⧉ 合并上一帧` 让后一帧补全被擦掉的步骤；同一帧不重复计费
 - **课程管理**：本地目录扫描导入、B 站视频下载（含字幕/弹幕转写）、NYCU OCW 讲义下载并合并成教材 PDF；无章节的课程可按转写稿（或抽帧）自动分章
 - **多模型**：从 ccSwitch 读取 provider，标题栏随时切换；也可在 ⚙ 里手填 base URL / model / token，带连通性测试
+- **读论文 / 读协议**：从 arXiv 导入论文（`📄 论文`），或从 3GPP 下载规范（`📐 协议`，默认 5G 常用表、Rel-16 最新冻结版）；两者都用左侧章节树定位、问答引用 `§条款 · p.页`；论文/规范支持划词翻译与页边批注、框选图表/公式解读、AI 速览、高亮笔记
 
 ## 技术栈
 
@@ -67,6 +68,7 @@ npm run tauri dev      # 首次会编译 Rust 依赖，约 3–5 分钟
 | `ffmpeg` / `ffprobe` | 自动分章抽帧、读取视频时长 |
 | `yt-dlp` | B 站 / YouTube / OCW 视频下载 |
 | `mlx-whisper`（Python venv） | 本地语音转写；见 `scripts/transcribe_dir.py` |
+| `pandoc` | 把 3GPP 规范的 docx 转成可检索章节的 HTML（读协议必需） |
 
 Python 依赖见 [`requirements.txt`](requirements.txt)，完整版本矩阵见 [`DEPENDENCIES.md`](DEPENDENCIES.md)。
 

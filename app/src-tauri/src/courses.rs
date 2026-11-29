@@ -218,8 +218,10 @@ pub struct CourseScan {
 }
 
 impl CourseScan {
+    /// A directory is a usable course when it has media, or when it already
+    /// carries a reading tree (a spec ships only HTML + index.json).
     pub fn is_usable(&self) -> bool {
-        !self.videos.is_empty() || self.pdf.is_some()
+        !self.videos.is_empty() || self.pdf.is_some() || self.has_index
     }
 }
 

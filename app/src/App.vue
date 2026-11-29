@@ -28,6 +28,7 @@ import ModelPicker from "./components/ModelPicker.vue";
 import AddCourseDialog from "./components/AddCourseDialog.vue";
 import DiscoverView from "./components/DiscoverView.vue";
 import LibraryPanel, { type LibraryFocus } from "./components/LibraryPanel.vue";
+import SpecReader from "./components/SpecReader.vue";
 import SideRail from "./components/SideRail.vue";
 import SettingsPanel from "./components/SettingsPanel.vue";
 import SubtitlePanel from "./components/SubtitlePanel.vue";
@@ -136,7 +137,10 @@ const courseDialogOpen = ref(false);
  */
 const mainView = ref<"reader" | "papers">("reader");
 const onPapers = computed(() => mainView.value === "papers");
-function openPapers() {
+/** Which catalogue the 探索 page opens on; the 协议 column sends the user to 3GPP. */
+const discoverSource = ref<"arxiv" | "spec">("arxiv");
+function openPapers(source: "arxiv" | "spec" = "arxiv") {
+  discoverSource.value = source;
   mainView.value = "papers";
   chatFullscreen.value = false;
 }
@@ -159,7 +163,11 @@ async function onPaperImported(course: Course) {
 const LIBRARY_KEY = "matrixstudy.library.open";
 const LIBRARY_FOCUS_KEY = "matrixstudy.library.focus";
 const libraryOpen = ref(localStorage.getItem(LIBRARY_KEY) !== "0");
-const libraryFocus = ref<LibraryFocus>(localStorage.getItem(LIBRARY_FOCUS_KEY) === "paper" ? "paper" : "course");
+const libraryFocus = ref<LibraryFocus>(
+  localStorage.getItem(LIBRARY_FOCUS_KEY) === "paper" || localStorage.getItem(LIBRARY_FOCUS_KEY) === "spec"
+    ? (localStorage.getItem(LIBRARY_FOCUS_KEY) as "paper" | "spec")
+    : "course",
+);
 watch(libraryOpen, (open) => localStorage.setItem(LIBRARY_KEY, open ? "1" : "0"));
 watch(libraryFocus, (focus) => localStorage.setItem(LIBRARY_FOCUS_KEY, focus));
 function toggleLibrary(focus: LibraryFocus) {
@@ -348,6 +356,36 @@ const centerTab = ref<"pdf" | "derivations" | "insights" | "formulas" | "notes">
 
 /// Papers have no video pane: the center column takes the whole width.
 const isPaper = computed(() => (courses.active?.kind ?? "") === "paper");
+/** A 3GPP spec course: read as HTML, no PDF, no video. */
+const isSpec = computed(() => (courses.active?.kind ?? "") === "spec");
+/** Whether the center pane shows a document reader (PDF or spec HTML). */
+const isDocument = computed(() => isPaper.value || isSpec.value);
+/** Clause the spec reader should scroll to; set from the tree. */
+const specAnchor = ref<string | null>(null);
+const specReaderRef = ref<InstanceType<typeof SpecReader> | null>(null);
+/** History of clauses visited in the spec, so 上一处 can step back. */
+const specHistory = ref<string[]>([]);
+const specAnchorPage = computed(() => {
+  const section = specAnchor.value ? indexStore.sectionByNumber(specAnchor.value) : undefined;
+  return section && section.pdfPage > 0 ? section.pdfPage : null;
+});
+const specCanGoBack = computed(() => specHistory.value.length > 1);
+/** Jumps the spec to a clause (by number or title) and remembers where we came from. */
+function goSpecClause(anchor: string) {
+  const wanted = anchor.trim();
+  if (!wanted) return;
+  if (specHistory.value[specHistory.value.length - 1] !== wanted) specHistory.value.push(wanted);
+  specAnchor.value = wanted;
+}
+function specGoBack() {
+  if (specHistory.value.length <= 1) return;
+  specHistory.value.pop();
+  specAnchor.value = specHistory.value[specHistory.value.length - 1] ?? null;
+}
+function specGoTop() {
+  specHistory.value = [];
+  goSpecClause("1");
+}
 
 // ── Paper overview tab ────────────────────────────────────────────────────
 const paperSummary = ref<PaperSummary | null>(null);
@@ -489,7 +527,12 @@ async function onPdfNote(payload: {
   await saveSelectionHighlight(selection, payload.note);
 }
 
-function onHighlightJump(page: number) {
+function onHighlightJump(page: number, section?: string) {
+  if (isSpec.value) {
+    centerTab.value = "pdf";
+    if (section) goSpecClause(section);
+    return;
+  }
   linkage.setPdfPage(page);
   centerTab.value = "pdf";
 }
@@ -605,6 +648,18 @@ async function loadFormulas() {
   await formulas.load(courseId);
 }
 
+watch(isSpec, (spec) => {
+  if (spec) {
+    centerTab.value = "pdf";
+    specHistory.value = [];
+    // open on the first numbered clause of the spec
+    const first = indexStore.index?.chapters.find((c) => c.number)?.sections[0];
+    specAnchor.value = first ? `${first.number} ${first.title}`.trim() : null;
+  } else {
+    specAnchor.value = null;
+    specHistory.value = [];
+  }
+});
 watch(isPaper, (paper) => {
   if (paper) centerTab.value = "pdf";
   paperSummary.value = null;
@@ -1097,6 +1152,16 @@ onBeforeUnmount(() => {
 });
 
 async function onSelectSection(sectionNumber: string) {
+  if (isSpec.value) {
+    // A spec has no video or PDF: the tree selects a clause in the HTML.
+    const section = indexStore.sectionByNumber(sectionNumber);
+    trace(`spec section ${sectionNumber}: scrolling to clause`);
+    centerTab.value = "pdf";
+    // Match on the clause number first (headings start with it); unnumbered
+    // front-matter and annex sections fall back to their title.
+    goSpecClause(section?.number || section?.title || sectionNumber);
+    return;
+  }
   const locs = indexStore.sectionLocations(sectionNumber);
   if (locs.length === 0) {
     // No direct video mapping. Try a same-chapter fallback so the user lands
@@ -1231,6 +1296,7 @@ async function reloadLlm() {
    <div class="shell">
     <SideRail
       :papers-page="onPapers"
+      :discover-source="discoverSource"
       :library-open="libraryOpen"
       :library-focus="libraryFocus"
       @library="toggleLibrary"
@@ -1242,7 +1308,9 @@ async function reloadLlm() {
       @switched="onCourseSwitched"
       @add="openCourseDialog('course')"
       @add-paper="openCourseDialog('paper')"
-      @discover="openPapers"
+      @add-spec="openPapers('spec')"
+      @discover="openPapers('arxiv')"
+      @discover-spec="openPapers('spec')"
     />
     <div class="main">
     <header class="titlebar">
@@ -1301,6 +1369,7 @@ async function reloadLlm() {
     >
       <DiscoverView
         :visible="onPapers"
+        :source="discoverSource"
         @close="closePapers"
         @imported="onPaperImported"
       />
@@ -1309,7 +1378,7 @@ async function reloadLlm() {
         ref="panesRef"
         v-show="!onPapers"
         class="panes"
-        :class="{ 'paper-mode': isPaper }"
+        :class="{ 'paper-mode': isDocument }"
       >
         <aside
           class="pane left"
@@ -1317,7 +1386,7 @@ async function reloadLlm() {
         >
           <IndexTree
             :active-section="linkage.activeSection"
-            :plain-numbers="isPaper"
+            :plain-numbers="isDocument"
             @select="onSelectSection"
             @select-episode="onSelectReviewEpisode"
           />
@@ -1331,7 +1400,7 @@ async function reloadLlm() {
         <main
           class="pane center"
           :style="
-            isPaper
+            isDocument
               ? { flex: '1 1 auto', width: 'auto' }
               : { width: layout.centerWidth.value + 'px' }
           "
@@ -1345,7 +1414,7 @@ async function reloadLlm() {
               :aria-selected="centerTab === 'pdf'"
               @click="centerTab = 'pdf'"
             >
-              {{ isPaper ? "论文" : "教材" }}
+              {{ isPaper ? "论文" : isSpec ? "规范" : "教材" }}
             </button>
             <button
               v-if="isPaper"
@@ -1371,7 +1440,7 @@ async function reloadLlm() {
               <span v-if="formulas.items.length" class="tab-count">{{ formulas.items.length }}</span>
             </button>
             <button
-              v-if="isPaper"
+              v-if="isDocument"
               type="button"
               role="tab"
               data-tab="notes"
@@ -1397,7 +1466,30 @@ async function reloadLlm() {
             </button>
           </div>
           <div v-show="centerTab === 'pdf'" class="center-surface">
-          <div class="pdf-toolbar">
+          <!-- 3GPP spec: the document is HTML (pandoc), read with its own tree-driven scrolling -->
+          <div v-if="isSpec" class="spec-toolbar">
+            <button
+              type="button"
+              data-action="spec-back"
+              :disabled="!specCanGoBack"
+              title="回到上一个条款"
+              @click="specGoBack"
+            >‹ 上一处</button>
+            <span class="page-indicator">
+              {{ specAnchor ? `§ ${specAnchor}` : "点击左侧章节跳转" }}
+              <span v-if="specAnchorPage" class="dim">· 打印页 p.{{ specAnchorPage }}</span>
+            </span>
+            <span class="toolbar-spacer" />
+            <button type="button" data-action="spec-top" @click="specGoTop">回到正文</button>
+          </div>
+          <SpecReader
+            v-if="isSpec"
+            ref="specReaderRef"
+            :course-id="courses.active?.id ?? ''"
+            :anchor="specAnchor"
+            :page="specAnchorPage"
+          />
+          <div v-else class="pdf-toolbar">
             <select
               v-if="textbooks.length > 1"
               class="textbook-picker"
@@ -1468,7 +1560,7 @@ async function reloadLlm() {
             <span v-if="cropError" class="crop-error">{{ cropError }}</span>
           </div>
           <PdfViewer
-            v-if="pdfSrc"
+            v-if="!isSpec && pdfSrc"
             ref="pdfViewerRef"
             :src="pdfSrc"
             :page="Math.max(1, linkage.pdfPage)"
@@ -1486,7 +1578,7 @@ async function reloadLlm() {
             :annotation-text="activeSelection?.text ?? ''"
             @note="onPdfNote"
           />
-          <div v-else class="placeholder">
+          <div v-else-if="!isSpec" class="placeholder">
             {{ pdfMissing ? "该课程没有 PDF 教材" : "PDF 加载中…" }}
           </div>
           </div>
@@ -1512,7 +1604,7 @@ async function reloadLlm() {
             @select="(f) => (formulas.current = f)"
             @retry="() => lastFormulaCrop && explainPdfFormula(lastFormulaCrop.imageBase64)"
           />
-          <NotesPanel v-if="isPaper" v-show="centerTab === 'notes'" @jump="onHighlightJump" />
+          <NotesPanel v-if="isDocument" v-show="centerTab === 'notes'" @jump="(page, section) => onHighlightJump(page, section)" />
           <PaperInsightsPanel
             v-if="isPaper"
             v-show="centerTab === 'insights'"
@@ -1524,13 +1616,13 @@ async function reloadLlm() {
         </main>
 
         <Divider
-          v-if="!isPaper"
+          v-if="!isDocument"
           pane="right"
           :layout="layout"
           :container-size="layout.containerWidth.value"
         />
         <section
-          v-if="!isPaper"
+          v-if="!isDocument"
           class="pane right"
           :style="{ width: layout.rightWidth.value + 'px' }"
         >

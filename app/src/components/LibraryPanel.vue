@@ -8,16 +8,19 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { courseStatuses, type Course, type CourseStatus } from "../api";
 import { useCoursesStore } from "../stores/courses";
 
-export type LibraryFocus = "course" | "paper";
+export type LibraryFocus = "course" | "paper" | "spec";
 const props = defineProps<{ open: boolean; focus?: LibraryFocus }>();
 const focus = computed<LibraryFocus>(() => props.focus ?? "course");
 const isPaperFocus = computed(() => focus.value === "paper");
+const isSpecFocus = computed(() => focus.value === "spec");
 const emit = defineEmits<{
   (event: "close"): void;
   (event: "switched"): void;
   (event: "add"): void;
   (event: "add-paper"): void;
   (event: "discover"): void;
+  (event: "add-spec"): void;
+  (event: "discover-spec"): void;
 }>();
 
 const store = useCoursesStore();
@@ -30,10 +33,14 @@ function matches(course: Course): boolean {
   const q = query.value.trim().toLowerCase();
   return !q || course.title.toLowerCase().includes(q) || (course.instructor ?? "").toLowerCase().includes(q);
 }
-const isPaper = (course: Course) => (course.kind ?? "") === "paper";
-const courses = computed(() => (isPaperFocus.value ? [] : store.courses.filter((c) => !isPaper(c) && matches(c))));
+const kindOf = (course: Course) => course.kind ?? "";
+const isPaper = (course: Course) => kindOf(course) === "paper";
+const isSpec = (course: Course) => kindOf(course) === "spec";
+const isOther = (course: Course) => !isPaper(course) && !isSpec(course);
+const courses = computed(() => (focus.value === "course" ? store.courses.filter((c) => isOther(c) && matches(c)) : []));
 const papers = computed(() => (isPaperFocus.value ? store.courses.filter((c) => isPaper(c) && matches(c)).reverse() : []));
-const empty = computed(() => !courses.value.length && !papers.value.length);
+const specs = computed(() => (isSpecFocus.value ? store.courses.filter((c) => isSpec(c) && matches(c)).reverse() : []));
+const empty = computed(() => !courses.value.length && !papers.value.length && !specs.value.length);
 
 /** Badges are optional: a failed probe must not block switching courses. */
 async function loadStatuses() {
@@ -50,6 +57,7 @@ function statusLine(id: string): string {
   if (!status) return "";
   const pages = status.textbookPages ?? 0;
   if (pages && status.videos === 0) return `${pages} 页 · 论文 ✓`;
+  if (!pages && status.videos === 0 && status.sections > 0) return `${status.sections} 节 · 协议 ✓`;
   if (!status.hasIndex && status.videos === 0) return "空目录";
   const parts = [`${status.videos} 集`];
   if (status.transcripts > 0) parts.push(`字幕 ${status.transcripts}`);
@@ -102,7 +110,7 @@ onMounted(() => {
 });
 onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 
-defineExpose({ courses, papers, statuses, query, pick, remove, focus });
+defineExpose({ courses, papers, specs, statuses, query, pick, remove, focus });
 </script>
 
 <template>
@@ -111,15 +119,15 @@ defineExpose({ courses, papers, statuses, query, pick, remove, focus });
     class="library"
     data-role="library-panel"
     :data-focus="focus"
-    :aria-label="isPaperFocus ? '我的论文' : '我的课程'"
+    :aria-label="isPaperFocus ? '我的论文' : isSpecFocus ? '我的协议' : '我的课程'"
   >
     <div class="head">
       <input
         v-model="query"
         type="search"
         spellcheck="false"
-        :placeholder="isPaperFocus ? '筛选论文' : '筛选课程'"
-        :aria-label="isPaperFocus ? '筛选论文' : '筛选课程'"
+        :placeholder="isPaperFocus ? '筛选论文' : isSpecFocus ? '筛选协议' : '筛选课程'"
+        :aria-label="isPaperFocus ? '筛选论文' : isSpecFocus ? '筛选协议' : '筛选课程'"
         data-role="library-filter"
       />
       <button type="button" class="icon" title="收起列表" data-action="collapse-library" @click="emit('close')">
@@ -128,13 +136,19 @@ defineExpose({ courses, papers, statuses, query, pick, remove, focus });
     </div>
 
     <div class="actions">
-      <button v-if="!isPaperFocus" type="button" class="primary" data-action="library-add-course" @click="emit('add')">
+      <button v-if="focus === 'course'" type="button" class="primary" data-action="library-add-course" @click="emit('add')">
         ＋ 添加课程
       </button>
-      <button v-else type="button" class="primary" data-action="library-add-paper" @click="emit('add-paper')">
+      <button v-else-if="focus === 'paper'" type="button" class="primary" data-action="library-add-paper" @click="emit('add-paper')">
         📄 添加论文
       </button>
-      <button type="button" class="ghost" data-action="library-discover" @click="emit('discover')">
+      <button v-else type="button" class="primary" data-action="library-add-spec" @click="emit('add-spec')">
+        📐 添加协议
+      </button>
+      <button v-if="focus === 'spec'" type="button" class="ghost" data-action="library-discover" @click="emit('discover-spec')">
+        ⌕ 探索 3GPP
+      </button>
+      <button v-else type="button" class="ghost" data-action="library-discover" @click="emit('discover')">
         ⌕ 探索 arXiv
       </button>
     </div>
@@ -142,7 +156,7 @@ defineExpose({ courses, papers, statuses, query, pick, remove, focus });
     <p v-if="store.error" class="error" data-role="library-error">{{ store.error }}</p>
 
     <nav class="list" data-role="library-list">
-      <template v-if="!isPaperFocus">
+      <template v-if="focus === 'course'">
       <p class="group">课程</p>
       <button
         v-for="course in courses"
@@ -173,6 +187,37 @@ defineExpose({ courses, papers, statuses, query, pick, remove, focus });
         <span v-else class="now">当前</span>
       </button>
 
+      </template>
+      <template v-else-if="isSpecFocus">
+      <p class="group">协议</p>
+      <button
+        v-for="course in specs"
+        :key="course.id"
+        type="button"
+        class="item"
+        :class="{ active: course.id === store.activeCourseId, busy: busyId === course.id }"
+        :data-course-id="course.id"
+        data-kind="spec"
+        :aria-current="course.id === store.activeCourseId ? 'page' : undefined"
+        @click="pick(course)"
+      >
+        <span class="glyph">📐</span>
+        <span class="text">
+          <span class="title">{{ course.title }}</span>
+          <span v-if="course.instructor" class="sub">{{ course.instructor }}</span>
+          <span v-if="statusLine(course.id)" class="sub status">{{ statusLine(course.id) }}</span>
+        </span>
+        <span
+          v-if="course.id !== store.activeCourseId"
+          class="x"
+          role="button"
+          title="从列表移除"
+          data-action="remove-course"
+          :data-course-remove="course.id"
+          @click.stop="remove(course)"
+        >×</span>
+        <span v-else class="now">当前</span>
+      </button>
       </template>
       <template v-else>
       <p class="group">论文</p>
@@ -207,8 +252,8 @@ defineExpose({ courses, papers, statuses, query, pick, remove, focus });
 
       </template>
       <p v-if="empty" class="empty" data-role="library-empty">
-        <template v-if="query.trim()">{{ isPaperFocus ? "没有匹配的论文。" : "没有匹配的课程。" }}</template>
-        <template v-else>{{ isPaperFocus ? "还没有论文。点「📄 添加论文」或「⌕ 探索 arXiv」。" : "还没有课程。点「＋ 添加课程」开始。" }}</template>
+        <template v-if="query.trim()">{{ isPaperFocus ? "没有匹配的论文。" : isSpecFocus ? "没有匹配的协议。" : "没有匹配的课程。" }}</template>
+        <template v-else>{{ isPaperFocus ? "还没有论文。点「📄 添加论文」或「⌕ 探索 arXiv」。" : isSpecFocus ? "还没有协议。点「📐 添加协议」从 3GPP 下载（默认 5G）。" : "还没有课程。点「＋ 添加课程」开始。" }}</template>
       </p>
     </nav>
   </aside>

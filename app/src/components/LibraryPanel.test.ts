@@ -19,7 +19,11 @@ const PAPERS: Course[] = [
   { id: "paper-mistral", title: "Mistral 7B", instructor: "", path: "/c", dataDir: null, transcriptDir: null, pageOffset: 0, kind: "paper" },
   { id: "paper-attn", title: "Attention Is All You Need", instructor: "", path: "/d", dataDir: null, transcriptDir: null, pageOffset: 0, kind: "paper" },
 ];
+const SPECS: Course[] = [
+  { id: "spec-38-331", title: "3GPP TS 38.331 V15.30.0", instructor: "3GPP", path: "/e", dataDir: null, transcriptDir: null, pageOffset: 0, kind: "spec" },
+];
 const STATUSES: Record<string, CourseStatus> = {
+  "spec-38-331": { videos: 0, transcripts: 0, episodes: 0, chapters: 16, sections: 676, hasIndex: true, placeholderIndex: false, textbook: null, textbookPages: null },
   matrix: { videos: 16, transcripts: 17, episodes: 16, chapters: 7, sections: 31, hasIndex: true, placeholderIndex: false, textbook: "t.pdf", textbookPages: 222 },
   ocw: { videos: 14, transcripts: 14, episodes: 14, chapters: 1, sections: 17, hasIndex: true, placeholderIndex: false, textbook: "textbook.pdf", textbookPages: 603 },
   "paper-mistral": { videos: 0, transcripts: 0, episodes: 0, chapters: 0, sections: 0, hasIndex: true, placeholderIndex: false, textbook: "paper.pdf", textbookPages: 9 },
@@ -27,7 +31,7 @@ const STATUSES: Record<string, CourseStatus> = {
 
 let backend: { switchCourse: ReturnType<typeof vi.fn>; removeCourse: ReturnType<typeof vi.fn> };
 
-type PanelProps = Partial<{ open: boolean; focus: "course" | "paper" }>;
+type PanelProps = Partial<{ open: boolean; focus: "course" | "paper" | "spec" }>;
 function mountPanel(props: PanelProps = {}) {
   return mount(LibraryPanel, {
     props: { open: true, focus: "course", ...props },
@@ -41,10 +45,10 @@ describe("LibraryPanel", () => {
     setActivePinia(createPinia());
     const store = useCoursesStore();
     const fake: CoursesBackend = {
-      listCourses: vi.fn(async () => ({ activeCourseId: "matrix", courses: [...COURSES, ...PAPERS] })),
+      listCourses: vi.fn(async () => ({ activeCourseId: "matrix", courses: [...COURSES, ...PAPERS, ...SPECS] })),
       scanCourse: vi.fn(),
       addCourse: vi.fn(),
-      switchCourse: vi.fn(async (id: string) => [...COURSES, ...PAPERS].find((c) => c.id === id)!),
+      switchCourse: vi.fn(async (id: string) => [...COURSES, ...PAPERS, ...SPECS].find((c) => c.id === id)!),
       removeCourse: vi.fn(async () => undefined),
     };
     store.bindBackend(fake);
@@ -195,5 +199,35 @@ describe("LibraryPanel", () => {
     await w.setProps({ open: true });
     await flushPromises();
     expect(courseStatuses).toHaveBeenCalledTimes(1);
+  });
+
+  it("the specs column lists 3GPP specs only, with a section count and its own actions", async () => {
+    await useCoursesStore().load();
+    const w = mountPanel({ focus: "spec" });
+    await flushPromises();
+    expect(w.attributes("aria-label")).toBe("我的协议");
+    expect(w.find('[data-role="library-filter"]').attributes("placeholder")).toBe("筛选协议");
+    expect(w.findAll('[data-kind="course"]')).toHaveLength(0);
+    expect(w.findAll('[data-kind="paper"]')).toHaveLength(0);
+    const item = w.find('[data-kind="spec"]');
+    expect(item.text()).toContain("3GPP TS 38.331");
+    expect(item.text()).toContain("676 节 · 协议 ✓");
+    expect(w.find('[data-action="library-add-spec"]').text()).toContain("添加协议");
+    expect(w.find('[data-action="library-add-course"]').exists()).toBe(false);
+    expect(w.find('[data-action="library-add-paper"]').exists()).toBe(false);
+    expect(w.find('[data-action="library-discover"]').text()).toContain("探索 3GPP");
+    await w.find('[data-action="library-add-spec"]').trigger("click");
+    await w.find('[data-action="library-discover"]').trigger("click");
+    expect(w.emitted("add-spec")).toHaveLength(1);
+    expect(w.emitted("discover-spec")).toHaveLength(1);
+    // courses and papers columns must not show the spec
+    w.unmount();
+    const courses = mountPanel({ focus: "course" });
+    await flushPromises();
+    expect(courses.findAll('[data-kind="spec"]')).toHaveLength(0);
+    courses.unmount();
+    const papers = mountPanel({ focus: "paper" });
+    await flushPromises();
+    expect(papers.findAll('[data-kind="spec"]')).toHaveLength(0);
   });
 });

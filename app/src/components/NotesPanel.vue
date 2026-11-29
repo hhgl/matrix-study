@@ -6,7 +6,8 @@ import { highlightsToMarkdown, Highlight } from "../api";
 import { useHighlightsStore } from "../stores/highlights";
 import { useCoursesStore } from "../stores/courses";
 
-const emit = defineEmits<{ (e: "jump", page: number): void }>();
+/** `section` is the clause/section the highlight sits in, so a spec (which has no pages) can still jump. */
+const emit = defineEmits<{ (e: "jump", page: number, section?: string): void }>();
 
 const store = useHighlightsStore();
 const courses = useCoursesStore();
@@ -87,7 +88,7 @@ async function exportMarkdown() {
           @blur="commitNote(h, $event)"
         />
         <div class="item-actions">
-          <button type="button" data-action="jump-highlight" @click="emit('jump', h.pdfPage)">跳到该页</button>
+          <button type="button" data-action="jump-highlight" @click="emit('jump', h.pdfPage, h.section || undefined)">跳到该页</button>
           <button type="button" data-action="delete-highlight" @click="remove(h.id)">删除</button>
         </div>
       </article>

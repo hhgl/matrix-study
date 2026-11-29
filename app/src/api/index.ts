@@ -695,6 +695,86 @@ export function onPaperProgress(
   return listen<PaperProgress>("paper-progress", (event) => handler(event.payload));
 }
 
+// ── 3GPP specifications ────────────────────────────────────────────────────
+
+/** The 5G (38 series) specs the discover page offers first. */
+export const COMMON_SPECS: ReadonlyArray<readonly [number: string, title: string]> = [
+  ["38.300", "NR and NG-RAN overall description; Stage 2"],
+  ["38.331", "NR; Radio Resource Control (RRC) protocol specification"],
+  ["38.321", "NR; Medium Access Control (MAC) protocol specification"],
+  ["38.322", "NR; Radio Link Control (RLC) protocol specification"],
+  ["38.323", "NR; Packet Data Convergence Protocol (PDCP) specification"],
+  ["38.214", "NR; Physical layer procedures for data"],
+  ["38.211", "NR; Physical channels and modulation"],
+  ["38.212", "NR; Multiplexing and channel coding"],
+  ["38.213", "NR; Physical layer procedures for control"],
+  ["38.101", "NR; User Equipment (UE) radio transmission and reception"],
+  ["38.104", "NR; Base Station (BS) radio transmission and reception"],
+  ["38.401", "NG-RAN; Architecture description"],
+];
+/** Releases offered in the picker. 16 is the default (per the user's choice). */
+export const SPEC_RELEASES: ReadonlyArray<{ release: number; note: string }> = [
+  { release: 15, note: "" },
+  { release: 16, note: "默认" },
+  { release: 17, note: "" },
+  { release: 18, note: "最新" },
+];
+export const DEFAULT_SPEC_RELEASE = 16;
+
+export interface SpecMeta {
+  number: string;
+  title: string;
+  release: number;
+  version: string;
+  code: string;
+  published: string;
+  url: string;
+}
+export interface SpecVersion {
+  code: string;
+  version: string;
+  release: number;
+  /** `x.y.0`: approved under change control. Anything else is a draft. */
+  frozen: boolean;
+  date: string;
+  size: string;
+}
+export interface SpecPreview {
+  meta: SpecMeta;
+  versions: SpecVersion[];
+  recommended: SpecVersion;
+}
+export interface SpecProgress {
+  stage: "metadata" | "download" | "convert" | "index" | "register";
+  detail: string;
+}
+
+/** Lists every published version of a spec and picks the release's newest frozen one. */
+export function probeSpec(input: string, release?: number): Promise<SpecPreview> {
+  return invoke<SpecPreview>("probe_spec", { input, release: release ?? null });
+}
+/** Downloads the chosen version, converts it with pandoc and registers it as a course. */
+export function importSpec(
+  input: string,
+  release?: number,
+  version?: string,
+  baseDir?: string,
+): Promise<Course> {
+  return invoke<Course>("import_spec", {
+    input,
+    release: release ?? null,
+    version: version || null,
+    baseDir: baseDir || null,
+  });
+}
+export function onSpecProgress(handler: (event: SpecProgress) => void): Promise<UnlistenFn> {
+  return listen<SpecProgress>("spec-progress", (event) => handler(event.payload));
+}
+/** The pandoc HTML of the active spec course (empty when the course is not a spec). */
+export function specHtml(): Promise<string> {
+  return invoke<string>("spec_html");
+}
+
 // ── Highlights & notes ─────────────────────────────────────────────────────
 
 /** Normalized rectangle (0..1) inside the page box. */

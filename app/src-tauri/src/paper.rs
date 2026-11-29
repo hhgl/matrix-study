@@ -598,27 +598,25 @@ pub fn build_index(meta: &PaperMeta, sections: &[SectionText]) -> Index {
     }
 }
 
-/// Splits `text` into chunks of at most `max` characters on sentence bounds.
+/// Splits `text` into chunks of at most `max` bytes on sentence bounds,
+/// never cutting inside a multi-byte character.
 pub fn split_text(text: &str, max: usize, min: usize) -> Vec<String> {
     let mut chunks = Vec::new();
     let mut current = String::new();
     for line in text.lines() {
         let mut rest = line.trim();
         while !rest.is_empty() {
-            let take = rest.len().min(max.saturating_sub(current.len()).max(min));
+            let budget = max.saturating_sub(current.len()).max(min);
+            let take = floor_char_boundary(rest, rest.len().min(budget));
+            // Prefer the last sentence end inside the budget, as long as it
+            // leaves a chunk worth keeping.
             let boundary = rest[..take]
                 .char_indices()
-                .rev()
-                .find(|(_, c)| matches!(c, '。' | '！' | '？' | '.' | '!' | '?' | ';' | '；'))
+                .filter(|(_, c)| matches!(c, '。' | '！' | '？' | '.' | '!' | '?' | ';' | '；'))
                 .map(|(i, c)| i + c.len_utf8())
-                .filter(|b| *b >= min)
+                .filter(|b| *b >= min.min(take))
+                .last()
                 .unwrap_or(take);
-            let boundary = rest
-                .char_indices()
-                .nth(boundary.min(rest.len().saturating_sub(1)))
-                .map(|(i, _)| i)
-                .filter(|i| *i > 0)
-                .unwrap_or(boundary);
             if !current.is_empty() && current.len() + boundary > max {
                 chunks.push(std::mem::take(&mut current));
             }
@@ -635,6 +633,18 @@ pub fn split_text(text: &str, max: usize, min: usize) -> Vec<String> {
         .map(|c| c.trim().to_string())
         .filter(|c| !c.is_empty())
         .collect()
+}
+
+/// Largest byte index `<= n` that is a char boundary of `s`.
+pub fn floor_char_boundary(s: &str, n: usize) -> usize {
+    if n >= s.len() {
+        return s.len();
+    }
+    let mut i = n;
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
 }
 
 /// Retrieval chunks for a paper: one or more per section, anchored to its page.
@@ -1112,9 +1122,474 @@ pub fn compose(
     (index, sections)
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Discover: the arXiv API feed (what alphaXiv's "探索" page is built from)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// One paper in a feed, i.e. the row of a discovery list.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FeedPaper {
+    pub arxiv_id: String,
+    pub title: String,
+    pub authors: Vec<String>,
+    #[serde(rename = "abstract")]
+    pub abstract_: String,
+    /// `2026-11-18` (submitted date, first 10 chars of the API timestamp).
+    pub published: String,
+    pub primary_category: String,
+    pub categories: Vec<String>,
+    /// Free-text note the authors attach (pages, venue, "accepted at …").
+    pub comment: String,
+    pub journal_ref: String,
+    pub doi: String,
+    /// Version-stripped id (`2310.06825`), for the import step.
+    pub version: String,
+}
+
+/// The list a discovery query returns.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Feed {
+    pub query: String,
+    pub total: u64,
+    pub papers: Vec<FeedPaper>,
+}
+
+pub const API_URL: &str = "https://export.arxiv.org/api/query";
+
+/// Normalises free text into an arXiv API `search_query` value.
+///
+/// * `au:LeCun` or `au:"Yann LeCun"` are passed through as-is.
+/// * `cat:cs.LG`, `all:transformer`, `ti:attention` likewise.
+/// * anything else is treated as a plain keyword search over title/abstract,
+///   because that is what a reader means when typing `sliding window attention`.
+pub fn feed_query(input: &str) -> String {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    for prefix in ["au:", "ti:", "abs:", "cat:", "all:", "id:", "co:"] {
+        if lower.starts_with(prefix) {
+            return trimmed.to_string();
+        }
+    }
+    // A bare author name is ambiguous; arXiv's own search treats "Name Surname"
+    // as a title/abstract keyword search, so we do the same and let the user
+    // write `au:` when they really want the author.
+    format!("all:{}", quote_query(trimmed))
+}
+
+/// Quotes a free-text query so multi-word phrases survive as one phrase.
+fn quote_query(text: &str) -> String {
+    let cleaned: String = text
+        .chars()
+        .filter(|c| !matches!(c, '"' | '\\' | '\n' | '\r'))
+        .collect::<String>()
+        .trim()
+        .to_string();
+    if cleaned.contains(' ') {
+        format!("\"{cleaned}\"")
+    } else {
+        cleaned
+    }
+}
+
+/// Which feed to read: a search, a category listing, or an author.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FeedKind {
+    Search(String),
+    Latest(String),
+    Author(String),
+}
+
+impl FeedKind {
+    pub fn from_input(input: &str, category: &str) -> FeedKind {
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            return FeedKind::Latest(category.to_string());
+        }
+        if let Some(author) = trimmed.strip_prefix("au:") {
+            return FeedKind::Author(author.trim().trim_matches('"').to_string());
+        }
+        FeedKind::Search(trimmed.to_string())
+    }
+
+    /// The `search_query` parameter for the API.
+    pub fn query(&self) -> String {
+        match self {
+            FeedKind::Search(text) => feed_query(text),
+            FeedKind::Latest(category) => {
+                if category.is_empty() {
+                    "cat:cs.LG".to_string()
+                } else {
+                    format!("cat:{category}")
+                }
+            }
+            FeedKind::Author(author) => {
+                let author = author.trim();
+                // `au:LeCun_Y` is the API's own "LastnameInitials" form; a bare
+                // "Yann LeCun" works too. Quote names with spaces.
+                if author.contains(' ') && !author.starts_with('"') {
+                    format!("au:\"{author}\"")
+                } else {
+                    format!("au:{author}")
+                }
+            }
+        }
+    }
+}
+
+/// Parses one Atom `<entry>` of the API into a row.
+pub fn parse_entry(entry: &str) -> Option<FeedPaper> {
+    let id_url = child_text(entry, "id")?;
+    let versioned = arxiv_id(&id_url)?;
+    let version = versioned
+        .split_once('v')
+        .filter(|(stem, v)| !stem.is_empty() && !v.is_empty() && v.chars().all(|c| c.is_ascii_digit()))
+        .map(|(stem, _)| stem.to_string())
+        .unwrap_or(versioned.clone());
+    let mut published = child_text(entry, "published").unwrap_or_default();
+    published.truncate(published.len().min(10));
+    let primary_category = entry
+        .find("<arxiv:primary_category")
+        .and_then(|pos| {
+            let tag = &entry[pos..];
+            let end = tag.find('>')?;
+            attr_value(&tag[..end], "term")
+        })
+        .unwrap_or_default();
+    Some(FeedPaper {
+        arxiv_id: id_url
+            .rsplit('/')
+            .next()
+            .unwrap_or(&version)
+            .trim()
+            .to_string(),
+        title: tidy_lines(&decode_entities(&child_text(entry, "title").unwrap_or_default())),
+        authors: all_children_text(entry, "author")
+            .into_iter()
+            .map(|a| child_text(&a, "name").unwrap_or_default())
+            .filter(|n| !n.is_empty())
+            .collect(),
+        abstract_: collapse_spaces(&tidy_lines(&decode_entities(
+            &child_text(entry, "summary").unwrap_or_default(),
+        ))),
+        published,
+        primary_category,
+        categories: entry
+            .match_indices("<category")
+            .filter_map(|(pos, _)| {
+                let tag = &entry[pos..];
+                let end = tag.find('>')?;
+                attr_value(&tag[..end], "term")
+            })
+            .collect(),
+        comment: child_text(entry, "arxiv:comment").unwrap_or_default(),
+        journal_ref: child_text(entry, "arxiv:journal_ref").unwrap_or_default(),
+        doi: child_text(entry, "arxiv:doi").unwrap_or_default(),
+        version,
+    })
+}
+
+/// Parses a whole API response; returns the rows and the reported total.
+pub fn parse_feed(xml: &str, query: &str) -> Feed {
+    let total = xml
+        .find("<opensearch:totalResults")
+        .and_then(|pos| {
+            let rest = &xml[pos..];
+            let open = rest.find('>')? + 1;
+            let close = rest[open..].find('<')? + open;
+            rest[open..close].trim().parse().ok()
+        })
+        .unwrap_or(0);
+    let papers = xml
+        .split("<entry>")
+        .skip(1)
+        .filter_map(|entry| parse_entry(entry))
+        .collect();
+    Feed {
+        query: query.to_string(),
+        total,
+        papers,
+    }
+}
+
+/// Collapses runs of whitespace into one space (Atom text is wrapped).
+fn collapse_spaces(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last_space = false;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            last_space = true;
+        } else {
+            if last_space && !out.is_empty() {
+                out.push(' ');
+            }
+            last_space = false;
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Text of the first `<tag>…</tag>` child of `xml`, ignoring attributes.
+fn child_text(xml: &str, tag: &str) -> Option<String> {
+    let open_tag = format!("<{tag}");
+    let pos = xml.find(&open_tag)?;
+    let after = &xml[pos..];
+    let open = after.find('>')? + 1;
+    let close = after[open..].find(&format!("</{tag}>"))? + open;
+    Some(after[open..close].to_string())
+}
+
+/// Every `<tag>…</tag>` block of `xml` (used for the `<author>` list).
+fn all_children_text(xml: &str, tag: &str) -> Vec<String> {
+    let open_tag = format!("<{tag}");
+    let close_tag = format!("</{tag}>");
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while let Some(pos) = rest.find(&open_tag) {
+        let after = &rest[pos..];
+        let Some(open) = after.find('>') else { break };
+        let open = open + 1;
+        let Some(close_rel) = after[open..].find(&close_tag) else { break };
+        let close = open + close_rel;
+        out.push(after[open..close].to_string());
+        rest = &after[close + close_tag.len()..];
+    }
+    out
+}
+
+/// One image of an HTML rendering, with the page-relative URL resolved against
+/// `https://arxiv.org/html/<versioned id>/` (that is where arXiv serves the
+/// figures; the `<img src>` in the page is already `idvN/file.png`, so a
+/// version-less page still resolves correctly).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PaperFigure {
+    pub id: String,
+    pub src: String,
+    pub caption: String,
+    /// 1-based position among the figures, in document order.
+    pub index: usize,
+}
+
+/// Pulls the figures out of an HTML rendering: the `<figure class="ltx_figure">`
+/// blocks with a real image (missing/placeholder images are skipped) and their
+/// captions.
+pub fn parse_figures(html: &str, versioned_id: &str) -> Vec<PaperFigure> {
+    let mut out = Vec::new();
+    let mut rest = html;
+    let mut index = 0usize;
+    while let Some(pos) = rest.find("<figure") {
+        let after = &rest[pos..];
+        let Some(close) = after.find("</figure>") else { break };
+        let block = &after[..close];
+        rest = &after[close + "</figure>".len()..];
+        // Skip the sub-figure wrappers of a multi-part figure: the outer block
+        // already carries the image list and the caption.
+        if block.contains("ltx_figure_panel") && !block.contains("<figure") {
+            continue;
+        }
+        let Some(src) = block
+            .match_indices("<img")
+            .filter_map(|(p, _)| {
+                let tag = &block[p..];
+                let end = tag.find('>')?;
+                let tag = &tag[..end];
+                if tag.contains("ltx_missing") {
+                    return None;
+                }
+                attr_value(tag, "src")
+            })
+            .find(|src| !src.is_empty() && !src.contains("logo"))
+        else {
+            continue;
+        };
+        index += 1;
+        let id = block
+            .find("<figure")
+            .and_then(|p| {
+                let tag = &block[p..];
+                let end = tag.find('>')?;
+                attr_value(&tag[..end], "id")
+            })
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| format!("fig-{index}"));
+        let caption = block
+            .find("<figcaption")
+            .map(|p| {
+                let after = &block[p..];
+                let open = after.find('>').map(|e| e + 1).unwrap_or(0);
+                let close = after[open..].find("</figcaption>").map(|c| open + c).unwrap_or(block.len());
+                tidy_lines(&decode_entities(&strip_tags(&after[open..close])))
+            })
+            .unwrap_or_default();
+        out.push(PaperFigure {
+            id,
+            src: format!("{HTML_URL}{versioned_id}/{src}"),
+            caption,
+            index,
+        });
+    }
+    out
+}
+
+/// The first figure that is a real image (what a list row shows as thumbnail).
+pub fn first_figure(figures: &[PaperFigure]) -> Option<&PaperFigure> {
+    figures.iter().find(|f| !f.src.is_empty())
+}
+
+/// Reads one page of the arXiv API. `max` is clamped to the API's 2,000 cap;
+/// results are newest first (the order a "探索" list wants).
+pub async fn fetch_feed(
+    client: &reqwest::Client,
+    kind: &FeedKind,
+    max: usize,
+) -> Result<Feed, String> {
+    let max = max.clamp(1, 2000);
+    let url = format!(
+        "{API_URL}?search_query={}&sortBy=submittedDate&sortOrder=descending&max_results={max}",
+        urlencode(&kind.query())
+    );
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("连接 arXiv 失败：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("arXiv 返回 HTTP {}", resp.status()));
+    }
+    let xml = resp.text().await.map_err(|e| format!("读取 arXiv 响应失败：{e}"))?;
+    if xml.trim().is_empty() || !xml.contains("<feed") {
+        return Err("arXiv 返回了空结果（可能触发了限流，请稍后再试）".to_string());
+    }
+    Ok(parse_feed(&xml, &kind.query()))
+}
+
+/// Percent-encodes a query parameter value (the API wants `+` for spaces).
+fn urlencode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() * 2);
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b':' => {
+                out.push(byte as char)
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/">
+<opensearch:totalResults xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/">243</opensearch:totalResults>
+<entry>
+  <id>https://arxiv.org/abs/2611.24778v1</id>
+  <title>Counterfactual World Models: JEPAs That Reason About
+   "What If"</title>
+  <summary>Learning a world model from  &#39;what if&#39; questions.</summary>
+  <author><name>Randall Balestriero</name></author>
+  <author><name>Yann LeCun</name></author>
+  <published>2026-11-18T18:00:00Z</published>
+  <arxiv:primary_category term="cs.LG"/>
+  <category term="cs.LG"/><category term="cs.AI"/>
+  <arxiv:comment>12 pages, 3 figures</arxiv:comment>
+  <arxiv:journal_ref> Nature 2026 </arxiv:journal_ref>
+  <arxiv:doi>10.1000/xyz</arxiv:doi>
+  <link href="https://arxiv.org/abs/2611.24778v1"/>
+</entry>
+<entry>
+  <id>https://arxiv.org/abs/1803.06969v2</id>
+  <title>Glassy Systems</title>
+  <summary>Old one.</summary>
+  <author><name>Yann LeCun</name></author>
+  <published>2018-03-19T10:00:00Z</published>
+  <arxiv:primary_category term="stat.ML"/>
+  <category term="stat.ML"/>
+</entry>
+</feed>"#;
+
+    #[test]
+    fn feed_queries_distinguish_search_listing_and_author() {
+        assert_eq!(FeedKind::from_input("", "cs.CV"), FeedKind::Latest("cs.CV".into()));
+        assert_eq!(FeedKind::from_input("", "").query(), "cat:cs.LG");
+        assert_eq!(
+            FeedKind::from_input("sliding window attention", "").query(),
+            "all:\"sliding window attention\""
+        );
+        assert_eq!(FeedKind::from_input("cat:cs.IT", "").query(), "cat:cs.IT");
+        assert_eq!(FeedKind::from_input("au:LeCun_Y", "").query(), "au:LeCun_Y");
+        assert_eq!(FeedKind::from_input("au:\"Yann LeCun\"", "").query(), "au:\"Yann LeCun\"");
+        // free text that already uses a field passes through untouched
+        assert_eq!(FeedKind::from_input("ti:attention", "").query(), "ti:attention");
+    }
+
+    #[test]
+    fn parses_the_atom_feed_into_rows() {
+        let feed = parse_feed(FEED, "au:LeCun");
+        assert_eq!(feed.total, 243);
+        assert_eq!(feed.papers.len(), 2);
+        let first = &feed.papers[0];
+        assert_eq!(first.arxiv_id, "2611.24778v1");
+        assert_eq!(first.version, "2611.24778");
+        assert_eq!(first.title, "Counterfactual World Models: JEPAs That Reason About \"What If\"");
+        assert_eq!(first.authors, vec!["Randall Balestriero", "Yann LeCun"]);
+        assert_eq!(first.published, "2026-11-18");
+        assert_eq!(first.primary_category, "cs.LG");
+        assert_eq!(first.categories, vec!["cs.LG", "cs.AI"]);
+        assert_eq!(first.comment, "12 pages, 3 figures");
+        assert_eq!(first.journal_ref.trim(), "Nature 2026");
+        assert_eq!(first.doi, "10.1000/xyz");
+        assert_eq!(first.abstract_, "Learning a world model from 'what if' questions.");
+        assert_eq!(feed.papers[1].published, "2018-03-19");
+    }
+
+    #[test]
+    fn encodes_the_query_the_way_the_api_expects() {
+        assert_eq!(urlencode("au:\"Yann LeCun\""), "au:%22Yann+LeCun%22");
+        assert_eq!(urlencode("cat:cs.LG"), "cat:cs.LG");
+        assert_eq!(urlencode("all:矩阵"), "all:%E7%9F%A9%E9%98%B5");
+    }
+
+    #[test]
+    fn feed_rows_serialise_the_abstract_and_the_version_for_the_ui() {
+        let feed = parse_feed(FEED, "q");
+        let json = serde_json::to_value(&feed.papers[0]).unwrap();
+        assert!(json.get("abstract").is_some());
+        assert!(json.get("abstract_").is_none());
+        assert_eq!(json["version"], "2310".replace("2310", "2611.24778"));
+    }
+
+    const FIGURES_HTML: &str = r#"<article class="ltx_document">
+<figure class="ltx_figure" id="S1.F1"><img src="2310.06825v1/swa.png" id="S2.F1.g1" class="ltx_graphics" alt="Refer to caption">
+<figcaption class="ltx_caption" id="S2.F1.1"><span class="ltx_tag ltx_tag_figure">Figure 1: </span>Sliding window attention &amp; the effective context.</figcaption></figure>
+<figure class="ltx_figure"><img src="" class="ltx_graphics ltx_missing ltx_missing_image" alt="[Uncaptioned image]"><figcaption>No image</figcaption></figure>
+<figure class="ltx_figure" id="S4.F2"><img src="https://static.arxiv.org/static/design-system/latest/logos/arxiv-logo.svg" alt="logo"><figcaption>logo only</figcaption></figure>
+<figure class="ltx_figure" id="S3.F3"><img src="p01 - x.jpeg" class="ltx_graphics"><figcaption class="ltx_caption"><span class="ltx_tag">Figure 3: </span>Results</figcaption></figure>
+</article>"#;
+
+    #[test]
+    fn extracts_real_figures_and_skips_placeholders() {
+        let figures = parse_figures(FIGURES_HTML, "2310.06825v1");
+        assert_eq!(figures.len(), 2, "{figures:?}");
+        assert_eq!(figures[0].id, "S1.F1");
+        assert_eq!(figures[0].src, "https://arxiv.org/html/2310.06825v1/2310.06825v1/swa.png");
+        assert_eq!(figures[0].caption, "Figure 1: Sliding window attention & the effective context.");
+        assert_eq!(figures[0].index, 1);
+        assert_eq!(figures[1].index, 2);
+        assert_eq!(figures[1].id, "S3.F3");
+        assert_eq!(figures[1].src, "https://arxiv.org/html/2310.06825v1/p01 - x.jpeg");
+        assert_eq!(first_figure(&figures).map(|f| f.id.as_str()), Some("S1.F1"));
+        assert!(first_figure(&[]).is_none());
+    }
 
     #[test]
     fn accepts_every_common_arxiv_spelling() {
