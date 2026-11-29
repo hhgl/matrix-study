@@ -9,7 +9,7 @@ function makeFakeDoc(numPages: number) {
     const pageNum = i + 1;
     return {
       pageNumber: pageNum,
-      getViewport: () => ({ width: 100 * pageNum, height: 200 * pageNum }),
+      getViewport: ({ scale = 1 }: { scale?: number } = {}) => ({ width: 100 * pageNum * scale, height: 200 * pageNum * scale }),
       render: (opts: { viewport: { width: number; height: number }; canvasContext: unknown }) => {
         renders.push({ pageNum, viewport: opts.viewport });
         return { promise: Promise.resolve() };
@@ -301,5 +301,17 @@ it("emits select(cssRect) when the user drags and confirms a region", async () =
     const mark = w.find('[data-highlight-id="h-1"]');
     expect(mark.exists()).toBe(true);
     expect(mark.classes()).toContain("hl-green");
+  });
+
+  it("sizes the page from the measured scroll box when no scale is given", async () => {
+    setDoc(makeFakeDoc(1));
+    const w = mount(PdfViewer, { props: { src: "asset://book.pdf", page: 1 } });
+    await flushPromises();
+    const page = w.find(".page").element as HTMLElement;
+    // jsdom reports 0 for clientWidth/Height, so the fit falls back to 1.2 × the natural size
+    expect(page.style.width).toBe("120px");
+    expect(page.style.height).toBe("240px");
+    // and the pdf.js scale variables follow the same number
+    expect(page.style.getPropertyValue("--total-scale-factor")).toBe("1.2");
   });
 });

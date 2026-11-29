@@ -18,6 +18,7 @@ import type { Rect } from "../lib/pdfCoords";
 import type { Highlight } from "../api";
 import MarginNote from "./MarginNote.vue";
 import { expandToSentence } from "../lib/sentence";
+import { fitScale } from "../lib/pdfFit";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -27,6 +28,12 @@ const props = defineProps<{
   src: string;
   page: number;
   scale?: number;
+  /**
+   * How the page is sized when `scale` is not given.
+   * - "width": fill the column, scroll vertically (the default, good for reading)
+   * - "page": shrink so the whole page fits the viewport at once
+   */
+  fit?: "width" | "page";
   selectionMode?: boolean;
   highlights?: Highlight[];
   /** Margin annotation (translation + explanation) for the current selection. */
@@ -132,12 +139,17 @@ const textSel = ref<{
 } | null>(null);
 const canvasWrapRef = ref<HTMLDivElement | null>(null);
 const wrapSize = ref({ width: 0, height: 0 });
+/** Viewport of the page at scale 1 (CSS px), remembered to recompute the fit. */
+const naturalSize = ref({ width: 0, height: 0 });
+
 const numPages = ref(0);
 const loading = ref(true);
 const error = ref("");
 
 let doc: pdfjsLib.PDFDocumentProxy | null = null;
 let renderToken = 0;
+/** The scale the current canvas was rendered at, to detect a changed fit. */
+let lastBaseScale = 0;
 
 async function loadDoc() {
   loading.value = true;
@@ -459,7 +471,10 @@ async function renderPage(pageNum: number) {
     if (myToken !== renderToken) return;
 
     const dpr = window.devicePixelRatio || 1;
-    const baseScale = props.scale ?? 1.2;
+    const unscaled = pdfPage.getViewport({ scale: 1 });
+    naturalSize.value = { width: unscaled.width, height: unscaled.height };
+    const baseScale = props.scale ?? fitScale(wrapSize.value, naturalSize.value, props.fit ?? "width");
+    lastBaseScale = baseScale;
     const viewport = pdfPage.getViewport({ scale: baseScale * dpr });
     const canvas = canvasRef.value;
     const ctx = canvas.getContext("2d");
@@ -649,6 +664,12 @@ onMounted(() => {
   wrapObserver = new ResizeObserver(() => {
     measureWrap();
     measurePage();
+    // keep the page fitted while the window changes; skip the first pass
+    // (renderPage is already in flight) and never override an explicit scale
+    if (props.scale === undefined && naturalSize.value.width && numPages.value) {
+      const next = fitScale(wrapSize.value, naturalSize.value, props.fit ?? "width");
+      if (Math.abs(next - lastBaseScale) > 0.01) void renderPage(props.page);
+    }
   });
   if (canvasWrapRef.value) wrapObserver.observe(canvasWrapRef.value);
   if (bodyRef.value) wrapObserver.observe(bodyRef.value);
@@ -656,6 +677,12 @@ onMounted(() => {
   measurePage();
 });
 watch(() => props.src, loadDoc);
+watch(
+  () => props.fit,
+  () => {
+    if (numPages.value) void renderPage(props.page);
+  },
+);
 watch(
   () => props.page,
   (p) => renderPage(p),

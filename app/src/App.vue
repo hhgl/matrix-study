@@ -256,6 +256,10 @@ if (typeof window !== "undefined") {
 // chat pending images queue.
 const selectionMode = ref(false);
 const pdfViewerRef = ref<InstanceType<typeof PdfViewer> | null>(null);
+/** How the PDF is sized in its column: fill the width, or shrink a whole page into view. */
+const PDF_FIT_KEY = "matrixstudy.pdf.fit";
+const pdfFit = ref<"width" | "page">((localStorage.getItem(PDF_FIT_KEY) as "width" | "page" | null) ?? "width");
+watch(pdfFit, (mode) => localStorage.setItem(PDF_FIT_KEY, mode));
 const cropError = ref("");
 
 async function onPdfSelect(rect: Rect) {
@@ -1425,6 +1429,15 @@ async function reloadLlm() {
             >
               下一页 ›
             </button>
+            <button
+              type="button"
+              class="fit-toggle"
+              data-action="toggle-pdf-fit"
+              :title="pdfFit === 'page' ? '整页显示：一页完整可见' : '适合宽度：填满栏宽，上下滚动'"
+              @click="pdfFit = pdfFit === 'page' ? 'width' : 'page'"
+            >
+              {{ pdfFit === "page" ? "整页" : "适宽" }}
+            </button>
             <span class="toolbar-spacer" />
             <button
               type="button"
@@ -1459,6 +1472,7 @@ async function reloadLlm() {
             ref="pdfViewerRef"
             :src="pdfSrc"
             :page="Math.max(1, linkage.pdfPage)"
+            :fit="pdfFit"
             :selection-mode="selectionMode"
             @update:page="onPdfPageUpdate"
             @select="onPdfSelect"
