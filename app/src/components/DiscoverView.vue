@@ -6,6 +6,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   BILIBILI_ORDERS,
+  bilibiliThumb,
   COMMON_SPECS,
   DEFAULT_SPEC_RELEASE,
   SPEC_RELEASES,
@@ -291,6 +292,28 @@ async function importSpecSelected() {
 const biliText = ref("");
 const biliOrder = ref<BilibiliOrder>("totalrank");
 const biliHits = ref<BilibiliHit[]>([]);
+/** Cover pictures as `data:` URLs, keyed by video id (the page cannot load the CDN directly). */
+const biliThumbs = ref<Record<string, string>>({});
+const thumbRequests = new Set<string>();
+
+async function loadThumbs(hits: BilibiliHit[]) {
+  await Promise.all(
+    hits
+      .filter((hit) => hit.pic && !biliThumbs.value[hit.bvid] && !thumbRequests.has(hit.bvid))
+      .map(async (hit) => {
+        thumbRequests.add(hit.bvid);
+        try {
+          const pic = hit.pic.startsWith("//") ? `https:${hit.pic}` : hit.pic;
+          const data = await bilibiliThumb(pic);
+          biliThumbs.value = { ...biliThumbs.value, [hit.bvid]: data };
+        } catch {
+          // A missing cover is not worth an error message; the card simply shows no picture.
+        } finally {
+          thumbRequests.delete(hit.bvid);
+        }
+      }),
+  );
+}
 const biliPage = ref(1);
 const biliLoading = ref(false);
 const biliLoaded = ref(false);
@@ -319,6 +342,7 @@ async function loadBili(reset = true) {
     const hits = await searchBilibili(keyword, biliPage.value, biliOrder.value);
     biliHits.value = reset ? hits : [...biliHits.value, ...hits];
     biliLoaded.value = true;
+    void loadThumbs(hits);
   } catch (e) {
     if (reset) biliHits.value = [];
     biliError.value = message(e);
@@ -520,7 +544,7 @@ defineExpose({
             @click="pickBili(hit)"
             @keydown.enter.prevent="pickBili(hit)"
           >
-            <img v-if="hit.pic" class="thumb" :src="hit.pic.startsWith('//') ? `https:${hit.pic}` : hit.pic" alt="" loading="lazy" />
+            <img v-if="biliThumbs[hit.bvid]" class="thumb" :src="biliThumbs[hit.bvid]" alt="" loading="lazy" />
             <span class="card-body">
               <span class="card-title">{{ hit.title }}</span>
               <span class="card-tags">

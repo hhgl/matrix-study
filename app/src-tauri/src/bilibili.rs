@@ -499,6 +499,70 @@ pub async fn search(keyword: &str, page: u32, order: &str) -> Result<Vec<SearchH
     parse_search(&response.text().await.map_err(|e| format!("读取 B 站搜索结果失败：{e}"))?)
 }
 
+/// Largest thumbnail we accept from the CDN (they are ~100 KB; anything
+/// bigger is not a cover picture).
+const MAX_THUMB_BYTES: usize = 2 * 1024 * 1024;
+
+/// Turns the CDN's protocol-relative cover URL into a fetchable one.
+pub fn thumb_url(pic: &str) -> String {
+    if let Some(rest) = pic.strip_prefix("//") {
+        format!("https://{rest}")
+    } else {
+        pic.to_string()
+    }
+}
+
+/// Only CDN pictures are fetched: the URL comes from B 站's own search
+/// response, but we still refuse anything that is not an http(s) image URL.
+pub fn is_thumb_url(url: &str) -> bool {
+    (url.starts_with("https://") || url.starts_with("http://")) && !url.starts_with("data:")
+}
+
+/// Sniffs the image type from the first bytes (JPEG / PNG / GIF / WebP) and
+/// returns the MIME type to use for a data URL.
+pub fn image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        Some("image/png")
+    } else if bytes.starts_with(b"GIF8") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// Downloads a cover picture and returns it as a `data:` URL so the webview
+/// can show it without depending on the CDN's hotlinking rules or CORS.
+pub async fn fetch_thumb_data_url(client: &reqwest::Client, url: &str) -> Result<String, String> {
+    if !is_thumb_url(url) {
+        return Err("不是可用的缩略图地址".to_string());
+    }
+    let response = client
+        .get(url)
+        .header("Referer", "https://www.bilibili.com/")
+        .send()
+        .await
+        .map_err(|e| format!("下载缩略图失败：{e}"))?;
+    if !response.status().is_success() {
+        return Err(format!("下载缩略图失败：HTTP {}", response.status().as_u16()));
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|e| format!("读取缩略图失败：{e}"))?;
+    if bytes.is_empty() {
+        return Err("缩略图为空".to_string());
+    }
+    if bytes.len() > MAX_THUMB_BYTES {
+        return Err("缩略图过大".to_string());
+    }
+    let mime = image_mime(&bytes).ok_or_else(|| "缩略图不是图片".to_string())?;
+    Ok(format!("data:{mime};base64,{}", crate::autochapters::base64_encode(&bytes)))
+}
+
 /// Arguments for `yt-dlp` when downloading a course (without the URL).
 ///
 /// `--no-playlist` must only be used for single videos: keeping it on a
@@ -637,7 +701,7 @@ pub fn parse_comment_messages(json: &str) -> Vec<String> {
     messages
 }
 
-fn bili_client() -> Result<reqwest::Client, String> {
+pub(crate) fn bili_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15")
         .timeout(std::time::Duration::from_secs(20))
@@ -774,6 +838,64 @@ pub fn target_dir(base: Option<&Path>, title: &str) -> Result<PathBuf, String> {
             .ok_or_else(|| "找不到可用的下载目录".to_string())?,
     };
     Ok(base.join(sanitize_folder(title)))
+}
+
+#[cfg(test)]
+mod thumb_tests {
+    use super::*;
+
+    #[test]
+    fn cover_urls_become_https() {
+        assert_eq!(thumb_url("//i2.hdslb.com/bfs/archive/abc.jpg"), "https://i2.hdslb.com/bfs/archive/abc.jpg");
+        assert_eq!(thumb_url("https://i0.hdslb.com/x.png"), "https://i0.hdslb.com/x.png");
+        assert!(!is_thumb_url("data:image/png;base64,AAAA"));
+        assert!(!is_thumb_url("file:///etc/passwd"));
+        assert!(is_thumb_url("https://i2.hdslb.com/bfs/archive/abc.jpg"));
+    }
+
+    #[test]
+    fn sniffs_the_image_type_from_the_magic_bytes() {
+        assert_eq!(image_mime(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("image/jpeg"));
+        assert_eq!(image_mime(&[0x89, b'P', b'N', b'G', 0x0D]), Some("image/png"));
+        assert_eq!(image_mime(b"GIF89a"), Some("image/gif"));
+        assert_eq!(image_mime(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
+        assert_eq!(image_mime(b"<html>"), None);
+    }
+
+    #[test]
+    fn rejects_non_picture_urls_without_a_request() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let client = reqwest::Client::new();
+        let err = rt.block_on(fetch_thumb_data_url(&client, "data:image/png;base64,AAAA")).unwrap_err();
+        assert_eq!(err, "不是可用的缩略图地址");
+    }
+
+    #[tokio::test]
+    async fn serves_a_cover_as_a_data_url() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut body = vec![0xFF, 0xD8, 0xFF];
+            body.extend(std::iter::repeat(0x11).take(64));
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let mut out = response.into_bytes();
+            out.extend(body);
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = std::io::Read::read(&mut stream, &mut buf);
+                let _ = std::io::Write::write_all(&mut stream, &out);
+                break;
+            }
+        });
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}/cover.jpg");
+        let data = fetch_thumb_data_url(&client, &url).await.unwrap();
+        assert!(data.starts_with("data:image/jpeg;base64,/9j/"), "{data}");
+    }
 }
 
 #[cfg(test)]

@@ -156,6 +156,14 @@ export function searchBilibili(
   return invoke<BilibiliHit[]>("search_bilibili", { keyword, page, order });
 }
 
+/**
+ * Loads a B 站 cover picture as a `data:` URL. The page origin cannot load
+ * `*.hdslb.com` pictures directly, so the backend fetches them.
+ */
+export function bilibiliThumb(url: string): Promise<string> {
+  return invoke<string>("bilibili_thumb", { url });
+}
+
 export interface BilibiliProgress {
   stage: "download" | "register";
   percent: number;

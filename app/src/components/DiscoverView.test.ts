@@ -11,6 +11,7 @@ const importSpec = vi.fn();
 const searchBilibili = vi.fn();
 const probeBilibili = vi.fn();
 const importBilibili = vi.fn();
+const bilibiliThumb = vi.fn();
 // Only the four functions this view calls go through the api module; the
 // library store is given a fake backend in beforeEach, so `...actual` is kept
 // for the types/consts without ever reaching for Tauri's invoke().
@@ -26,6 +27,7 @@ vi.mock("../api", async (importOriginal) => {
     probeSpec: (...a: unknown[]) => probeSpec(...a),
     importSpec: (...a: unknown[]) => importSpec(...a),
     searchBilibili: (...a: unknown[]) => searchBilibili(...a),
+    bilibiliThumb: (...a: unknown[]) => bilibiliThumb(...a),
     probeBilibili: (...a: unknown[]) => probeBilibili(...a),
     importBilibili: (...a: unknown[]) => importBilibili(...a),
     onBilibiliProgress: vi.fn(() => Promise.resolve(() => undefined)),
@@ -124,6 +126,7 @@ describe("DiscoverView", () => {
     });
     importPaper.mockReset().mockResolvedValue(COURSE);
     searchBilibili.mockReset().mockResolvedValue(BILI_HITS);
+    bilibiliThumb.mockReset().mockResolvedValue("data:image/jpeg;base64,/9j/");
     probeBilibili.mockReset().mockResolvedValue(BILI_PREVIEW);
     importBilibili.mockReset().mockResolvedValue(BILI_COURSE);
     // the real API answers with the canonical number it was asked about
@@ -270,7 +273,10 @@ describe("DiscoverView", () => {
     // total length, not the API's "1752:1" minutes:seconds
     expect(cards[0].text()).toContain("29:12:01");
     expect(cards[0].text()).toContain("962 万");
-    expect(cards[0].find("img.thumb").attributes("src")).toBe("https://i2.hdslb.com/a.jpg");
+    // The page cannot load the CDN directly: the cover goes through the backend and comes back as a data URL.
+    expect(bilibiliThumb).toHaveBeenCalledWith("https://i2.hdslb.com/a.jpg");
+    await flushPromises();
+    expect(cards[0].find("img.thumb").attributes("src")).toBe("data:image/jpeg;base64,/9j/");
     // one page of 20 is "more"; two hits are not
     expect(w.find('[data-action="bili-more"]').exists()).toBe(false);
 

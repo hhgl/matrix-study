@@ -1092,6 +1092,15 @@ pub async fn probe_bilibili(url: String) -> Result<crate::bilibili::Preview, Str
     Ok(preview)
 }
 
+/// Fetches a B 站 cover picture as a `data:` URL. The webview cannot load
+/// `*.hdslb.com` pictures directly (they come back broken from the page
+/// origin), so the backend downloads them once per search.
+#[tauri::command]
+pub async fn bilibili_thumb(url: String) -> Result<String, String> {
+    let client = crate::bilibili::bili_client()?;
+    crate::bilibili::fetch_thumb_data_url(&client, &url).await
+}
+
 /// Searches B 站 for course videos (the 「探索」page's Bilibili tab).
 #[tauri::command]
 pub async fn search_bilibili(

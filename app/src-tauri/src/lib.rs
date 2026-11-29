@@ -108,6 +108,7 @@ pub fn run() {
             commands::course_statuses,
             commands::probe_bilibili,
             commands::search_bilibili,
+            commands::bilibili_thumb,
             commands::probe_ocw,
             commands::import_ocw,
             commands::import_bilibili,
