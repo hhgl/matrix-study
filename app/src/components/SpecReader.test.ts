@@ -185,6 +185,24 @@ describe("SpecReader", () => {
     expect(lines).toEqual(["译:The scope ", "译:the radio ", "译:the radio ", "译:The RRC pr"]);
   });
 
+  it("opens on the first clause when translation is on, so the first pass has something to translate", async () => {
+    specHtml.mockResolvedValue(`
+<header><h1 class="title">3GPP TS 38.331</h1></header><p>V16.22.0</p><p>Technical Specification</p>
+<h1 id="foreword"><br />Foreword</h1><p>This Technical Specification has been produced by the 3GPP Organizational Partners.</p>
+`);
+    translateDocument.mockImplementation(async (texts: string[]) => texts.map((t) => `译:${t.slice(0, 8)}`));
+    localStorage.setItem("matrixstudy.spec.translate", "1");
+    const scrolled = Element.prototype.scrollIntoView as unknown as ReturnType<typeof vi.fn>;
+    scrolled.mockClear();
+    mountReader();
+    await flushPromises();
+    // the reader leaves the cover page and lands on the first real heading
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    // "Foreword" is front matter and gets a clause-style heading in the tree: either class means "a real heading, not the cover"
+    expect((scrolled.mock.instances[0] as HTMLElement).className).toMatch(/front-heading|clause-heading/);
+    expect(translateDocument).toHaveBeenCalledTimes(1);
+  });
+
   it("turns translation off and remembers the choice", async () => {
     localStorage.setItem("matrixstudy.spec.translate", "1");
     translateDocument.mockResolvedValue(["本文件规定了 NR RRC 协议。", "架构。"]);

@@ -115,11 +115,12 @@ function pendingSlices(): PendingProse[][] {
 /** Only what is on screen (plus a screen of margin) is translated; scrolling brings the next batch. */
 function nearViewport(el: HTMLElement): boolean {
   const host = root.value?.getBoundingClientRect();
-  const rect = el.getBoundingClientRect();
   if (!host) return true;
-  // jsdom (tests) has no layout: every rect is 0×0 and would fail the overlap test
-  if (rect.width === 0 && rect.height === 0 && host.width === 0 && host.height === 0) return true;
-  const margin = host.height;
+  const rect = el.getBoundingClientRect();
+  // jsdom (tests) has no layout at all: treat everything as visible there
+  if (typeof host.height !== "number" || (host.width === 0 && host.height === 0 && rect.width === 0 && rect.height === 0)) return true;
+  // one screen of margin on each side, never less than 600px (a short reader still sees a whole screenful ahead)
+  const margin = Math.max(host.height, 600);
   return rect.bottom >= host.top - margin && rect.top <= host.bottom + margin;
 }
 
@@ -205,7 +206,14 @@ async function load() {
   if (props.anchor) await scrollTo(props.anchor);
   shown.clear();
   translatedCount.value = 0;
-  if (translate.value) void translateVisible();
+  if (translate.value) {
+    // the document opens on the cover page: move to the first real clause so there is something to translate
+    if (!props.anchor && !props.page) {
+      const firstClause = root.value?.querySelector<HTMLElement>(".clause-heading, .front-heading");
+      if (firstClause) firstClause.scrollIntoView({ block: "start" });
+    }
+    void translateVisible();
+  }
 }
 
 /** Finds the heading element for a clause number or exact title. */
