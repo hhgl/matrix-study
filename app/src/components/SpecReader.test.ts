@@ -78,7 +78,7 @@ describe("SpecReader", () => {
     expect(doc.exists()).toBe(true);
     expect(doc.text()).toContain("The present document specifies the NR RRC protocol");
     expect(doc.find("table").exists()).toBe(true);
-    expect(w.emitted("loaded")?.[0]).toEqual([7]);
+    expect(w.emitted("loaded")?.[0]).toEqual([6]);
   });
 
   it("scrolls to the clause matching a number prefix and flashes it", async () => {
@@ -104,6 +104,9 @@ describe("SpecReader", () => {
     const w = mountReader({ anchor: "Annex A (informative): Guidelines" });
     await flushPromises();
     expect(w.find("#annex-a-informative").classes()).toContain("flash");
+    // the banner is split into number + title spans for styling
+    expect(w.find("#annex-a-informative .no").text()).toBe("Annex A (informative)");
+    expect(w.find("#annex-a-informative .title").text()).toBe("Guidelines");
   });
 
   it("shows the backend error when the HTML cannot be read", async () => {

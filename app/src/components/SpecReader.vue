@@ -8,6 +8,7 @@ import { nextTick, ref, watch } from "vue";
 import { specHtml } from "../api";
 import { resolveSpecMedia } from "../lib/specMedia";
 import { stripDocumentChrome } from "../lib/sanitizeHtml";
+import { structureSpec } from "../lib/specLayout";
 
 const props = defineProps<{
   /** Active course id; the document is re-read whenever it changes. */
@@ -32,7 +33,7 @@ async function load() {
   try {
     // Defence in depth: imports already strip this, but a package produced
     // before that (or by hand) must never restyle the whole app.
-    html.value = await resolveSpecMedia(stripDocumentChrome(await specHtml()));
+    html.value = structureSpec(await resolveSpecMedia(stripDocumentChrome(await specHtml())));
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
     loading.value = false;
@@ -44,7 +45,15 @@ async function load() {
   root.value?.querySelectorAll("img").forEach((img) => {
     img.addEventListener("click", () => img.classList.toggle("zoomed"));
   });
-  emit("loaded", root.value?.querySelectorAll("h1,h2,h3,h4,h5,h6,p.heading").length ?? 0);
+  root.value?.querySelector<HTMLElement>(".toc")?.addEventListener("click", (event) => {
+    const toc = event.currentTarget as HTMLElement;
+    // clicking anywhere on the collapsed strip expands it; a line then navigates
+    if (!toc.classList.contains("expanded")) {
+      toc.classList.add("expanded");
+      event.preventDefault();
+    }
+  });
+  emit("loaded", root.value?.querySelectorAll(".clause-heading").length ?? 0);
   if (props.anchor) await scrollTo(props.anchor);
 }
 
@@ -55,9 +64,13 @@ function headingFor(anchor: string): HTMLElement | null {
   const wanted = anchor.trim();
   if (!wanted) return null;
   const headings = Array.from(
-    doc.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6,p.heading"),
+    doc.querySelectorAll<HTMLElement>(".clause-heading,.front-heading,h1,h2,h3,h4,h5,h6,p.heading"),
   );
   const norm = (s: string) => s.replace(/\s+/g, " ").trim();
+  // The structured heading splits "Annex A (informative): Guidelines" into
+  // number + title spans, so the colon disappears from textContent: compare
+  // on letters and digits only for the exact-title fallback.
+  const loose = (s: string) => norm(s).toLowerCase().replace(/[^a-z0-9\u00c0-\uffff]+/g, " ");
   const text = (el: HTMLElement) => norm(el.textContent ?? "");
   // 1. clause number prefix: "5.2.2" matches "5.2.2 System information…"
   const byPrefix = headings.find((h) => {
@@ -65,9 +78,9 @@ function headingFor(anchor: string): HTMLElement | null {
     return t === wanted || t.startsWith(`${wanted} `) || t.startsWith(wanted);
   });
   if (byPrefix) return byPrefix;
-  // 2. exact title (Annex / 前言 sections)
-  const lower = wanted.toLowerCase();
-  return headings.find((h) => text(h).toLowerCase() === lower) ?? null;
+  // 2. exact title (Annex / 前言 sections), ignoring punctuation
+  const lower = loose(wanted);
+  return headings.find((h) => loose(text(h)) === lower) ?? null;
 }
 
 async function scrollTo(anchor: string) {
@@ -106,9 +119,15 @@ defineExpose({ load, scrollTo, headingFor });
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 0 16px 32px;
+  container-type: inline-size;
+  container-name: reader;
+  padding: 24px 32px 64px;
   background: var(--panel);
   color: var(--fg);
+  font-family: "Iowan Old Style", "Palatino Linotype", Palatino, "Charter", "Source Serif Pro", Georgia, "Songti SC", "Noto Serif CJK SC", serif;
+  font-size: 15px;
+  line-height: 1.65;
+  scroll-behavior: smooth;
 }
 .state {
   margin: 40px auto;
@@ -119,25 +138,8 @@ defineExpose({ load, scrollTo, headingFor });
   color: var(--danger);
 }
 .doc {
-  max-width: 880px;
+  max-width: 860px;
   margin: 0 auto;
-  font-size: 14px;
-  line-height: 1.6;
-}
-/* Word's drawings are rendered at their pixel size (a state machine is
-   ~1600 px wide): keep them inside the column and let them be enlarged. */
-.doc :deep(img) {
-  display: block;
-  max-width: 100%;
-  height: auto;
-  margin: 12px auto;
-  background: #fff;
-  border-radius: 4px;
-  cursor: zoom-in;
-}
-.doc :deep(img.zoomed) {
-  max-width: none;
-  cursor: zoom-out;
 }
 .doc :deep(h1),
 .doc :deep(h2),
@@ -145,68 +147,446 @@ defineExpose({ load, scrollTo, headingFor });
 .doc :deep(h4),
 .doc :deep(h5),
 .doc :deep(h6) {
-  margin: 1.4em 0 0.5em;
+  font-family: inherit;
   font-weight: 600;
   line-height: 1.3;
-  scroll-margin-top: 12px;
+  scroll-margin-top: 16px;
 }
 .doc :deep(h1) {
-  font-size: 20px;
-  border-bottom: 1px solid var(--line);
-  padding-bottom: 4px;
+  font-size: 22px;
+  margin: 2.4em 0 0.8em;
 }
 .doc :deep(h2) {
-  font-size: 17px;
+  font-size: 18px;
+  margin: 2em 0 0.6em;
 }
 .doc :deep(h3) {
-  font-size: 15px;
+  font-size: 16px;
+  margin: 1.8em 0 0.5em;
 }
 .doc :deep(h4),
 .doc :deep(h5),
 .doc :deep(h6) {
-  font-size: 14px;
+  font-size: 14.5px;
+  margin: 1.6em 0 0.4em;
 }
-.doc :deep(p.heading) {
-  margin: 1.4em 0 0.5em;
-  font-size: 17px;
+
+/* ── title page ─────────────────────────────────────────────────────────── */
+.doc :deep(.titlepage) {
+  margin: 0 0 40px;
+  padding: 40px 48px 28px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--bg-elev);
+}
+.doc :deep(.titlepage > header) {
+  margin: 0 0 12px;
+}
+.doc :deep(header h1.title) {
+  margin: 0 0 4px;
+  font-size: 26px;
+  border: none;
+  letter-spacing: -0.01em;
+}
+.doc :deep(.titlepage > p) {
+  margin: 0 0 2px;
+  color: var(--fg-dim);
+  font-size: 13.5px;
+}
+/* the lines that make up the cover: version, kind, body, title, release */
+.doc :deep(.titlepage > p:nth-of-type(1)) {
+  color: var(--fg);
   font-weight: 600;
-  scroll-margin-top: 12px;
 }
-.doc :deep(h1.flash),
-.doc :deep(h2.flash),
-.doc :deep(h3.flash),
-.doc :deep(h4.flash),
-.doc :deep(h5.flash),
-.doc :deep(h6.flash),
-.doc :deep(p.heading.flash) {
-  animation: flash 1.6s ease-out;
+.doc :deep(.titlepage > p:nth-of-type(2)),
+.doc :deep(.titlepage > p:nth-of-type(3)),
+.doc :deep(.titlepage > p:nth-of-type(4)),
+.doc :deep(.titlepage > p:nth-of-type(5)) {
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 12px;
 }
-@keyframes flash {
-  0% {
-    background: var(--accent-soft);
-  }
-  100% {
-    background: transparent;
-  }
+.doc :deep(.titlepage > p:nth-of-type(6)) {
+  margin-top: 14px;
+  color: var(--fg);
+  font-size: 19px;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
 }
-/* tables are the bulk of a spec; let them scroll sideways instead of squeezing */
+.doc :deep(.titlepage > p:nth-of-type(7)) {
+  color: var(--fg-dim);
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 13.5px;
+}
+.doc :deep(.titlepage > p img) {
+  display: inline-block;
+  margin: 18px 6px 4px 0;
+  background: #fff;
+}
+.doc :deep(.titlepage > p:last-of-type) {
+  margin-top: 18px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.doc :deep(.titlepage > blockquote) {
+  margin: 10px 0;
+  padding: 0 0 0 12px;
+  border-left: 2px solid var(--line);
+  color: var(--fg-dim);
+  font-size: 12.5px;
+}
+.doc :deep(.titlepage > blockquote p) {
+  margin: 0;
+}
+.doc :deep(.titlepage > hr) {
+  display: none;
+}
+.doc :deep(.titlepage > p em strong) {
+  display: block;
+  margin-top: 18px;
+  font-size: 13px;
+  font-style: normal;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--fg-dim);
+}
+.doc :deep(.titlepage > p:not([class]):not(:nth-of-type(-n+7)):not(:last-of-type)) {
+  font-size: 12.5px;
+}
+
+/* the printed table of contents is long (400 lines): show the first screen, expand on demand */
+.doc :deep(.toc) {
+  margin-top: 28px;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.doc :deep(.toc-heading) {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--fg-dim);
+}
+.doc :deep(.toc) {
+  max-height: 220px;
+  overflow: hidden;
+  position: relative;
+  columns: 2;
+  column-gap: 28px;
+  font-size: 12.5px;
+  transition: max-height 0.25s ease;
+}
+.doc :deep(.toc::after) {
+  content: "展开目录";
+  position: absolute;
+  inset: auto 0 0 0;
+  padding: 28px 0 6px;
+  text-align: center;
+  color: var(--accent);
+  font-size: 12px;
+  background: linear-gradient(transparent, var(--bg-elev) 60%);
+  cursor: pointer;
+}
+.doc :deep(.toc.expanded) {
+  max-height: none;
+}
+.doc :deep(.toc.expanded::after) {
+  display: none;
+}
+.doc :deep(.toc-line) {
+  margin: 0 0 1px;
+  break-inside: avoid;
+}
+.doc :deep(.toc-line a) {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  color: var(--fg-dim);
+  text-decoration: none;
+}
+.doc :deep(.toc-line a:hover) {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.doc :deep(.toc-title) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.doc :deep(.toc-page) {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-dim);
+  opacity: 0.7;
+}
+
+/* ── front matter (Foreword) ────────────────────────────────────────────── */
+.doc :deep(.front-matter) {
+  margin: 0 0 40px;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--line);
+}
+.doc :deep(.front-heading) {
+  margin: 18px 0 12px;
+  font-size: 22px;
+}
+.doc :deep(.front-matter p) {
+  margin: 0 0 0.8em;
+}
+.doc :deep(.version-line) {
+  margin: 0.6em 0 0.2em !important;
+  font-weight: 600;
+}
+.doc :deep(.lead-in) {
+  margin: 0.2em 0 0.4em !important;
+  color: var(--fg-dim);
+  font-style: italic;
+}
+.doc :deep(.clause-defs) {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 14px;
+  margin: 6px 0 12px;
+}
+.doc :deep(.clause-defs dt) {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.doc :deep(.clause-defs dd) {
+  margin: 0;
+}
+
+/* ── clauses ────────────────────────────────────────────────────────────── */
+/* a clause is a section whose heading carries the number in the left margin */
+.doc :deep(section.clause) {
+  position: relative;
+  padding-left: 64px;
+  margin: 0 0 8px;
+}
+/* nesting: each deeper level indents a little, like the printed spec */
+.doc :deep(section.clause section.clause) {
+  padding-left: 0;
+  margin-left: 0;
+}
+.doc :deep(.clause-heading) {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.doc :deep(.clause-heading .no) {
+  position: absolute;
+  left: 0;
+  width: 56px;
+  text-align: right;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+  font-size: 0.92em;
+}
+.doc :deep(.clause-heading .title) {
+  flex: 1;
+}
+.doc :deep(.clause-heading h1),
+.doc :deep(h1.clause-heading) {
+  border-top: 2px solid var(--line);
+  padding-top: 18px;
+  margin-top: 48px;
+}
+.doc :deep(section.clause[data-level="1"]) {
+  margin-top: 24px;
+}
+.doc :deep(section.clause[data-level="1"] > .clause-heading) {
+  font-size: 22px;
+}
+.doc :deep(section.clause[data-level="2"] > .clause-heading) {
+  font-size: 17px;
+  margin-top: 28px;
+}
+.doc :deep(section.clause[data-level="3"] > .clause-heading) {
+  font-size: 15.5px;
+  margin-top: 22px;
+}
+.doc :deep(section.clause[data-level="4"] > .clause-heading),
+.doc :deep(section.clause[data-level="5"] > .clause-heading),
+.doc :deep(section.clause[data-level="6"] > .clause-heading) {
+  font-size: 14.5px;
+  margin-top: 18px;
+}
+.doc :deep(.clause-heading em),
+.doc :deep(.clause-heading .title em) {
+  font-style: normal;
+  font-weight: 600;
+}
+.doc :deep(section.clause > p) {
+  margin: 0 0 0.7em;
+}
+.doc :deep(section.clause > p + p) {
+  margin-top: -0.2em;
+}
+/* the annex banner */
+.doc :deep(section.clause.annex) {
+  margin-top: 56px;
+  padding-top: 0;
+}
+.doc :deep(section.clause.annex > .clause-heading) {
+  display: block;
+  font-size: 20px;
+}
+.doc :deep(section.clause.annex > .clause-heading .no) {
+  position: static;
+  display: block;
+  width: auto;
+  text-align: left;
+  font-size: 0.85em;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.doc :deep(section.clause.annex > .clause-heading .title) {
+  display: block;
+  margin-top: 2px;
+}
+
+/* ── lists, steps, notes ────────────────────────────────────────────────── */
+.doc :deep(.clause-list) {
+  margin: 0.2em 0 0.9em;
+  padding: 0;
+  list-style: none;
+}
+.doc :deep(.clause-list li) {
+  position: relative;
+  margin: 0 0 0.35em;
+  padding-left: 36px;
+}
+.doc :deep(.clause-list.bullets li)::before {
+  content: "–";
+  position: absolute;
+  left: 14px;
+  color: var(--fg-dim);
+}
+.doc :deep(.clause-list.steps .step-n) {
+  position: absolute;
+  left: 8px;
+  width: 24px;
+  text-align: right;
+  font-weight: 600;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.doc :deep(.note) {
+  margin: 0.8em 0 0.9em;
+  padding: 8px 12px;
+  border-left: 3px solid var(--accent);
+  border-radius: 0 6px 6px 0;
+  background: var(--accent-soft);
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+.doc :deep(.note-label) {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.doc :deep(.clause-defs.terms) {
+  display: block;
+  margin: 0.2em 0 0.9em;
+}
+.doc :deep(.clause-defs.terms dt) {
+  margin-top: 0.7em;
+  font-weight: 600;
+}
+.doc :deep(.clause-defs.terms dt::after) {
+  content: ":";
+}
+.doc :deep(.clause-defs.terms dd) {
+  margin: 0.1em 0 0 0;
+}
+
+/* ── figures, tables, code ──────────────────────────────────────────────── */
+.doc :deep(figure.spec-figure) {
+  margin: 14px 0 18px;
+  padding: 12px 12px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-elev);
+  text-align: center;
+}
+.doc :deep(figure.spec-figure p) {
+  margin: 0;
+}
+.doc :deep(figure.spec-figure img) {
+  display: inline-block;
+  max-height: 520px;
+  width: auto;
+  max-width: 100%;
+  margin: 0 auto;
+  background: #fff;
+  border-radius: 4px;
+  cursor: zoom-in;
+}
+.doc :deep(figure.spec-figure img.zoomed) {
+  max-height: none;
+  max-width: none;
+  cursor: zoom-out;
+}
+.doc :deep(figcaption),
+.doc :deep(p.caption) {
+  margin-top: 8px;
+  font-size: 12.5px;
+  color: var(--fg-dim);
+  text-align: center;
+}
+.doc :deep(p.caption) {
+  margin: 4px 0 14px;
+}
+.doc :deep(.caption-no) {
+  font-weight: 600;
+  color: var(--fg);
+}
+.doc :deep(img) {
+  max-width: 100%;
+  height: auto;
+  background: #fff;
+  border-radius: 4px;
+}
+.doc :deep(img.zoomed) {
+  max-width: none;
+}
+/* tables are the bulk of a spec: let them scroll sideways instead of squeezing */
 .doc :deep(table) {
   display: block;
   max-width: 100%;
   overflow-x: auto;
-  margin: 10px 0 16px;
-  border-collapse: collapse;
+  margin: 12px 0 18px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: 12.5px;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+  line-height: 1.45;
 }
 .doc :deep(th),
 .doc :deep(td) {
-  padding: 4px 8px;
-  border: 1px solid var(--line);
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
   vertical-align: top;
   text-align: left;
 }
 .doc :deep(th) {
   background: var(--bg-elev);
+  font-weight: 600;
+  position: sticky;
+  top: 0;
+}
+.doc :deep(td p) {
+  margin: 0;
+}
+.doc :deep(tr:last-child td) {
+  border-bottom: none;
 }
 .doc :deep(pre) {
   padding: 10px 12px;
@@ -219,15 +599,86 @@ defineExpose({ load, scrollTo, headingFor });
 .doc :deep(code) {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
-.doc :deep(img) {
-  max-width: 100%;
-}
 .doc :deep(a) {
   color: var(--accent);
+  text-decoration: none;
 }
-/* the table of contents pandoc copied over is a long run of "Title page" lines */
-.doc :deep(h1#contents) + p,
-.doc :deep(h1#contents) ~ p:not(.heading) {
-  /* leave it; it is a useful jump list */
+.doc :deep(a:hover) {
+  text-decoration: underline;
+}
+.doc :deep(hr) {
+  border: none;
+  border-top: 1px solid var(--line);
+  margin: 24px 0;
+}
+.doc :deep(blockquote) {
+  margin: 0.8em 0;
+  padding: 0 0 0 12px;
+  border-left: 2px solid var(--line);
+  color: var(--fg-dim);
+}
+.doc :deep(.clause-heading.flash),
+.doc :deep(.front-heading.flash),
+.doc :deep(h1.flash),
+.doc :deep(h2.flash),
+.doc :deep(h3.flash),
+.doc :deep(h4.flash),
+.doc :deep(h5.flash),
+.doc :deep(h6.flash) {
+  animation: flash 1.6s ease-out;
+}
+@keyframes flash {
+  0% {
+    background: var(--accent-soft);
+  }
+  100% {
+    background: transparent;
+  }
+}
+
+/* ── narrow panes ───────────────────────────────────────────────────────── */
+/* The reader is a side pane the user resizes: react to its own width, not the window's. */
+@container reader (max-width: 560px) {
+  .doc :deep(section.clause) {
+    padding-left: 44px;
+  }
+  .doc :deep(.clause-heading .no) {
+    width: 36px;
+    font-size: 0.85em;
+  }
+  .doc :deep(section.clause[data-level="1"] > .clause-heading) {
+    font-size: 19px;
+  }
+  .doc :deep(.clause-list li) {
+    padding-left: 28px;
+  }
+  .doc :deep(.clause-list.steps .step-n) {
+    left: 4px;
+    width: 20px;
+  }
+  .doc :deep(.toc) {
+    columns: 1;
+  }
+  .doc :deep(.titlepage) {
+    padding: 28px 24px 22px;
+  }
+  .spec-reader {
+    padding: 16px 14px 48px;
+  }
+}
+@container reader (max-width: 380px) {
+  .doc :deep(section.clause) {
+    padding-left: 0;
+  }
+  .doc :deep(.clause-heading) {
+    display: block;
+  }
+  .doc :deep(.clause-heading .no) {
+    position: static;
+    display: block;
+    width: auto;
+    text-align: left;
+    margin-bottom: 2px;
+  }
 }
 </style>
