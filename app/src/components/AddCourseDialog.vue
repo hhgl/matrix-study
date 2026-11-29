@@ -18,8 +18,10 @@ import {
   probePaper,
   importPaper,
   onPaperProgress,
+  discoverPapers,
   courseStatus,
   type BilibiliPreview,
+  type FeedPaper,
   type PaperPreview,
   type OcwCourse,
   type Course,
@@ -119,6 +121,71 @@ const paperPreview = ref<PaperPreview | null>(null);
 const paperProbing = ref(false);
 const paperImporting = ref(false);
 const paperStage = ref("");
+/** 探索: newest papers from the arXiv API, as a search / listing / author feed. */
+const PAPER_FEEDS: Array<{ id: "latest" | "search" | "author"; label: string; hint: string }> = [
+  { id: "latest", label: "最新", hint: "cs.LG / cs.CV / …" },
+  { id: "search", label: "搜索", hint: "关键词，如 sliding window attention" },
+  { id: "author", label: "作者", hint: "姓名，如 Yann LeCun" },
+];
+const PAPER_CATEGORIES = ["cs.LG", "cs.CV", "cs.CL", "cs.AI", "cs.NI", "cs.IT", "cs.RO", "stat.ML"];
+const feedMode = ref<"latest" | "search" | "author">("latest");
+const feedCategory = ref("cs.LG");
+const feedText = ref("");
+const feedPapers = ref<FeedPaper[]>([]);
+const feedTotal = ref(0);
+const feedLoading = ref(false);
+const feedLoaded = ref(false);
+const feedError = ref("");
+const FEED_PAGE = 20;
+
+/** The arXiv query the three feed modes map to. */
+function feedInput(): string {
+  const text = feedText.value.trim();
+  if (feedMode.value === "author") return text ? `au:${text}` : "";
+  if (feedMode.value === "search") return text;
+  return "";
+}
+
+async function loadFeed() {
+  if (feedLoading.value) return;
+  feedLoading.value = true;
+  feedError.value = "";
+  try {
+    const feed = await discoverPapers(feedInput(), feedCategory.value, FEED_PAGE);
+    feedPapers.value = feed.papers;
+    feedTotal.value = feed.total;
+    feedLoaded.value = true;
+  } catch (e) {
+    feedPapers.value = [];
+    feedTotal.value = 0;
+    feedError.value = message(e);
+  } finally {
+    feedLoading.value = false;
+  }
+}
+
+watch(tab, (next) => {
+  if (next === "paper" && !feedLoaded.value && !feedLoading.value) void loadFeed();
+});
+
+function switchFeed(mode: "latest" | "search" | "author") {
+  if (feedMode.value === mode) return;
+  feedMode.value = mode;
+  void loadFeed();
+}
+
+/** Picks a discovered paper for import: fills the id box and probes it. */
+async function pickFeedPaper(paper: FeedPaper) {
+  paperInput.value = paper.version || paper.arxivId;
+  await probePaperInfo();
+}
+
+function authorLine(paper: FeedPaper): string {
+  const names = paper.authors;
+  if (names.length === 0) return "";
+  if (names.length <= 3) return names.join(", ");
+  return `${names.slice(0, 3).join(", ")} 等 ${names.length} 人`;
+}
 const adding = ref(false);
 const error = ref("");
 
@@ -134,6 +201,10 @@ watch(
     paperProbing.value = false;
     paperImporting.value = false;
     paperStage.value = "";
+    feedPapers.value = [];
+    feedTotal.value = 0;
+    feedLoaded.value = false;
+    feedError.value = "";
     path.value = "";
     title.value = "";
     instructor.value = "";
@@ -867,8 +938,81 @@ async function submit() {
       </div>
 
       <div v-show="tab === 'paper'" class="tab-pane" data-role="import-pane-paper">
+      <section class="block discover" data-role="paper-feed">
+        <div class="feed-bar">
+          <div class="feed-tabs" role="tablist" aria-label="探索方式">
+            <button
+              v-for="mode in PAPER_FEEDS"
+              :key="mode.id"
+              type="button"
+              role="tab"
+              :class="{ active: feedMode === mode.id }"
+              :aria-selected="feedMode === mode.id"
+              :data-feed="mode.id"
+              @click="switchFeed(mode.id)"
+            >{{ mode.label }}</button>
+          </div>
+          <select
+            v-if="feedMode === 'latest'"
+            v-model="feedCategory"
+            class="feed-cat"
+            data-role="feed-category"
+            @change="loadFeed"
+          >
+            <option v-for="c in PAPER_CATEGORIES" :key="c" :value="c">{{ c }}</option>
+          </select>
+          <input
+            v-else
+            v-model="feedText"
+            type="search"
+            spellcheck="false"
+            :placeholder="PAPER_FEEDS.find((m) => m.id === feedMode)?.hint"
+            data-role="feed-text"
+            @keydown.enter="loadFeed"
+          />
+          <button
+            type="button"
+            class="secondary"
+            :disabled="feedLoading"
+            data-action="feed-refresh"
+            @click="loadFeed"
+          >{{ feedLoading ? "加载中…" : "刷新" }}</button>
+        </div>
+        <p v-if="feedLoaded && !feedError" class="feed-meta" data-role="feed-meta">
+          {{ feedTotal > 0 ? `共 ${feedTotal} 篇，按提交时间倒序` : "没有匹配的论文" }}
+        </p>
+        <p v-if="feedError" class="error" data-role="feed-error">{{ feedError }}</p>
+        <ul v-if="feedPapers.length" class="feed-list" data-role="feed-list">
+          <li v-for="paper in feedPapers" :key="paper.arxivId" class="feed-item" :data-paper-id="paper.arxivId">
+            <div class="feed-body">
+              <button type="button" class="feed-title" data-action="feed-pick" @click="pickFeedPaper(paper)">
+                {{ paper.title }}
+              </button>
+              <p v-if="authorLine(paper)" class="feed-authors">{{ authorLine(paper) }}</p>
+              <p class="feed-abstract">{{ paper.abstract }}</p>
+              <p class="feed-tags">
+                <span class="tag">{{ paper.primaryCategory }}</span>
+                <span>{{ paper.published }}</span>
+                <span v-if="paper.comment" class="dim">· {{ paper.comment }}</span>
+                <span v-if="paper.journalRef" class="dim">· {{ paper.journalRef.trim() }}</span>
+              </p>
+            </div>
+            <button
+              type="button"
+              class="secondary feed-import"
+              :disabled="paperImporting"
+              data-action="feed-import"
+              @click="pickFeedPaper(paper)"
+            >导入</button>
+          </li>
+        </ul>
+        <p v-else-if="feedLoaded && !feedLoading && !feedError" class="hint">
+          换个关键词或分类试试。
+        </p>
+      </section>
+
       <section class="block">
-        <h3>从 arXiv 导入论文</h3>
+        <h3>或粘贴 arXiv 编号 / 链接</h3>
         <div class="row">
           <input
             v-model="paperInput"
@@ -984,6 +1128,137 @@ async function submit() {
 }
 .bili .row {
   margin-bottom: 8px;
+}
+.discover {
+  margin-bottom: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.feed-bar {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.feed-tabs {
+  display: flex;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px;
+}
+.feed-tabs button {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: 12px;
+  cursor: pointer;
+}
+.feed-tabs button.active {
+  background: var(--bg-active);
+  color: var(--fg);
+}
+.feed-bar input[type="search"] {
+  flex: 1;
+  min-width: 0;
+}
+.feed-cat {
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+}
+.feed-meta {
+  margin: 0 0 6px;
+  font-size: 11px;
+  color: var(--fg-dim);
+}
+.feed-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 340px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.feed-item {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.feed-item:last-child {
+  border-bottom: 0;
+}
+.feed-item:hover {
+  background: var(--bg-hover);
+}
+.feed-body {
+  flex: 1;
+  min-width: 0;
+}
+.feed-title {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  line-height: 1.35;
+  cursor: pointer;
+}
+.feed-title:hover {
+  color: var(--accent);
+}
+.feed-authors {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+.feed-abstract {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--fg-dim);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.feed-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 0;
+  font-size: 11px;
+  color: var(--fg-dim);
+}
+.feed-tags .tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.feed-tags .dim {
+  opacity: 0.8;
+}
+.feed-import {
+  flex: 0 0 auto;
+  height: 26px;
 }
 .bili-preview {
   display: flex;

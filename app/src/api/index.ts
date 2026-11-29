@@ -554,6 +554,36 @@ export function importPaper(input: string, baseDir?: string): Promise<Course> {
   return invoke<Course>("import_paper", { input, baseDir: baseDir || null });
 }
 
+/** One row of the arXiv discovery feed (what the「探索」tab lists). */
+export interface FeedPaper {
+  arxivId: string;
+  version: string;
+  title: string;
+  authors: string[];
+  abstract: string;
+  /** `YYYY-MM-DD` submission date. */
+  published: string;
+  primaryCategory: string;
+  categories: string[];
+  comment: string;
+  journalRef: string;
+  doi: string;
+}
+
+export interface Feed {
+  query: string;
+  total: number;
+  papers: FeedPaper[];
+}
+
+/**
+ * Lists papers newest-first: a keyword search, a category listing
+ * (`input` empty → `category`, default `cs.LG`) or an author feed (`au:Name`).
+ */
+export function discoverPapers(input: string, category = "", max = 20): Promise<Feed> {
+  return invoke<Feed>("discover_papers", { input: input || null, category: category || null, max });
+}
+
 export interface PaperTerm {
   term: string;
   meaning: string;

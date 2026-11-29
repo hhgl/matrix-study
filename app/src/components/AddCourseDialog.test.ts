@@ -48,6 +48,35 @@ const listCourses = vi.fn();
 const probePaper = vi.fn();
 const importPaper = vi.fn();
 const onPaperProgress = vi.fn();
+const discoverPapers = vi.fn();
+const FEED_PAPERS = [
+  {
+    arxivId: "2611.24778v1",
+    version: "2611.24778",
+    title: "Counterfactual World Models",
+    authors: ["Randall Balestriero", "Yann LeCun", "Kerda Varaku"],
+    abstract: "Learning a world model from what-if questions.",
+    published: "2026-11-18",
+    primaryCategory: "cs.LG",
+    categories: ["cs.LG"],
+    comment: "12 pages",
+    journalRef: "",
+    doi: "",
+  },
+  {
+    arxivId: "2610.39302v1",
+    version: "2610.39302",
+    title: "Platonic Representation Hypothesis",
+    authors: ["Randall Balestriero", "Yann LeCun"],
+    abstract: "Proving the hypothesis.",
+    published: "2026-10-29",
+    primaryCategory: "cs.LG",
+    categories: ["cs.LG"],
+    comment: "",
+    journalRef: "Nature",
+    doi: "",
+  },
+];
 
 const PAPER = {
   arxivId: "2310.06825",
@@ -104,6 +133,7 @@ vi.mock("../api", async (importOriginal) => {
     importOcw: (...a: unknown[]) => importOcw(...a),
     onOcwProgress: (...a: unknown[]) => onOcwProgress(...a),
     cancelTask: (...a: unknown[]) => cancelTask(...a),
+    discoverPapers: (...a: unknown[]) => discoverPapers(...a),
     probePaper: (...a: unknown[]) => probePaper(...a),
     importPaper: (...a: unknown[]) => importPaper(...a),
     onPaperProgress: (...a: unknown[]) => onPaperProgress(...a),
@@ -113,6 +143,7 @@ vi.mock("../api", async (importOriginal) => {
 let pinia: ReturnType<typeof createPinia>;
 
 beforeEach(() => {
+  discoverPapers.mockReset().mockResolvedValue({ query: "cat:cs.LG", total: 242, papers: FEED_PAPERS });
   pinia = createPinia();
   setActivePinia(pinia);
   localStorage.clear();
@@ -483,6 +514,69 @@ describe("AddCourseDialog", () => {
     expect(shown(w, '[data-action="confirm-add-course"]')).toBe(false);
   });
 
+  it("lists the newest papers of a category when the paper tab opens", async () => {
+    const w = mountDialog();
+    await showPaper(w);
+    await flushPromises();
+    expect(discoverPapers).toHaveBeenLastCalledWith("", "cs.LG", 20);
+    const rows = w.findAll('[data-role="feed-list"] .feed-item');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].text()).toContain("Counterfactual World Models");
+    expect(rows[0].text()).toContain("Randall Balestriero, Yann LeCun, Kerda Varaku");
+    expect(rows[0].text()).toContain("cs.LG");
+    expect(rows[0].text()).toContain("2026-11-18");
+    expect(rows[0].text()).toContain("12 pages");
+    expect(w.find('[data-role="feed-meta"]').text()).toContain("共 242 篇");
+  });
+
+  it("switches the category and reloads the listing", async () => {
+    const w = mountDialog();
+    await showPaper(w);
+    await flushPromises();
+    await w.find('[data-role="feed-category"]').setValue("cs.CV");
+    await flushPromises();
+    expect(discoverPapers).toHaveBeenLastCalledWith("", "cs.CV", 20);
+  });
+
+  it("searches by keyword and by author from the feed bar", async () => {
+    const w = mountDialog();
+    await showPaper(w);
+    await flushPromises();
+    await w.find('[data-feed="search"]').trigger("click");
+    await flushPromises();
+    await w.find('[data-role="feed-text"]').setValue("sliding window attention");
+    await w.find('[data-action="feed-refresh"]').trigger("click");
+    await flushPromises();
+    expect(discoverPapers).toHaveBeenLastCalledWith("sliding window attention", "cs.LG", 20);
+    await w.find('[data-feed="author"]').trigger("click");
+    await flushPromises();
+    await w.find('[data-role="feed-text"]').setValue("Yann LeCun");
+    await w.find('[data-action="feed-refresh"]').trigger("click");
+    await flushPromises();
+    expect(discoverPapers).toHaveBeenLastCalledWith("au:Yann LeCun", "cs.LG", 20);
+  });
+
+  it("picks a listed paper, probes it and enables the import button", async () => {
+    probePaper.mockResolvedValue({ ...PAPER, arxivId: "2611.24778" });
+    const w = mountDialog();
+    await showPaper(w);
+    await flushPromises();
+    await w.find('[data-action="feed-pick"]').trigger("click");
+    await flushPromises();
+    expect(probePaper).toHaveBeenCalledWith("2611.24778");
+    expect((w.find('[data-role="paper-input"]').element as HTMLInputElement).value).toBe("2611.24778");
+    expect(w.find('[data-action="import-paper"]').attributes("disabled")).toBeUndefined();
+  });
+
+  it("shows the feed error instead of a list when arXiv fails", async () => {
+    discoverPapers.mockRejectedValue(new Error("连接 arXiv 失败"));
+    const w = mountDialog();
+    await showPaper(w);
+    await flushPromises();
+    expect(w.find('[data-role="feed-error"]').text()).toContain("连接 arXiv 失败");
+    expect(w.find('[data-role="feed-list"]').exists()).toBe(false);
+  });
+
   it("emits close from the cancel button", async () => {
     const w = mountDialog();
     await w.find('[data-action="cancel-add-course"]').trigger("click");
@@ -521,6 +615,7 @@ describe("AddCourseDialog", () => {
   it("previews an arXiv paper before importing it", async () => {
     const w = mountDialog();
     await showPaper(w);
+    await flushPromises();
     await w.find("[data-role='paper-input']").setValue("2310.06825");
     await w.find("[data-action='probe-paper']").trigger("click");
     await flushPromises();
