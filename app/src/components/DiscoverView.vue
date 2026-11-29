@@ -5,6 +5,7 @@
 // the import dialog already runs (probe → download → register).
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { trace } from "../lib/frontendLog";
+import { useLlmConfig } from "../composables/useLlmConfig";
 import {
   BILIBILI_ORDERS,
   bilibiliThumb,
@@ -62,6 +63,10 @@ const SOURCES_KEY = "matrixstudy.discover.sources";
 const TRANSLATE_KEY = "matrixstudy.discover.translate";
 /** Passages per request: short enough that a reasoning model still answers. */
 const TRANSLATE_BATCH = 10;
+/** Abstracts per request once the model answers without thinking (measured: 3 in one request ≈ 1 alone). */
+const ABSTRACT_BATCH = 3;
+/** Requests in flight at once for abstracts. */
+const ABSTRACT_CONCURRENCY = 3;
 /** Counts CJK characters (the Chinese part of a bilingual line). */
 const cjkCount = (text: string) => text.match(/[\u3400-\u9fff\uf900-\ufaff]/g)?.length ?? 0;
 /** A passage that already reads as Chinese: a third of its letters are CJK. */
@@ -83,6 +88,10 @@ const zh = ref<
 >({});
 const translating = ref(false);
 const translate = ref(localStorage.getItem(TRANSLATE_KEY) === "1");
+const llm = useLlmConfig();
+function currentModelName(): string {
+  return llm.config.value?.model ?? "";
+}
 const total = ref(0);
 const loading = ref(false);
 const loaded = ref(false);
@@ -224,13 +233,28 @@ async function translateListing(list: FeedPaper[]) {
         trace(`translate listing batch failed: ${message(e)}`);
       }
     }
-    for (const { paper } of abstracts) {
-      try {
-        apply([paper.abstract], [{ paper, field: "abstract" }], await translateMany([paper.abstract]));
-      } catch (e) {
-        trace(`translate listing abstract failed: ${message(e)}`);
-      }
+    // Abstracts used to go one per request; GLM/DeepSeek answer without
+    // thinking, so a few travel together and several requests run at once.
+    // The thinking-model case (MiniMax) keeps one per request: its budget is
+    // spent on reasoning and a long request comes back with no text at all.
+    const thinkingModel = /minimax/i.test(currentModelName());
+    const groups: FeedPaper[][] = [];
+    for (let i = 0; i < abstracts.length; i += thinkingModel ? 1 : ABSTRACT_BATCH) {
+      groups.push(abstracts.slice(i, i + (thinkingModel ? 1 : ABSTRACT_BATCH)).map((a) => a.paper));
     }
+    let next = 0;
+    const worker = async () => {
+      while (next < groups.length) {
+        const group = groups[next++];
+        const texts = group.map((paper) => paper.abstract);
+        try {
+          apply(texts, group.map((paper) => ({ paper, field: "abstract" as const })), await translateMany(texts));
+        } catch (e) {
+          trace(`translate listing abstract failed: ${message(e)}`);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(ABSTRACT_CONCURRENCY, groups.length) }, worker));
   } finally {
     translating.value = false;
     trace(`translate listing: done, ${Object.values(zh.value).filter((z) => z.abstract).length} abstracts shown`);
