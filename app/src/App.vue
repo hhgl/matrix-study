@@ -148,11 +148,6 @@ async function onPaperImported(course: Course) {
   await onCourseAdded(course);
   closePapers();
 }
-/** Opening an already-imported paper from the list: same thing, minus the import. */
-function openLibraryPaper(course: Course) {
-  void onCourseAdded(course);
-  closePapers();
-}
 
 /**
  * The course column (alphaXiv-style list of my courses). It stays open across
@@ -1238,14 +1233,6 @@ async function reloadLlm() {
       <span v-if="linkage.followMode" class="badge follow-on">跟随模式</span>
       <span v-else class="badge follow-off">已暂停跟随</span>
       <button
-        class="discover-btn"
-        :class="{ on: onPapers }"
-        title="论文：探索 arXiv、我导入的论文"
-        data-action="toggle-papers"
-        :aria-pressed="onPapers"
-        @click="onPapers ? closePapers() : openPapers()"
-      >📄 论文</button>
-      <button
         v-if="canAutoChapters && !chapterJob"
         class="chapter-auto-btn"
         title="按转写稿（或画面）自动生成章节目录"
@@ -1299,7 +1286,6 @@ async function reloadLlm() {
         :visible="onPapers"
         @close="closePapers"
         @imported="onPaperImported"
-        @open="openLibraryPaper"
       />
 
       <div
@@ -1828,24 +1814,7 @@ body,
   min-height: 0;
   min-width: 0;
   position: relative; /* anchor for the floating center-restore strip */
-}
-.discover-btn {
-  flex: 0 0 auto;
-  height: 26px;
-  padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--fg-dim);
-  cursor: pointer;
-}
-.discover-btn:hover,
-.discover-btn.on {
-  color: var(--fg);
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-.panes {
+}.panes {
   position: relative;
   flex: 1;
   display: flex;

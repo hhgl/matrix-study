@@ -53,25 +53,26 @@ describe("LibraryPanel", () => {
     );
   });
 
-  it("lists the courses only (papers have their own page) and marks the active one", async () => {
+  it("groups courses and papers in one column and marks the active one", async () => {
     const store = useCoursesStore();
     await store.load();
     const w = mountPanel();
     await flushPromises();
-    const groups = w.findAll(".group").map((g) => g.text());
-    expect(groups).toEqual(["课程"]);
-    const ids = w.findAll("[data-course-id]").map((b) => b.attributes("data-course-id"));
-    expect(ids).toEqual(["matrix", "ocw"]);
-    expect(w.find('[data-course-id="paper-mistral"]').exists()).toBe(false);
+    expect(w.findAll(".group").map((g) => g.text())).toEqual(["课程", "论文"]);
+    expect(w.findAll('[data-kind="course"]').map((b) => b.attributes("data-course-id"))).toEqual(["matrix", "ocw"]);
+    // papers follow, newest import first
+    expect(w.findAll('[data-kind="paper"]').map((b) => b.attributes("data-course-id"))).toEqual(["paper-attn", "paper-mistral"]);
     const active = w.find('[data-course-id="matrix"]');
     expect(active.classes()).toContain("active");
     expect(active.attributes("aria-current")).toBe("page");
     expect(active.text()).toContain("当前");
-    // the active course cannot be removed; the others can
+    // the active entry cannot be removed; the others can
     expect(active.find('[data-action="remove-course"]').exists()).toBe(false);
     expect(w.find('[data-course-id="ocw"] [data-action="remove-course"]').exists()).toBe(true);
-    // status lines come from the backend probe
+    expect(w.find('[data-course-id="paper-attn"] [data-action="remove-course"]').exists()).toBe(true);
+    // status lines come from the backend probe; a paper shows its page count
     expect(active.text()).toContain("16 集 · 字幕 17 · 教材 ✓");
+    expect(w.find('[data-course-id="paper-mistral"]').text()).toContain("9 页 · 论文 ✓");
   });
 
   it("switches course on click and emits switched", async () => {
@@ -116,21 +117,24 @@ describe("LibraryPanel", () => {
     expect(w.findAll('[data-course-id]').map((b) => b.attributes("data-course-id"))).toEqual(["ocw"]);
     await w.find('[data-role="library-filter"]').setValue("矩阵");
     expect(w.findAll('[data-course-id]').map((b) => b.attributes("data-course-id"))).toEqual(["matrix"]);
+    await w.find('[data-role="library-filter"]').setValue("attention");
+    expect(w.findAll('[data-course-id]').map((b) => b.attributes("data-course-id"))).toEqual(["paper-attn"]);
     await w.find('[data-role="library-filter"]').setValue("nothing-here");
     expect(w.find('[data-role="library-empty"]').text()).toContain("没有匹配");
   });
 
-  it("forwards add / papers / close — one door to the papers page", async () => {
+  it("forwards add / add-paper / discover / close", async () => {
     const store = useCoursesStore();
     await store.load();
     const w = mountPanel();
-    expect(w.find('[data-action="library-add-paper"]').exists()).toBe(false);
-    expect(w.find('[data-action="library-discover"]').exists()).toBe(false);
+    expect(w.find('[data-action="library-papers"]').exists()).toBe(false);
     await w.find('[data-action="library-add-course"]').trigger("click");
-    await w.find('[data-action="library-papers"]').trigger("click");
+    await w.find('[data-action="library-add-paper"]').trigger("click");
+    await w.find('[data-action="library-discover"]').trigger("click");
     await w.find('[data-action="collapse-library"]').trigger("click");
     expect(w.emitted("add")).toHaveLength(1);
-    expect(w.emitted("papers")).toHaveLength(1);
+    expect(w.emitted("add-paper")).toHaveLength(1);
+    expect(w.emitted("discover")).toHaveLength(1);
     expect(w.emitted("close")).toHaveLength(1);
   });
 

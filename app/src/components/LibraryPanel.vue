@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // alphaXiv-style course column: every course in one list with a status line
 // and a one-click switch. Sits to the right of the icon rail and collapses
-// when the user wants the whole width. Papers live on the papers page.
+// when the user wants the whole width. Papers are listed here too, under 课程,
+// so this one column is the only place that holds the library.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { courseStatuses, type Course, type CourseStatus } from "../api";
 import { useCoursesStore } from "../stores/courses";
@@ -11,7 +12,8 @@ const emit = defineEmits<{
   (event: "close"): void;
   (event: "switched"): void;
   (event: "add"): void;
-  (event: "papers"): void;
+  (event: "add-paper"): void;
+  (event: "discover"): void;
 }>();
 
 const store = useCoursesStore();
@@ -20,15 +22,14 @@ const busyId = ref("");
 const removingId = ref("");
 const query = ref("");
 
-const shown = computed(() => {
+function matches(course: Course): boolean {
   const q = query.value.trim().toLowerCase();
-  return store.courses.filter(
-    (course) =>
-      (course.kind ?? "") !== "paper" &&
-      (!q || course.title.toLowerCase().includes(q) || (course.instructor ?? "").toLowerCase().includes(q)),
-  );
-});
-const empty = computed(() => !shown.value.length);
+  return !q || course.title.toLowerCase().includes(q) || (course.instructor ?? "").toLowerCase().includes(q);
+}
+const isPaper = (course: Course) => (course.kind ?? "") === "paper";
+const courses = computed(() => store.courses.filter((c) => !isPaper(c) && matches(c)));
+const papers = computed(() => store.courses.filter((c) => isPaper(c) && matches(c)).reverse());
+const empty = computed(() => !courses.value.length && !papers.value.length);
 
 /** Badges are optional: a failed probe must not block switching courses. */
 async function loadStatuses() {
@@ -43,6 +44,8 @@ async function loadStatuses() {
 function statusLine(id: string): string {
   const status = statuses.value[id];
   if (!status) return "";
+  const pages = status.textbookPages ?? 0;
+  if (pages && status.videos === 0) return `${pages} 页 · 论文 ✓`;
   if (!status.hasIndex && status.videos === 0) return "空目录";
   const parts = [`${status.videos} 集`];
   if (status.transcripts > 0) parts.push(`字幕 ${status.transcripts}`);
@@ -95,17 +98,17 @@ onMounted(() => {
 });
 onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 
-defineExpose({ shown, statuses, query, pick, remove });
+defineExpose({ courses, papers, statuses, query, pick, remove });
 </script>
 
 <template>
-  <aside v-show="open" class="library" data-role="library-panel" aria-label="我的课程">
+  <aside v-show="open" class="library" data-role="library-panel" aria-label="我的课程与论文">
     <div class="head">
       <input
         v-model="query"
         type="search"
         spellcheck="false"
-        placeholder="筛选课程"
+        placeholder="筛选课程 / 论文"
         aria-label="筛选课程"
         data-role="library-filter"
       />
@@ -118,8 +121,11 @@ defineExpose({ shown, statuses, query, pick, remove });
       <button type="button" class="primary" data-action="library-add-course" @click="emit('add')">
         ＋ 添加课程
       </button>
-      <button type="button" class="ghost" data-action="library-papers" @click="emit('papers')">
-        📄 论文
+      <button type="button" class="ghost" data-action="library-add-paper" @click="emit('add-paper')">
+        📄 添加论文
+      </button>
+      <button type="button" class="ghost" data-action="library-discover" @click="emit('discover')">
+        ⌕ 探索
       </button>
     </div>
 
@@ -128,7 +134,7 @@ defineExpose({ shown, statuses, query, pick, remove });
     <nav class="list" data-role="library-list">
       <p class="group">课程</p>
       <button
-        v-for="course in shown"
+        v-for="course in courses"
         :key="course.id"
         type="button"
         class="item"
@@ -156,8 +162,38 @@ defineExpose({ shown, statuses, query, pick, remove });
         <span v-else class="now">当前</span>
       </button>
 
+      <p class="group">论文</p>
+      <button
+        v-for="course in papers"
+        :key="course.id"
+        type="button"
+        class="item"
+        :class="{ active: course.id === store.activeCourseId, busy: busyId === course.id }"
+        :data-course-id="course.id"
+        data-kind="paper"
+        :aria-current="course.id === store.activeCourseId ? 'page' : undefined"
+        @click="pick(course)"
+      >
+        <span class="glyph">📄</span>
+        <span class="text">
+          <span class="title">{{ course.title }}</span>
+          <span v-if="course.instructor" class="sub">{{ course.instructor }}</span>
+          <span v-if="statusLine(course.id)" class="sub status">{{ statusLine(course.id) }}</span>
+        </span>
+        <span
+          v-if="course.id !== store.activeCourseId"
+          class="x"
+          role="button"
+          title="从列表移除"
+          data-action="remove-course"
+          :data-course-remove="course.id"
+          @click.stop="remove(course)"
+        >×</span>
+        <span v-else class="now">当前</span>
+      </button>
+
       <p v-if="empty" class="empty" data-role="library-empty">
-        {{ query.trim() ? "没有匹配的课程。" : "还没有课程。" }}
+        {{ query.trim() ? "没有匹配的课程或论文。" : "还没有课程。点「＋ 添加课程」开始。" }}
       </p>
     </nav>
   </aside>
