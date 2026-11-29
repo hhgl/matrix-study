@@ -476,6 +476,22 @@ pub async fn stream_chat(
     input: &ChatInput,
 ) -> Result<impl futures_util::Stream<Item = Result<SseEvent, String>>, String> {
     let body = build_request_body(&ep.model, &ep.system, input, ep.vision)?;
+    stream_chat_with_body(ep, body, 8192).await
+}
+
+/// Streams a reply for a request body built by the caller (a translation
+/// batch, say) with its own `max_tokens`. One-shot helpers turn thinking off
+/// where the provider allows it; the body's `stream` flag must already be set.
+pub async fn stream_chat_with_body(
+    ep: &ChatEndpoint,
+    mut body: Value,
+    max_tokens: u32,
+) -> Result<impl futures_util::Stream<Item = Result<SseEvent, String>>, String> {
+    body["max_tokens"] = json!(max_tokens);
+    body["stream"] = json!(true);
+    if allows_disabled_thinking(&ep.model) {
+        body["thinking"] = json!({ "type": "disabled" });
+    }
     let url = format!("{}/v1/messages", ep.base_url.trim_end_matches('/'));
 
     // No overall request timeout: a step-by-step derivation can legitimately

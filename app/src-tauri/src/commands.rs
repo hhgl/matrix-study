@@ -2160,6 +2160,34 @@ pub async fn translate_many(
     state.translate_many(&texts).await
 }
 
+/// A finished line of [`translate_document`]: `index` points at the request's
+/// `texts`, `text` is the Chinese. Lines arrive while the request is still
+/// running, in the order the model finished them.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct TranslatedLine {
+    pub index: usize,
+    pub text: String,
+}
+
+/// Streaming translation for a whole document: the untranslated passages are
+/// sent in slices and every line the model finishes is emitted on
+/// `translate://line` (payload [`TranslatedLine`]) as soon as it is done, so
+/// the reader can show paragraphs progressively. The promise resolves with the
+/// complete result (cached lines included) once every slice is finished.
+#[tauri::command]
+pub async fn translate_document(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    texts: Vec<String>,
+) -> Result<Vec<Option<String>>, String> {
+    let app = app.clone();
+    state
+        .translate_many_streaming(&texts, move |index, text| {
+            let _ = app.emit("translate://line", TranslatedLine { index, text });
+        })
+        .await
+}
+
 #[tauri::command]
 pub fn list_highlights(
     state: tauri::State<'_, AppState>,

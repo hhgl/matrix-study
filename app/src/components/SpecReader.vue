@@ -4,8 +4,9 @@
 // so the tree's clause number ("5.2.2") is matched against headings whose text
 // starts with that number — no extra mapping file needed. The spec's own
 // printed page numbers are shown in the toolbar because a docx has no pages.
-import { nextTick, ref, watch } from "vue";
-import { specHtml } from "../api";
+import { nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { onTranslatedLine, specHtml, translateDocument } from "../api";
+import { trace } from "../lib/frontendLog";
 import { resolveSpecMedia } from "../lib/specMedia";
 import { stripDocumentChrome } from "../lib/sanitizeHtml";
 import { structureSpec } from "../lib/specLayout";
@@ -24,6 +25,153 @@ const root = ref<HTMLElement | null>(null);
 const html = ref("");
 const error = ref("");
 const loading = ref(false);
+
+/**
+ * Line-by-line translation: the prose blocks the reader can see are sent in
+ * slices, and each finished line is dropped under its paragraph as soon as
+ * the model writes it (streamed, not waited for). Lines are cached in the
+ * backend by source text, so reopening the same document shows them at once
+ * and only never-seen paragraphs are requested again.
+ */
+const TRANSLATE_KEY = "matrixstudy.spec.translate";
+const SLICE_CHARS = 1800;
+const translate = ref(localStorage.getItem(TRANSLATE_KEY) === "1");
+const translating = ref(false);
+const translatedCount = ref(0);
+/** Chinese per prose index, written straight into the DOM so `html` stays the pandoc source. */
+const shown = new Map<number, string>();
+let stopLines: (() => void) | null = null;
+let translateRun = 0;
+
+function setTranslate(next: boolean) {
+  translate.value = next;
+  localStorage.setItem(TRANSLATE_KEY, next ? "1" : "0");
+  if (next) {
+    void translateVisible();
+  } else {
+    translateRun++;
+    stopLines?.();
+    stopLines = null;
+    translating.value = false;
+    root.value?.querySelectorAll<HTMLElement>("[data-prose] .zh-line").forEach((el) => el.remove());
+  }
+}
+
+/** Puts a Chinese line under its paragraph (or replaces the one already there). */
+function showLine(index: number, text: string) {
+  shown.set(index, text);
+  const host = root.value?.querySelector<HTMLElement>(`[data-prose="${index}"]`);
+  if (!host) return;
+  let line = host.querySelector<HTMLElement>(":scope > .zh-line");
+  if (!line) {
+    line = document.createElement("span");
+    line.className = "zh-line";
+    line.dataset.role = "zh-line";
+    host.appendChild(line);
+  }
+  line.textContent = text;
+}
+
+/** Slices the visible prose blocks by character budget, skipping ones already shown. */
+/** Address blocks, version lines, reference numbers and trademarks: translating them is noise. */
+const NOT_PROSE =
+  /^\s*(\d+(\.\d+)*\s*$|\d+\s+3GPP|3GPP|ETSI|GSM|UMTS|LTE|\(Release|Tel\.|Fax|http|www\.|Post address|support office)/i;
+/** A line is prose when it has a verb-sized run of words, not a label or an address. */
+function isProse(text: string): boolean {
+  const t = text.replace(/\s+/g, " ").trim();
+  if (t.length < 25) return false;
+  if (NOT_PROSE.test(t)) return false;
+  const letters = t.replace(/[^A-Za-z]/g, "");
+  return letters.length >= 20;
+}
+
+/** One paragraph to translate: its prose index (where the Chinese goes) and its English source. */
+interface PendingProse {
+  index: number;
+  source: string;
+}
+
+function pendingSlices(): PendingProse[][] {
+  const blocks = Array.from(root.value?.querySelectorAll<HTMLElement>("[data-prose]") ?? []);
+  const slices: PendingProse[][] = [];
+  let current: PendingProse[] = [];
+  let chars = 0;
+  for (const block of blocks) {
+    const source = block.dataset.source ?? "";
+    const index = Number(block.dataset.prose);
+    if (!isProse(source) || shown.has(index) || !nearViewport(block)) continue;
+    if (current.length && chars + source.length > SLICE_CHARS) {
+      slices.push(current);
+      current = [];
+      chars = 0;
+    }
+    current.push({ index, source });
+    chars += source.length;
+  }
+  if (current.length) slices.push(current);
+  return slices;
+}
+
+/** Only what is on screen (plus a screen of margin) is translated; scrolling brings the next batch. */
+function nearViewport(el: HTMLElement): boolean {
+  const host = root.value?.getBoundingClientRect();
+  const rect = el.getBoundingClientRect();
+  if (!host) return true;
+  // jsdom (tests) has no layout: every rect is 0×0 and would fail the overlap test
+  if (rect.width === 0 && rect.height === 0 && host.width === 0 && host.height === 0) return true;
+  const margin = host.height;
+  return rect.bottom >= host.top - margin && rect.top <= host.bottom + margin;
+}
+
+let scrollTimer: ReturnType<typeof setTimeout> | null = null;
+function onScroll() {
+  if (!translate.value || translating.value) return;
+  if (scrollTimer) clearTimeout(scrollTimer);
+  scrollTimer = setTimeout(() => void translateVisible(), 300);
+}
+
+async function translateVisible() {
+  if (!translate.value || translating.value) return;
+  const run = ++translateRun;
+  translating.value = true;
+  try {
+    let slices = pendingSlices();
+    let guard = 0;
+    while (slices.length && guard++ < 2000) {
+      for (const slice of slices) {
+        if (run !== translateRun) return;
+        // the stream reports `index` into THIS request: the slice knows which prose block each line belongs to
+        const indices = slice.map((item) => item.index);
+        const texts = slice.map((item) => item.source);
+        stopLines?.();
+        const unlisten = await onTranslatedLine((line) => {
+          const prose = indices[line.index];
+          if (prose !== undefined) showLine(prose, line.text);
+        });
+        stopLines = unlisten;
+        try {
+          const result = await translateDocument(texts);
+          if (run !== translateRun) return;
+          // lines that were served from the cache arrive only in the result
+          result.forEach((text, i) => {
+            if (text && !shown.has(indices[i])) showLine(indices[i], text);
+          });
+          translatedCount.value = root.value?.querySelectorAll('[data-role="zh-line"]').length ?? shown.size;
+        } finally {
+          unlisten();
+          if (stopLines === unlisten) stopLines = null;
+        }
+      }
+      // stop after this screen: the backend already served the cached lines and streamed the new ones.
+      // A paragraph that still has no line was refused by the model (or cut off): do not ask again this pass.
+      slices = [];
+    }
+  } catch (e) {
+    trace(`spec translate failed: ${e instanceof Error ? e.message : String(e)}`);
+  } finally {
+    if (run === translateRun) translating.value = false;
+  }
+}
 
 async function load() {
   if (!props.courseId) return;
@@ -55,6 +203,9 @@ async function load() {
   });
   emit("loaded", root.value?.querySelectorAll(".clause-heading").length ?? 0);
   if (props.anchor) await scrollTo(props.anchor);
+  shown.clear();
+  translatedCount.value = 0;
+  if (translate.value) void translateVisible();
 }
 
 /** Finds the heading element for a clause number or exact title. */
@@ -94,6 +245,10 @@ async function scrollTo(anchor: string) {
   el.classList.add("flash");
 }
 
+onBeforeUnmount(() => {
+  translateRun++;
+  stopLines?.();
+});
 watch(() => props.courseId, load, { immediate: true });
 watch(
   () => props.anchor,
@@ -102,15 +257,25 @@ watch(
   },
 );
 
-defineExpose({ load, scrollTo, headingFor });
+defineExpose({ load, scrollTo, headingFor, translate, translating, translatedCount, setTranslate });
 </script>
 
 <template>
-  <div ref="root" class="spec-reader" data-role="spec-reader">
+  <div ref="root" class="spec-reader" data-role="spec-reader" @scroll.passive="onScroll">
     <p v-if="loading" class="state" data-role="spec-loading">正在打开规范…</p>
     <p v-else-if="error" class="state error" data-role="spec-error">{{ error }}</p>
     <!-- eslint-disable-next-line vue/no-v-html -- the HTML is produced locally by pandoc from the spec docx -->
     <article v-else class="doc" data-role="spec-doc" v-html="html" />
+    <button
+      v-if="!loading && !error"
+      type="button"
+      class="translate-toggle"
+      :class="{ on: translate }"
+      data-action="toggle-spec-translate"
+      :aria-pressed="translate"
+      :title="translate ? '关闭逐段翻译' : '逐段翻译成中文（译过的会保存）'"
+      @click="setTranslate(!translate)"
+    >{{ translate ? (translating ? `翻译中 ${translatedCount}` : `已译 ${translatedCount}`) : "译" }}</button>
   </div>
 </template>
 
@@ -128,6 +293,37 @@ defineExpose({ load, scrollTo, headingFor });
   font-size: 14px;
   line-height: 1.45;
   scroll-behavior: smooth;
+}
+.translate-toggle {
+  position: sticky;
+  bottom: 16px;
+  margin-left: calc(100% - 56px);
+  margin-bottom: -40px;
+  z-index: 4;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg-elev);
+  color: var(--fg-dim);
+  font-size: 13px;
+  cursor: pointer;
+}
+.translate-toggle.on {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.doc :deep([data-prose] > .zh-line) {
+  display: block;
+  margin-top: 3px;
+  color: var(--fg-dim);
+  font-family: "PingFang SC", "Hiragino Sans GB", "Songti SC", "Noto Serif CJK SC", serif;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.doc :deep([data-prose] > .zh-line::before) {
+  content: "译 ";
+  opacity: 0.6;
 }
 .state {
   margin: 40px auto;

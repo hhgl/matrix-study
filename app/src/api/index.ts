@@ -916,6 +916,28 @@ export function translateMany(texts: string[]): Promise<Array<string | null>> {
   return invoke<Array<string | null>>("translate_many", { texts });
 }
 
+/** A finished line of [`translateDocument`]: `index` into the request's `texts`. */
+export interface TranslatedLine {
+  index: number;
+  text: string;
+}
+
+/**
+ * Translates a whole document progressively: untranslated passages go out in
+ * slices and every line the model finishes is emitted on `translate://line`
+ * while the request is still running (listen with [`onTranslatedLine`]). The
+ * promise resolves with the complete result — cached lines included — when
+ * every slice is done. Chinese/too-short entries are null.
+ */
+export function translateDocument(texts: string[]): Promise<Array<string | null>> {
+  return invoke<Array<string | null>>("translate_document", { texts });
+}
+
+/** Subscribes to finished lines of a running [`translateDocument`]. */
+export function onTranslatedLine(handler: (line: TranslatedLine) => void): Promise<UnlistenFn> {
+  return listen<TranslatedLine>("translate://line", (event) => handler(event.payload));
+}
+
 export function deleteHighlight(id: string): Promise<boolean> {
   return invoke<boolean>("delete_highlight", { id });
 }

@@ -4,12 +4,16 @@ import SpecReader from "./SpecReader.vue";
 
 const specHtml = vi.fn();
 const resolveAsset = vi.fn();
+const translateDocument = vi.fn();
+const onTranslatedLine = vi.fn();
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return {
     ...actual,
     specHtml: (...a: unknown[]) => specHtml(...a),
     resolveAsset: (...a: unknown[]) => resolveAsset(...a),
+    translateDocument: (...a: unknown[]) => translateDocument(...a),
+    onTranslatedLine: (...a: unknown[]) => onTranslatedLine(...a),
   };
 });
 
@@ -38,6 +42,9 @@ describe("SpecReader", () => {
     resolveAsset.mockReset().mockImplementation(async (_kind: string, path: string) => `asset://localhost/${encodeURIComponent(path)}`);
     // jsdom has no layout: scrollIntoView is a no-op we can observe
     Element.prototype.scrollIntoView = vi.fn();
+    localStorage.removeItem("matrixstudy.spec.translate");
+    translateDocument.mockReset();
+    onTranslatedLine.mockReset().mockResolvedValue(() => undefined);
   });
 
   it("points the extracted pictures at the asset protocol", async () => {
@@ -115,6 +122,52 @@ describe("SpecReader", () => {
     await flushPromises();
     expect(w.find('[data-role="spec-error"]').text()).toContain("缺少 data/spec.html");
     expect(w.find('[data-role="spec-doc"]').exists()).toBe(false);
+  });
+
+  it("keeps translation off until the reader asks for it", async () => {
+    const w = mountReader();
+    await flushPromises();
+    expect(translateDocument).not.toHaveBeenCalled();
+    expect(w.find('[data-role="zh-line"]').exists()).toBe(false);
+    expect(w.find('[data-action="toggle-spec-translate"]').attributes("aria-pressed")).toBe("false");
+  });
+
+  it("streams each translated line under its paragraph as it arrives", async () => {
+    let emit: ((line: { index: number; text: string }) => void) | null = null;
+    onTranslatedLine.mockImplementation(async (handler: (line: { index: number; text: string }) => void) => {
+      emit = handler;
+      return () => undefined;
+    });
+    translateDocument.mockImplementation(async (_texts: string[]) => {
+      // the model finished line 1 first; line 0 comes later
+      emit?.({ index: 1, text: "架构。" });
+      emit?.({ index: 0, text: "本文件规定了 NR RRC 协议。" });
+      return ["本文件规定了 NR RRC 协议。", "架构。"];
+    });
+    const w = mountReader();
+    await flushPromises();
+    await w.find('[data-action="toggle-spec-translate"]').trigger("click");
+    await flushPromises();
+    const lines = w.findAll('[data-role="zh-line"]');
+    expect(lines.map((l) => l.text())).toContain("本文件规定了 NR RRC 协议。");
+    // the Chinese sits under the English paragraph it translates
+    const scope = w.find('[data-prose="0"]');
+    expect(scope.text()).toContain("The present document specifies");
+    expect(scope.find('[data-role="zh-line"]').text()).toBe("本文件规定了 NR RRC 协议。");
+    expect(w.find('[data-action="toggle-spec-translate"]').text()).toContain("已译");
+    // the document was sent in one request, with the paragraph text only
+    expect(translateDocument.mock.calls[0][0]).toContain("The present document specifies the NR RRC protocol.");
+  });
+
+  it("turns translation off and remembers the choice", async () => {
+    localStorage.setItem("matrixstudy.spec.translate", "1");
+    translateDocument.mockResolvedValue(["本文件规定了 NR RRC 协议。", "架构。"]);
+    const w = mountReader();
+    await flushPromises();
+    expect(w.findAll('[data-role="zh-line"]').length).toBeGreaterThan(0);
+    await w.find('[data-action="toggle-spec-translate"]').trigger("click");
+    expect(w.findAll('[data-role="zh-line"]').length).toBe(0);
+    expect(localStorage.getItem("matrixstudy.spec.translate")).toBe("0");
   });
 
   it("re-reads the document when the course changes", async () => {

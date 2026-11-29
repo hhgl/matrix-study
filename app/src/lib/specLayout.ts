@@ -26,12 +26,64 @@ const NOTE = /^NOTE(?:\s\d+)?:\s*(.*)$/;
 const FRONT_MATTER_TITLES = new Set(["contents", "foreword", "copyright notification"]);
 
 /** Collapses whitespace and strips tags; `&gt;` is kept so STEP can see it. */
+/** Prose block counter: gives every translatable block a stable index within the document. */
+let proseCounter = 0;
+
+/**
+ * Marks a prose element as translatable: `data-prose="<index>"` plus the
+ * plain text in `data-source`, so the reader can batch the sources without
+ * scraping the DOM and later drop the Chinese into the element.
+ */
+function markProse(tag: string, attrs: string, inner: string): string {
+  if (!proseMarking) return `<${tag}${attrs}>${inner}</${tag}>`;
+  const index = proseCounter++;
+  return `<${tag}${attrs} data-prose="${index}" data-source="${escapeAttr(plain(inner))}">${inner}</${tag}>`;
+}
+
+function escapeAttr(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+}
+
+/** Resets the prose counter (one document at a time). */
+export function resetProseCounter(): void {
+  proseCounter = 0;
+}
+
+function decodeEntities(text: string): string {
+  // the source text is compared with what the reader shows and sent to the model: it must be the characters,
+  // not pandoc's `&gt;`/`&amp;`/`&#x2115;` spellings of them
+  return text
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec: string) => String.fromCodePoint(Number(dec)))
+    .replace(/&gt;/g, ">")
+    .replace(/&lt;/g, "<")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&");
+}
+
 function plain(html: string): string {
-  return html
-    .replace(/<br\s*\/?>/gi, " ")
-    .replace(/<[^>]+>/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  return decodeEntities(
+    html
+      .replace(/<br\s*\/?>/gi, " ")
+      .replace(/<[^>]+>/g, "")
+      .replace(/\s+/g, " ")
+      .trim(),
+  );
+}
+
+/** While set, `markProse` leaves paragraphs unmarked: the title page is never translated. */
+let proseMarking = true;
+
+/** Body HTML with the same formatting as `structureBody` but without prose indices: used for the title page. */
+function plainBody(html: string): string {
+  proseMarking = false;
+  try {
+    return structureBody(html);
+  } finally {
+    proseMarking = true;
+  }
 }
 
 /** Splits the document into top-level blocks: a heading and everything up to the next heading of any level. */
@@ -89,6 +141,8 @@ function clauseNumber(block: Block): string | null {
  * - "where:" / "x the first digit:" definition runs become a definition list.
  */
 export function structureBody(body: string): string {
+  // the counter is reset per document (structureSpec), not per clause: structureSpec calls
+  // this once per clause section and a reset here would restart every clause at index 0
   const out: string[] = [];
   const paragraphs = body.split(/(?=<p[\s>])/);
   let list: { kind: "steps" | "bullets"; items: string[] } | null = null;
@@ -220,7 +274,7 @@ export function structureBody(body: string): string {
       definitionsOpen = false;
       definitions = null;
     }
-    out.push(raw);
+    out.push(markProse("p", open[1], inner));
   }
   if (definitionsOpen) out.push(`</dl>`);
   flushAll();
@@ -234,6 +288,7 @@ export function structureBody(body: string): string {
  */
 export function structureSpec(html: string): string {
   if (!html) return html;
+  resetProseCounter();
   const { before, blocks } = parseBlocks(html);
   if (!blocks.length) return html;
   // Everything before clause 1 is front matter: the title page (pandoc's
@@ -245,7 +300,13 @@ export function structureSpec(html: string): string {
   const cover = contents ? blocks.slice(0, contentsIndex) : [];
   const coverHtml =
     before +
-    cover.map((b) => `<${b.level === 7 ? "p" : `h${b.level}`}${b.attrs}>${b.inner}</${b.level === 7 ? "p" : `h${b.level}`}>${structureBody(b.body)}`).join("");
+    cover
+      .map((b) => {
+        const tag = b.level === 7 ? "p" : `h${b.level}`;
+        const own = b.level === 7 ? markProse(tag, b.attrs, b.inner) : `<${tag}${b.attrs}>${b.inner}</${tag}>`;
+        return `${own}${plainBody(b.body)}`;
+      })
+      .join("");
   const toc = contents
     ? contents.body.replace(
         /<p>([\s\S]*?)\s*<a href="([^"]*)">(\d+)<\/a><\/p>/g,

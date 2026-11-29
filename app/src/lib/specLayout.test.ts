@@ -1,9 +1,15 @@
-import { describe, expect, it } from "vitest";
-import { structureBody, structureSpec } from "./specLayout";
+import { beforeEach, describe, expect, it } from "vitest";
+import { resetProseCounter, structureBody, structureSpec } from "./specLayout";
 
 const count = (html: string, needle: string) => html.split(needle).length - 1;
 /** The fixture is multi-line: compare structure across the newlines it keeps. */
-const squeeze = (html: string) => html.replace(/\s*\n\s*/g, "");
+
+/** A prose paragraph as structureBody now emits it (translation marker + source text). */
+beforeEach(() => resetProseCounter());
+
+function prose(index: number, text: string, inner = text, extra = ""): string {
+  return `<p${extra} data-prose="${index}" data-source="${text}">${inner}</p>`;
+}
 
 describe("structureBody", () => {
   it("turns '1> …' procedural steps into a numbered list that keeps its own numbers", () => {
@@ -14,7 +20,7 @@ describe("structureBody", () => {
     expect(out).toContain('<li class="step" data-step="1"><span class="step-n">1&gt;</span> if the timer is running:</li>');
     expect(out).toContain('<li class="step" data-step="2"><span class="step-n">2&gt;</span> stop the timer.</li>');
     // the paragraph after the steps leaves the list
-    expect(out).toMatch(/<\/ol><p>Done\.<\/p>$/);
+    expect(out.endsWith(`</ol>${prose(1, "Done.")}`)).toBe(true);
   });
 
   it("turns dash bullets into a list but leaves dashes that are minus signs alone", () => {
@@ -24,16 +30,16 @@ describe("structureBody", () => {
     expect(out).toContain('<ul class="clause-list bullets">');
     expect(count(out, "<li>")).toBe(2);
     expect(out).toContain("<li>the plmn-IdentityList;</li>");
-    expect(out).toContain("<p>-107 dBm is the limit.</p>");
+    expect(out).toContain(prose(1, "-107 dBm is the limit."));
   });
 
   it("wraps a picture and the caption that follows it into a figure", () => {
     const out = structureBody(
       '<p><img src="media/media/image5.png" /></p><p>Figure 4.2.1.2-1: State transitions, including inter-RAT</p><p>Next.</p>',
     );
-    expect(out).toContain('<figure class="spec-figure"><p><img src="media/media/image5.png" /></p>');
+    expect(out).toContain(`<figure class="spec-figure">${prose(0, "", '<img src="media/media/image5.png" />')}`);
     expect(out).toContain('<figcaption>Figure <span class="caption-no">4.2.1.2-1</span>: State transitions, including inter-RAT</figcaption></figure>');
-    expect(out.endsWith("<p>Next.</p>")).toBe(true);
+    expect(out.endsWith(prose(1, "Next."))).toBe(true);
   });
 
   it("keeps a caption that does not follow a picture as a plain caption line", () => {
@@ -57,7 +63,7 @@ describe("structureBody", () => {
     expect(out).toContain('<p class="version-line">Version 16.22.0</p>');
     expect(out).toContain('<p class="lead-in">where:</p>');
     expect(out).toContain('<dl class="clause-defs"><dt>x</dt><dd>the first digit: <br />1 presented to TSG for information;</dd><dt>y</dt><dd>the second digit: <br />0 increased if a change requiring TSG approval is made;</dd></dl>');
-    expect(out).toContain("<p>This is the end.</p>");
+    expect(out).toContain(prose(0, "This is the end."));
   });
 
   it("turns 'Term: definition' paragraphs into a terms list", () => {
@@ -65,7 +71,7 @@ describe("structureBody", () => {
       "<p><strong>PLMN:</strong> a Public Land Mobile Network.</p><p><strong>SRB:</strong> a signalling radio bearer.</p><p>Not a term.</p>",
     );
     expect(out).toContain('<dl class="clause-defs terms"><dt>PLMN</dt><dd>a Public Land Mobile Network.</dd><dt>SRB</dt><dd>a signalling radio bearer.</dd></dl>');
-    expect(out).toContain("<p>Not a term.</p>");
+    expect(out).toContain(prose(0, "Not a term."));
   });
 });
 
@@ -98,15 +104,19 @@ describe("structureSpec", () => {
   it("wraps the Foreword as front matter with its own heading", () => {
     const out = structureSpec(HTML);
     expect(out).toContain('<section class="front-matter foreword"><h1 id="foreword" class="front-heading">Foreword</h1>');
-    expect(squeeze(out)).toContain("<p>This Technical Specification has been produced.</p></section>");
+    // cover lines are a title page, not prose: they carry no index, so the Foreword paragraph is 0
+    expect(out).not.toContain('data-prose="0" data-source="V16.22.0"');
+    expect(out).toContain(prose(0, "This Technical Specification has been produced.") + "</section>");
     // the Foreword's printed TOC line is not repeated inside the section
     expect(out).not.toContain('<section class="front-matter foreword"><h1 id="foreword" class="front-heading">Foreword</h1><p>Foreword');
   });
 
   it("wraps every clause in a section that carries its number, split into number and title", () => {
     const out = structureSpec(HTML);
-    expect(squeeze(out)).toContain(
-      '<section class="clause" data-level="1" data-clause="1"><h1 id="scope" class="clause-heading"><span class="no">1</span> <span class="title">Scope</span></h1><p>The present document specifies the NR RRC protocol.</p></section>',
+    expect(out).toContain(
+      '<section class="clause" data-level="1" data-clause="1"><h1 id="scope" class="clause-heading"><span class="no">1</span> <span class="title">Scope</span></h1>' +
+        prose(1, "The present document specifies the NR RRC protocol.") +
+        "</section>",
     );
     expect(out).toContain(
       '<section class="clause" data-level="2" data-clause="1.1"><h2 id="rel" class="clause-heading"><span class="no">1.1</span> <span class="title">Relationship to other specifications</span></h2>',

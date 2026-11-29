@@ -56,6 +56,24 @@ fn batch_translation_prompt(items: &[(usize, String)]) -> String {
     prompt
 }
 
+/// Splits a `"3|译文"` line into `(Some(3), Some("译文"))`; a line without a
+/// numeric prefix is `(None, Some(line))`; nothing translatable is `(None, None)`.
+fn split_numbered_line(line: &str) -> (Option<usize>, Option<String>) {
+    let line = line.trim();
+    if line.is_empty() {
+        return (None, None);
+    }
+    match line.split_once('|') {
+        Some((n, t)) if !n.trim().is_empty() && n.trim().chars().all(|c| c.is_ascii_digit()) => {
+            match n.trim().parse::<usize>() {
+                Ok(number) => (Some(number), Some(t.trim().trim_matches('"').trim().to_string())),
+                Err(_) => (None, Some(line.trim_matches('"').trim().to_string())),
+            }
+        }
+        _ => (None, Some(line.trim_matches('"').trim().to_string())),
+    }
+}
+
 pub const SYSTEM_PROMPT_BASE: &str = "回答用中文，推导清晰；若问题超出课程范围或你不确定，明确说明，不要编造。\
 所有数学公式、符号和推导步骤必须用 LaTeX 书写，并用分隔符包裹：行内公式用 $...$，\
 独立成行的公式用 $$...$$。即使是单个符号（如希腊字母、向量、矩阵，例如 $\\alpha$、$\\boldsymbol{x}$）\
@@ -1773,6 +1791,175 @@ impl AppState {
     pub async fn translate_many(&self, texts: &[String]) -> Result<Vec<Option<String>>, String> {
         let endpoint = self.chat_endpoint()?;
         self.translate_many_with(&endpoint, texts).await
+    }
+
+    /// Streaming variant of [`Self::translate_many`]: the untranslated
+    /// passages go out as one request per `TRANSLATE_BATCH` slice (same
+    /// numbering contract as the batch prompt), and every line the model
+    /// finishes is reported through `on_line` as soon as its `N|译文` is
+    /// complete — before the slice is done. Lines are cached exactly like the
+    /// non-streaming path, so a second open of the same document costs
+    /// nothing. Returns the full result in input order.
+    pub async fn translate_many_streaming<F>(
+        &self,
+        texts: &[String],
+        on_line: F,
+    ) -> Result<Vec<Option<String>>, String>
+    where
+        F: Fn(usize, String) + Send,
+    {
+        let endpoint = self.chat_endpoint()?;
+        self.translate_many_streaming_with(&endpoint, texts, on_line).await
+    }
+
+    /// Same as [`Self::translate_many_streaming`] against an explicit endpoint.
+    pub async fn translate_many_streaming_with<F>(
+        &self,
+        endpoint: &ChatEndpoint,
+        texts: &[String],
+        on_line: F,
+    ) -> Result<Vec<Option<String>>, String>
+    where
+        F: Fn(usize, String) + Send,
+    {
+        use crate::llm::{SseEvent, ChatInput};
+        use futures_util::StreamExt;
+
+        if texts.iter().all(|t| t.trim().chars().count() < 2 || crate::text_is_chinese(t.trim())) {
+            return Ok(vec![None; texts.len()]);
+        }
+        let store = self.open_store()?;
+        let mut out: Vec<Option<String>> = vec![None; texts.len()];
+        let mut todo: Vec<(usize, String)> = Vec::new();
+        for (index, text) in texts.iter().enumerate() {
+            let key = crate::derivation::fingerprint(text.trim().as_bytes());
+            if text.trim().chars().count() < 2 || crate::text_is_chinese(text.trim()) {
+                continue;
+            }
+            if let Some(cached) = store.cached_translation(&key)? {
+                out[index] = Some(cached);
+            } else {
+                todo.push((index, text.trim().to_string()));
+            }
+        }
+        if todo.is_empty() {
+            return Ok(out);
+        }
+
+        let mut first_error: Option<String> = None;
+        for chunk in todo.chunks(TRANSLATE_BATCH) {
+            let total_chars: usize = chunk.iter().map(|(_, t)| t.chars().count()).sum();
+            let budget = ((total_chars as u32) * 3 + 1500).clamp(1500, 6000);
+            let body = crate::llm::build_request_body(
+                &endpoint.model,
+                BATCH_TRANSLATE_SYSTEM,
+                &ChatInput {
+                    question: batch_translation_prompt(chunk),
+                    ..Default::default()
+                },
+                endpoint.vision,
+            )?;
+            let started = match crate::llm::stream_chat_with_body(endpoint, body, budget).await {
+                Ok(stream) => stream,
+                Err(e) => {
+                    if first_error.is_none() {
+                        first_error = Some(e);
+                    }
+                    continue;
+                }
+            };
+            let mut stream = std::pin::pin!(started);
+            // Partial "N|译文" accumulator: a line is reported once the next
+            // line starts or the stream ends, so a paragraph appears as soon
+            // as the model finished writing it.
+            let mut buffer = String::new();
+            let mut lines: std::collections::BTreeMap<usize, String> = std::collections::BTreeMap::new();
+            let mut positional: Vec<String> = Vec::new();
+            let mut truncated = false;
+            let mut stream_error: Option<String> = None;
+            while let Some(item) = stream.next().await {
+                match item {
+                    Ok(SseEvent::TextDelta(delta)) => {
+                        buffer.push_str(&delta);
+                        while let Some(newline) = buffer.find('\n') {
+                            let line: String = buffer[..newline].trim().to_string();
+                            buffer.drain(..=newline);
+                            if line.is_empty() {
+                                continue;
+                            }
+                            let (number, text) = split_numbered_line(&line);
+                            match number {
+                                Some(n) => {
+                                    if let Some(text) = text {
+                                        lines.insert(n, text);
+                                    }
+                                }
+                                None => positional.push(line),
+                            }
+                        }
+                    }
+                    Ok(SseEvent::Truncated) => truncated = true,
+                    Ok(SseEvent::Error(msg)) => {
+                        stream_error = Some(msg);
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        stream_error = Some(e);
+                        break;
+                    }
+                }
+            }
+            if !buffer.trim().is_empty() {
+                let line = buffer.trim().to_string();
+                match split_numbered_line(&line) {
+                    (Some(n), Some(text)) => {
+                        lines.insert(n, text);
+                    }
+                    (None, Some(text)) => positional.push(text),
+                    _ => {}
+                }
+            }
+            if let Some(e) = stream_error {
+                if first_error.is_none() {
+                    first_error = Some(e);
+                }
+            }
+            if truncated {
+                if first_error.is_none() {
+                    first_error = Some("模型在翻完这一批之前用完了输出额度（已保留翻完的行）".to_string());
+                }
+            }
+            let resolved: Vec<Option<String>> = if !lines.is_empty() {
+                chunk
+                    .iter()
+                    .enumerate()
+                    .map(|(i, _)| lines.get(&(i + 1)).cloned())
+                    .collect()
+            } else {
+                positional.into_iter().map(Some).collect()
+            };
+            for ((index, source), translated) in chunk.iter().zip(resolved) {
+                let Some(translated) = translated else { continue };
+                if translated.is_empty() {
+                    continue;
+                }
+                store.store_translation(
+                    &crate::derivation::fingerprint(source.as_bytes()),
+                    source,
+                    &translated,
+                    &endpoint.model,
+                )?;
+                out[*index] = Some(translated.clone());
+                on_line(*index, translated);
+            }
+        }
+        if out.iter().all(|t| t.is_none()) {
+            if let Some(e) = first_error {
+                return Err(e);
+            }
+        }
+        Ok(out)
     }
 
     /// Same as [`Self::translate_many`] against an explicit endpoint.
@@ -3531,6 +3718,125 @@ mod tests {
         // only answers once, so reaching it again would fail
         let again = state.translate_many_with(&endpoint, &texts).await.unwrap();
         assert_eq!(again, out);
+    }
+
+    /// One-shot SSE server: writes the given `data:` frames one at a time with
+    /// a flush between them, so a consumer really sees them incrementally.
+    async fn spawn_sse_server(frames: Vec<&'static str>) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            use tokio::io::AsyncBufReadExt;
+            let reader = tokio::io::BufReader::new(&mut socket);
+            let mut lines = reader.lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if line.is_empty() {
+                    break;
+                }
+            }
+            drop(lines);
+            use tokio::io::AsyncWriteExt;
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            for frame in frames {
+                socket.write_all(frame.as_bytes()).await.unwrap();
+                socket.flush().await.unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            let _ = socket.shutdown().await;
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn translate_many_streaming_reports_each_line_as_soon_as_it_is_finished_and_caches_it() {
+        let (_dir, state) = paper_state();
+        let frames = vec![
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":12}}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"1|适用于混合精度的可组合适配器\\n\"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"2|反事实世界模型：会推理\\\"如果\\\" 的 JEPA\\n\"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"3|凯文·李\"}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+        ];
+        let base_url = spawn_sse_server(frames).await;
+        let endpoint = ChatEndpoint {
+            base_url,
+            auth_token: "token".into(),
+            model: "glm-test".into(),
+            system: "system".into(),
+            vision: false,
+        };
+        let texts = vec![
+            "CAMPS: Composable Adapters for Mixed-Precision Solvers".to_string(),
+            "Counterfactual World Models".to_string(),
+            "Kevin Li".to_string(),
+        ];
+        let seen: std::sync::Arc<std::sync::Mutex<Vec<(usize, String)>>> = Default::default();
+        let sink = seen.clone();
+        let out = state
+            .translate_many_streaming_with(&endpoint, &texts, move |index, text| {
+                sink.lock().unwrap().push((index, text));
+            })
+            .await
+            .unwrap();
+        // the last line arrives without a trailing newline and is still picked up
+        assert_eq!(
+            out,
+            vec![
+                Some("适用于混合精度的可组合适配器".to_string()),
+                Some("反事实世界模型：会推理\"如果\" 的 JEPA".to_string()),
+                Some("凯文·李".to_string()),
+            ]
+        );
+        assert_eq!(
+            seen.lock().unwrap().clone(),
+            vec![
+                (0, "适用于混合精度的可组合适配器".to_string()),
+                (1, "反事实世界模型：会推理\"如果\" 的 JEPA".to_string()),
+                (2, "凯文·李".to_string()),
+            ]
+        );
+        // the lines are cached: a second call never reaches the (now closed) mock
+        let again = state
+            .translate_many_streaming_with(&endpoint, &texts, |_, _| {})
+            .await
+            .unwrap();
+        assert_eq!(again, out);
+    }
+
+    #[tokio::test]
+    async fn translate_many_streaming_keeps_the_lines_that_arrived_before_a_cut_off() {
+        let (_dir, state) = paper_state();
+        let frames = vec![
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"1|第一条\\n\"}}\n\n",
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+        ];
+        let base_url = spawn_sse_server(frames).await;
+        let endpoint = ChatEndpoint {
+            base_url,
+            auth_token: "token".into(),
+            model: "glm-test".into(),
+            system: "system".into(),
+            vision: false,
+        };
+        let texts = vec!["First passage".to_string(), "Second passage".to_string()];
+        let out = state
+            .translate_many_streaming_with(&endpoint, &texts, |_, _| {})
+            .await
+            .unwrap();
+        // one of two lines came back: it is kept (and cached), the other stays untranslated
+        assert_eq!(out[0], Some("第一条".to_string()));
+        assert_eq!(out[1], None);
+        let cached = state
+            .open_store()
+            .unwrap()
+            .cached_translation(&crate::derivation::fingerprint(b"First passage"))
+            .unwrap();
+        assert_eq!(cached, Some("第一条".to_string()));
     }
 
     #[tokio::test]

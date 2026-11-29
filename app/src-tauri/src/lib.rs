@@ -120,6 +120,7 @@ pub fn run() {
             commands::list_highlights,
             commands::translate_text,
             commands::translate_many,
+            commands::translate_document,
             commands::annotate_text,
             commands::save_highlight,
             commands::attach_annotation,
