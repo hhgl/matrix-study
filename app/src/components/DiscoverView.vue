@@ -1253,19 +1253,24 @@ h1 {
 .bili-main {
   display: flex;
   flex-direction: row;
-  gap: 12px;
-  align-items: flex-start;
+  gap: 14px;
+  align-items: center; /* the cover is a fixed 16:9 tile, the text block is centred against it */
   width: 100%;
   min-width: 0;
   color: var(--fg);
   cursor: pointer;
 }
+/* Every cover is shown in the same 16:9 tile whatever its native size or
+   orientation (B 站 returns 16:10, 4:3 and portrait covers): `cover` crops
+   the overflow so the grid stays even; `object-position: left` keeps the
+   title text that UP hosts put on the left edge of their covers. */
 .bili-card .thumb {
-  flex: 0 0 128px;
-  width: 128px;
-  aspect-ratio: 16 / 10;
+  flex: 0 0 168px;
+  width: 168px;
+  aspect-ratio: 16 / 9;
   object-fit: cover;
-  border-radius: 6px;
+  object-position: left center;
+  border-radius: 8px;
   background: var(--bg-hover);
 }
 .bili-card .card-body {
