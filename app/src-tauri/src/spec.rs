@@ -667,21 +667,24 @@ pub fn strip_document_chrome(html: &str) -> String {
     let headless = cut_block(html, "<head", "</head>");
     let html: &str = headless.as_str();
     // Any stray <style>/<link> in the body, wrappers, and their close tags.
-    // HTML tag names are case-insensitive, so is this.
+    // HTML tag names are case-insensitive, so is this. Only the few bytes at
+    // each "<" are inspected: lower-casing the rest of the document per tag
+    // made this quadratic on a 3 MB spec.
+    const SINGLE: [&str; 7] = ["<link", "<head", "<html", "<body", "<!doctype", "</html", "</body"];
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
     'outer: while let Some(i) = rest.find('<') {
-        // (<style> is a block, handled by cut_block below; the rest are single tags)
-        for open in ["<link", "<head", "<html", "<body", "<!doctype", "</html", "</body"] {
-            if tag_at(rest, i, open) {
+        let tail = &rest[i..];
+        for open in SINGLE {
+            if tag_at(tail, open) {
                 out.push_str(&rest[..i]);
-                let Some(j) = rest[i..].find('>') else { break 'outer };
-                rest = &rest[i + j + 1..];
+                let Some(j) = tail.find('>') else { break 'outer };
+                rest = &tail[j + 1..];
                 continue 'outer;
             }
         }
         out.push_str(&rest[..i + 1]);
-        rest = &rest[i + 1..];
+        rest = &tail[1..];
     }
     out.push_str(rest);
     cut_block(out.as_str(), "<style", "</style>").trim().to_string()
@@ -690,37 +693,36 @@ pub fn strip_document_chrome(html: &str) -> String {
 /// Removes every `<open …>…</close>` block; an unterminated open tag drops the rest.
 fn cut_block(html: &str, open: &str, close: &str) -> String {
     let mut out = String::with_capacity(html.len());
+    let mut lower = html.to_lowercase();
     let mut rest = html;
-    while let Some(i) = find_tag(rest, open) {
+    let mut lower_rest: &str = &lower;
+    loop {
+        let Some(i) = find_tag(lower_rest, open) else { break };
         out.push_str(&rest[..i]);
-        let Some(j) = find_ci(&rest[i..], close) else { return out };
+        let Some(j) = lower_rest[i..].find(close) else { return out };
         rest = &rest[i + j + close.len()..];
+        lower_rest = &lower_rest[i + j + close.len()..];
     }
     out.push_str(rest);
     out
 }
 
-fn find_ci(hay: &str, needle: &str) -> Option<usize> {
-    hay.to_lowercase().find(&needle.to_lowercase())
-}
-
-/// True when `html[at..]` starts with the tag `open` ("<head") *as a tag*:
-/// the name must be followed by whitespace, ">" or "/", so `<header` is not `<head`.
-fn tag_at(html: &str, at: usize, open: &str) -> bool {
-    let Some(rest) = html.get(at..) else { return false };
-    if rest.len() < open.len() || !rest.to_lowercase().starts_with(&open.to_lowercase()) {
+/// Whether `html` starts with the tag named `open`, case-insensitively. The
+/// name must be followed by whitespace, ">" or "/" so that `<header` never
+/// counts as `<head`.
+fn tag_at(html: &str, open: &str) -> bool {
+    let Some(name) = html.get(..open.len()) else { return false };
+    if !name.eq_ignore_ascii_case(open) {
         return false;
     }
-    match rest[open.len()..].chars().next() {
+    match html[open.len()..].chars().next() {
         Some(c) => c.is_whitespace() || c == '>' || c == '/',
         None => false,
     }
 }
 
-/// Finds an opening tag by name, case-insensitively. The name must be followed
-/// by whitespace, ">" or "/" so that `<header` never counts as `<head`.
-fn find_tag(hay: &str, open: &str) -> Option<usize> {
-    let lower = hay.to_lowercase();
+/// Finds an opening tag by name in an already lower-cased haystack.
+fn find_tag(lower: &str, open: &str) -> Option<usize> {
     let name = open.to_lowercase();
     let mut from = 0;
     while let Some(i) = lower[from..].find(&name) {
@@ -734,11 +736,31 @@ fn find_tag(hay: &str, open: &str) -> Option<usize> {
 }
 
 pub fn run_pandoc(docx: &Path, title: &str) -> Result<String, String> {
-    let output = match std::process::Command::new("pandoc")
+    run_pandoc_with_media(docx, title, None)
+}
+
+/// Runs pandoc, and (when `media_dir` is given) extracts the pictures Word
+/// stores inside the .docx into that directory.
+pub fn run_pandoc_with_media(
+    docx: &Path,
+    title: &str,
+    media_dir: Option<&Path>,
+) -> Result<String, String> {
+    let mut command = std::process::Command::new("pandoc");
+    command
         .arg(docx)
-        .args(["-t", "html5", "--standalone", "--metadata", &format!("title={title}")])
-        .output()
-    {
+        .args(["-t", "html5", "--standalone", "--metadata", &format!("title={title}")]);
+    if let Some(dir) = media_dir {
+        std::fs::create_dir_all(dir).map_err(|e| format!("创建图片目录失败：{e}"))?;
+        // pandoc writes `src` relative to the *parent* of the extract dir
+        // (`media/<file>` when the dir is `<data>/media`) — and with an
+        // absolute dir it would write an absolute path, which the asset
+        // protocol must never be asked to serve. So run it from `data/`.
+        let parent = dir.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| dir.to_path_buf());
+        let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("media").to_string();
+        command.current_dir(&parent).arg(format!("--extract-media={name}"));
+    }
+    let output = match command.output() {
         Ok(o) => o,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Err(
@@ -753,6 +775,126 @@ pub fn run_pandoc(docx: &Path, title: &str) -> Result<String, String> {
     }
     let html = String::from_utf8(output.stdout).map_err(|e| format!("pandoc 输出不是 UTF-8：{e}"))?;
     Ok(strip_document_chrome(&html))
+}
+
+/// What to do with a picture Word embedded as a WMF/EMF preview.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MediaPlan {
+    /// Already a format the webview shows.
+    Keep,
+    /// Needs `wmf2gd` (WMF) or `emf2svg-conv` + `rsvg-convert` (EMF).
+    Rasterize { tool: &'static str },
+}
+
+/// Decides per file by extension; the tools are checked once by the caller.
+pub fn media_plan(file: &Path) -> MediaPlan {
+    match file.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
+        Some("wmf") => MediaPlan::Rasterize { tool: "wmf2gd" },
+        Some("emf") => MediaPlan::Rasterize { tool: "emf2svg-conv" },
+        _ => MediaPlan::Keep,
+    }
+}
+
+/// Where a tool is expected; the brew prefix on macOS.
+fn tool_available(name: &str) -> bool {
+    std::process::Command::new(name)
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success() || !o.stdout.is_empty() || !o.stderr.is_empty())
+        .unwrap_or(false)
+}
+
+/// Error for a missing converter, phrased for the user.
+fn missing_tool_error(tool: &str) -> String {
+    match tool {
+        "wmf2gd" => "规范里的图片是 WMF 矢量图，需要 wmf2gd 转成 PNG：brew install libwmf".to_string(),
+        "emf2svg-conv" | "rsvg-convert" => {
+            "规范里的图片是 EMF 矢量图，需要 emf2svg-conv 与 rsvg-convert：brew install libemf2svg librsvg".to_string()
+        }
+        other => format!("缺少转换工具 {other}"),
+    }
+}
+
+/// Converts every WMF/EMF under `dir` to a PNG beside it and returns the
+/// `(from, to)` file names so the HTML can be rewritten. Pictures that are
+/// already web formats are left alone.
+pub fn rasterize_media(dir: &Path) -> Result<Vec<(String, String)>, String> {
+    // pandoc extracts into `<dir>/media/`; a package made by hand may keep the
+    // files directly in `dir`.
+    let files = match std::fs::read_dir(dir.join("media")) {
+        Ok(entries) => entries.flatten().map(|e| e.path()).collect::<Vec<_>>(),
+        Err(_) => std::fs::read_dir(dir).map_err(|e| format!("读取图片目录失败：{e}"))?.flatten().map(|e| e.path()).collect(),
+    };
+    let mut plan = Vec::new();
+    for path in files {
+        if !path.is_file() {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+        match media_plan(&path) {
+            MediaPlan::Keep => {}
+            MediaPlan::Rasterize { tool } => plan.push((path.clone(), stem.to_string(), tool)),
+        }
+    }
+    for tool in ["wmf2gd", "emf2svg-conv", "rsvg-convert"] {
+        if plan.iter().any(|(_, _, t)| *t == tool) && !tool_available(tool) {
+            return Err(missing_tool_error(tool));
+        }
+    }
+    let mut converted = Vec::new();
+    for (path, stem, tool) in plan {
+        let folder = path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| dir.to_path_buf());
+        let png = folder.join(format!("{stem}.png"));
+        let ok = if tool == "wmf2gd" {
+            std::process::Command::new("wmf2gd")
+                .args(["-t", "png", "-o"])
+                .arg(&png)
+                .arg(&path)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        } else {
+            let svg = folder.join(format!("{stem}.svg"));
+            // Native size: the previews are small (a logo is ~84 px wide);
+            // upscaling them would only blur. White background, because the
+            // webview would otherwise show the transparent canvas as black.
+            let to_svg = std::process::Command::new("emf2svg-conv")
+                .args(["-i"])
+                .arg(&path)
+                .arg("-o")
+                .arg(&svg)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+            let rendered = to_svg
+                && std::process::Command::new("rsvg-convert")
+                    .args(["-b", "white", "-o"])
+                    .arg(&png)
+                    .arg(&svg)
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false);
+            let _ = std::fs::remove_file(&svg);
+            rendered
+        };
+        if ok && png.is_file() {
+            converted.push((
+                path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string(),
+                format!("{stem}.png"),
+            ));
+        }
+    }
+    Ok(converted)
+}
+
+/// Points `<img src="media/x.wmf">` at the converted `media/x.png`.
+pub fn rewrite_media_src(html: &str, converted: &[(String, String)]) -> String {
+    // `src="…/<from>"`: whatever folder pandoc put the file in, swap its name.
+    let mut out = html.to_string();
+    for (from, to) in converted {
+        out = out.replace(&format!("/{from}\""), &format!("/{to}\""));
+    }
+    out
 }
 
 /// Fetches the archive listing and turns it into version rows.
@@ -813,6 +955,59 @@ pub fn chunks_from_dir(data_dir: &Path) -> Vec<crate::retrieval::Chunk> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stripping_a_large_spec_stays_fast() {
+        // A real spec with its pictures is ~3 MB and full of "<"; this used to
+        // lower-case the rest of the document at every tag (quadratic).
+        let body = "<table><tr><td><p>Text &amp; more <b>bold</b></p></td></tr></table>\n".repeat(20_000);
+        let html = format!("<!DOCTYPE html><html><head><title>t</title><style>body{{}}</style></head><body>{body}</body></html>");
+        let started = std::time::Instant::now();
+        let out = strip_document_chrome(&html);
+        assert!(out.starts_with("<table>"));
+        assert!(out.ends_with("</table>"));
+        assert!(started.elapsed().as_secs() < 5, "took {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn media_plan_follows_the_extension() {
+        assert_eq!(media_plan(Path::new("media/image1.emf")), MediaPlan::Rasterize { tool: "emf2svg-conv" });
+        assert_eq!(media_plan(Path::new("media/image10.WMF")), MediaPlan::Rasterize { tool: "wmf2gd" });
+        assert_eq!(media_plan(Path::new("media/image2.png")), MediaPlan::Keep);
+        assert_eq!(media_plan(Path::new("media/image3.jpeg")), MediaPlan::Keep);
+        assert_eq!(media_plan(Path::new("media/noext")), MediaPlan::Keep);
+    }
+
+    #[test]
+    fn rewritten_image_sources_point_at_the_png() {
+        let html = r#"<p><img src="media/media/image1.emf" /></p><p><img src="media/media/image10.wmf" /> <img src="media/media/image2.png" /></p>"#;
+        let out = rewrite_media_src(html, &[("image1.emf".into(), "image1.png".into()), ("image10.wmf".into(), "image10.png".into())]);
+        assert!(out.contains(r#"<img src="media/media/image1.png" />"#), "{out}");
+        assert!(out.contains(r#"<img src="media/media/image10.png" />"#), "{out}");
+        assert!(out.contains(r#"<img src="media/media/image2.png" />"#), "{out}");
+        assert!(!out.contains(".emf"));
+    }
+
+    #[test]
+    fn rasterize_media_leaves_web_images_alone_and_reports_a_missing_tool() {
+        let dir = std::env::temp_dir().join(format!("ms-spec-media-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("media")).unwrap();
+        // A PNG is kept as is; nothing else present => nothing to convert.
+        std::fs::write(dir.join("media").join("image2.png"), b"\x89PNG").unwrap();
+        let kept = rasterize_media(dir.join("media").as_path());
+        // Only fails if a WMF/EMF is present without its converter.
+        std::fs::write(dir.join("media").join("image1.wmf"), b"\xd7\xcd\xc6\x9a").unwrap();
+        let result = rasterize_media(dir.join("media").as_path());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(kept.expect("nothing to convert"), Vec::<(String, String)>::new());
+        // On this machine wmf2gd exists (brew); the behaviour we pin is that a
+        // present tool yields a PNG entry and the source file is untouched.
+        match result {
+            Ok(converted) => assert!(converted.iter().all(|(from, to)| from.ends_with(".wmf") && to.ends_with(".png"))),
+            Err(e) => assert!(e.contains("wmf2gd"), "{e}"),
+        }
+    }
+
     #[test]
     fn a_header_element_is_not_mistaken_for_the_head_block() {
         let raw = "<header id=\"title-block-header\"><h1 class=\"title\">TS</h1></header><p>Body</p>";

@@ -12,7 +12,7 @@ const props = defineProps<{
   /** Whether the full-page 探索 (arXiv or 3GPP) fills the workspace. */
   papersPage: boolean;
   /** Which catalogue the 探索 page shows, so the right rail item lights up. */
-  discoverSource?: "arxiv" | "spec";
+  discoverSource?: "arxiv" | "spec" | "bilibili";
   /** Whether a column is currently shown next to the rail. */
   libraryOpen: boolean;
   /** Which column that is. */

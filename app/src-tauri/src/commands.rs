@@ -41,6 +41,7 @@ fn parse_kind(kind: &str) -> Result<AssetKind, String> {
         "transcript" => Ok(AssetKind::Transcript),
         "derivation" => Ok(AssetKind::Derivation),
         "formula" => Ok(AssetKind::Formula),
+        "spec-media" => Ok(AssetKind::SpecMedia),
         other => Err(format!("unknown asset kind: {other}")),
     }
 }
@@ -1091,6 +1092,21 @@ pub async fn probe_bilibili(url: String) -> Result<crate::bilibili::Preview, Str
     Ok(preview)
 }
 
+/// Searches B 站 for course videos (the 「探索」page's Bilibili tab).
+#[tauri::command]
+pub async fn search_bilibili(
+    keyword: String,
+    page: Option<u32>,
+    order: Option<String>,
+) -> Result<Vec<crate::bilibili::SearchHit>, String> {
+    crate::bilibili::search(
+        &keyword,
+        page.unwrap_or(1).max(1),
+        order.as_deref().unwrap_or("totalrank"),
+    )
+    .await
+}
+
 /// Downloads a Bilibili video (or every part of a multi-P video) into a folder
 /// and registers it as a local course.
 #[tauri::command]
@@ -1783,12 +1799,27 @@ pub async fn import_spec(
     .await
     .map_err(|e| format!("解压失败：{e}"))??;
     let docx_for_pandoc = docx.clone();
+    let media_dir = dir.join("data").join("media");
+    let media_dir_for_pandoc = media_dir.clone();
     let title = format!("3GPP TS {spec} V{}", chosen.version);
-    let html = tauri::async_runtime::spawn_blocking(move || {
-        crate::spec::run_pandoc(&docx_for_pandoc, &title)
+    let (html, converted) = tauri::async_runtime::spawn_blocking(move || {
+        let html = crate::spec::run_pandoc_with_media(&docx_for_pandoc, &title, Some(&media_dir_for_pandoc))?;
+        // Word keeps Visio drawings, MathType equations etc. as WMF/EMF previews
+        // that the webview cannot show: turn them into PNGs when the tools exist.
+        let converted = match crate::spec::rasterize_media(&media_dir_for_pandoc) {
+            Ok(list) => list,
+            Err(e) => {
+                eprintln!("[spec] {e}");
+                Vec::new()
+            }
+        };
+        Ok::<_, String>((crate::spec::rewrite_media_src(&html, &converted), converted))
     })
     .await
     .map_err(|e| format!("转换失败：{e}"))??;
+    if !converted.is_empty() {
+        progress("convert", format!("已转换 {} 张矢量图…", converted.len()));
+    }
 
     progress("index", "正在整理条款目录…".to_string());
     let headings = crate::spec::headings(&html);

@@ -15,6 +15,8 @@ pub enum AssetKind {
     Derivation,
     /// Formula crops saved with their explanations.
     Formula,
+    /// Pictures extracted from a 3GPP spec's .docx into `<course>/data/media`.
+    SpecMedia,
 }
 
 impl AssetKind {
@@ -25,6 +27,7 @@ impl AssetKind {
             AssetKind::Transcript => &["json"],
             AssetKind::Derivation => &["png"],
             AssetKind::Formula => &["png"],
+            AssetKind::SpecMedia => &["png", "jpg", "jpeg", "gif", "svg", "emf", "wmf"],
         }
     }
 }

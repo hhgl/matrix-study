@@ -137,9 +137,9 @@ const courseDialogOpen = ref(false);
  */
 const mainView = ref<"reader" | "papers">("reader");
 const onPapers = computed(() => mainView.value === "papers");
-/** Which catalogue the 探索 page opens on; the 协议 column sends the user to 3GPP. */
-const discoverSource = ref<"arxiv" | "spec">("arxiv");
-function openPapers(source: "arxiv" | "spec" = "arxiv") {
+/** Which catalogue the 探索 page opens on; each library column sends the user to its own one. */
+const discoverSource = ref<"arxiv" | "spec" | "bilibili">("arxiv");
+function openPapers(source: "arxiv" | "spec" | "bilibili" = "arxiv") {
   discoverSource.value = source;
   mainView.value = "papers";
   chatFullscreen.value = false;
@@ -1311,6 +1311,7 @@ async function reloadLlm() {
       @add-spec="openPapers('spec')"
       @discover="openPapers('arxiv')"
       @discover-spec="openPapers('spec')"
+      @discover-bili="openPapers('bilibili')"
     />
     <div class="main">
     <header class="titlebar">

@@ -179,7 +179,9 @@ describe("LibraryPanel", () => {
     const courses = mountPanel();
     await courses.find('[data-action="library-discover"]').trigger("click");
     await courses.find('[data-action="collapse-library"]').trigger("click");
-    expect(courses.emitted("discover")).toHaveLength(1);
+    // the course column explores B 站 courses, not arXiv
+    expect(courses.emitted("discover-bili")).toHaveLength(1);
+    expect(courses.emitted("discover")).toBeUndefined();
     expect(courses.emitted("close")).toHaveLength(1);
     expect(courses.emitted("add-paper")).toBeUndefined();
     const papers = mountPanel({ focus: "paper" });

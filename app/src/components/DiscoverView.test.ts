@@ -1,13 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import DiscoverView from "./DiscoverView.vue";
-import type { Course, FeedPaper } from "../api";
+import type { BilibiliHit, Course, FeedPaper } from "../api";
 
 const discoverPapers = vi.fn();
 const probePaper = vi.fn();
 const importPaper = vi.fn();
 const probeSpec = vi.fn();
 const importSpec = vi.fn();
+const searchBilibili = vi.fn();
+const probeBilibili = vi.fn();
+const importBilibili = vi.fn();
 // Only the four functions this view calls go through the api module; the
 // library store is given a fake backend in beforeEach, so `...actual` is kept
 // for the types/consts without ever reaching for Tauri's invoke().
@@ -22,6 +25,10 @@ vi.mock("../api", async (importOriginal) => {
     onPaperProgress: vi.fn(() => Promise.resolve(() => undefined)),
     probeSpec: (...a: unknown[]) => probeSpec(...a),
     importSpec: (...a: unknown[]) => importSpec(...a),
+    searchBilibili: (...a: unknown[]) => searchBilibili(...a),
+    probeBilibili: (...a: unknown[]) => probeBilibili(...a),
+    importBilibili: (...a: unknown[]) => importBilibili(...a),
+    onBilibiliProgress: vi.fn(() => Promise.resolve(() => undefined)),
     onSpecProgress: vi.fn(() => Promise.resolve(() => undefined)),
   };
 });
@@ -77,6 +84,25 @@ const SPEC_PREVIEW = {
   recommended: { code: "gm0", version: "16.22.0", release: 16, frozen: true, date: "2026/06/30", size: "2.1 MB" },
 };
 const SPEC_COURSE: Course = { ...COURSE, id: "spec-38-331", title: "3GPP TS 38.331 V15.30.0", kind: "spec" };
+// 宋浩老师's 39-part course: 105,121 s in total, reported by the API as "1752:1".
+const BILI_HITS: BilibiliHit[] = [
+  { bvid: "BV1d7wAzsE8V", title: "《线性代数》教学视频 3.0版｜宋浩老师", author: "宋浩老师官方", durationSec: 105121, play: 9615525, pic: "//i2.hdslb.com/a.jpg", pubdate: 1617891782, description: "" },
+  { bvid: "BV1Ey4y147xn", title: "《线性代数》4小时速成课（不挂科）", author: "框框老师课堂", durationSec: 17584, play: 28077712, pic: "", pubdate: 1617891782, description: "" },
+];
+const BILI_PREVIEW = {
+  title: "《线性代数》教学视频 3.0版｜宋浩老师",
+  episodes: [
+    { index: 1, title: "第1讲 行列式", durationSec: 1800 },
+    { index: 2, title: "第2讲 矩阵", durationSec: 2400 },
+  ],
+  description: "配套讲义见评论区",
+  textbookHints: ["配套电子讲义"],
+  links: [],
+  accessCodes: [],
+  commentsScanned: 20,
+  series: true,
+};
+const BILI_COURSE: Course = { ...COURSE, id: "bili-songhao", title: "《线性代数》教学视频 3.0版｜宋浩老师" };
 
 function mountView(visible = true) {
   return mount(DiscoverView, { props: { visible }, attachTo: document.body });
@@ -97,6 +123,9 @@ describe("DiscoverView", () => {
       hasHtml: true,
     });
     importPaper.mockReset().mockResolvedValue(COURSE);
+    searchBilibili.mockReset().mockResolvedValue(BILI_HITS);
+    probeBilibili.mockReset().mockResolvedValue(BILI_PREVIEW);
+    importBilibili.mockReset().mockResolvedValue(BILI_COURSE);
     // the real API answers with the canonical number it was asked about
     probeSpec.mockReset().mockImplementation(async (input: string, release: number) => {
       const number = input.replace(/\s+/g, "").replace(/^TS/i, "").includes(".") ? input.trim() : `${input.slice(0, 2)}.${input.slice(2)}`;
@@ -216,6 +245,68 @@ describe("DiscoverView", () => {
     await flushPromises();
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     expect(w.emitted("close")).toHaveLength(1);
+  });
+
+  it("searches B 站 courses, previews the parts and imports the series", async () => {
+    const w = mount(DiscoverView, { props: { visible: true, source: "bilibili" }, attachTo: document.body });
+    await flushPromises();
+    expect(discoverPapers).not.toHaveBeenCalled();
+    expect(searchBilibili).not.toHaveBeenCalled(); // nothing searched until the user asks
+    expect(w.find('[data-source="bilibili"]').attributes("aria-selected")).toBe("true");
+    expect(w.find('[data-role="preview-empty"]').text()).toContain("搜索后点一个视频");
+
+    // an empty keyword is explained instead of firing a request
+    await w.find('[data-action="bili-search"]').trigger("click");
+    await flushPromises();
+    expect(searchBilibili).not.toHaveBeenCalled();
+    expect(w.find('[data-role="bili-error"]').text()).toContain("输入课程关键词");
+
+    await w.find('[data-role="bili-text"]').setValue("线性代数 宋浩");
+    await w.find('[data-action="bili-search"]').trigger("submit");
+    await flushPromises();
+    expect(searchBilibili).toHaveBeenCalledWith("线性代数 宋浩", 1, "totalrank");
+    const cards = w.findAll("[data-bvid]");
+    expect(cards.map((li) => li.attributes("data-bvid"))).toEqual(["BV1d7wAzsE8V", "BV1Ey4y147xn"]);
+    // total length, not the API's "1752:1" minutes:seconds
+    expect(cards[0].text()).toContain("29:12:01");
+    expect(cards[0].text()).toContain("962 万");
+    expect(cards[0].find("img.thumb").attributes("src")).toBe("https://i2.hdslb.com/a.jpg");
+    // one page of 20 is "more"; two hits are not
+    expect(w.find('[data-action="bili-more"]').exists()).toBe(false);
+
+    // sort order is passed through
+    await w.find('[data-role="bili-order"]').setValue("click");
+    await flushPromises();
+    expect(searchBilibili).toHaveBeenLastCalledWith("线性代数 宋浩", 1, "click");
+
+    await cards[0].find('[data-action="pick-bili"]').trigger("click");
+    await flushPromises();
+    expect(probeBilibili).toHaveBeenCalledWith("https://www.bilibili.com/video/BV1d7wAzsE8V");
+    const pane = w.find('[data-role="bili-preview-pane"]');
+    expect(pane.text()).toContain("合集 2 P");
+    // the pane totals the parts it lists (30:00 + 40:00)
+    expect(pane.text()).toContain("共 1:10:00");
+    expect(pane.text()).toContain("已扫描评论 20");
+    expect(pane.text()).toContain("P1");
+    expect(pane.text()).toContain("第1讲 行列式");
+    expect(pane.text()).toContain("配套电子讲义");
+
+    await w.find('[data-action="import-bili"]').trigger("click");
+    await flushPromises();
+    expect(importBilibili).toHaveBeenCalledWith("https://www.bilibili.com/video/BV1d7wAzsE8V");
+    expect(w.emitted("imported")?.[0]).toEqual([BILI_COURSE]);
+    expect(w.find('[data-action="import-bili"]').text()).toContain("已导入");
+  });
+
+  it("shows a B 站 search failure in the pane", async () => {
+    searchBilibili.mockResolvedValueOnce(Promise.reject(new Error("B 站搜索失败：请求错误")));
+    const w = mount(DiscoverView, { props: { visible: true, source: "bilibili" }, attachTo: document.body });
+    await flushPromises();
+    await w.find('[data-role="bili-text"]').setValue("x");
+    await w.find('[data-action="bili-search"]').trigger("submit");
+    await flushPromises();
+    expect(w.find('[data-role="bili-error"]').text()).toContain("请求错误");
+    expect(w.find('[data-role="bili-empty"]').exists()).toBe(false);
   });
 
   it("opens on 3GPP when asked, listing only the 5G common specs and probing on click", async () => {

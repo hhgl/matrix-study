@@ -397,6 +397,108 @@ pub fn probe(url: &str) -> Result<Preview, String> {
     run_probe(url)
 }
 
+/// One row of the B 站 search result list (the mobile `search/all/v2` API
+/// answers without a cookie, which the desktop search endpoints refuse).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHit {
+    pub bvid: String,
+    pub title: String,
+    /// `<em class="keyword">` marks removed.
+    pub author: String,
+    /// Total length in seconds (the API reports `minutes:seconds`).
+    pub duration_sec: u64,
+    pub play: u64,
+    pub pic: String,
+    /// Unix seconds.
+    pub pubdate: u64,
+    pub description: String,
+}
+
+/// `1752:1` means 1752 minutes and 1 second; `1:2:3` is h:m:s.
+pub fn duration_secs(text: &str) -> u64 {
+    let parts: Vec<u64> = text
+        .split(':')
+        .map(|p| p.trim().parse::<u64>().unwrap_or(0))
+        .collect();
+    match parts.as_slice() {
+        [m, s] => m * 60 + s,
+        [h, m, s] => h * 3600 + m * 60 + s,
+        _ => 0,
+    }
+}
+
+/// Removes the search engine's `<em>` highlights and collapses whitespace.
+pub fn plain_title(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(i) = rest.find('<') {
+        out.push_str(&rest[..i]);
+        let Some(j) = rest[i..].find('>') else { break };
+        rest = &rest[i + j + 1..];
+    }
+    out.push_str(rest);
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Picks the video rows out of the mixed `search/all/v2` answer.
+pub fn parse_search(json: &str) -> Result<Vec<SearchHit>, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|e| format!("B 站搜索返回了无法解析的内容：{e}"))?;
+    if value.get("code").and_then(|c| c.as_i64()) != Some(0) {
+        let message = value
+            .get("message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("请求错误");
+        return Err(format!("B 站搜索失败：{message}"));
+    }
+    let mut hits = Vec::new();
+    if let Some(groups) = value.pointer("/data/result").and_then(|r| r.as_array()) {
+        for group in groups {
+            if group.get("result_type").and_then(|t| t.as_str()) != Some("video") {
+                continue;
+            }
+            for item in group.get("data").and_then(|d| d.as_array()).into_iter().flatten() {
+                let bvid = item.get("bvid").and_then(|b| b.as_str()).unwrap_or("");
+                if bvid.is_empty() {
+                    continue;
+                }
+                hits.push(SearchHit {
+                    bvid: bvid.to_string(),
+                    title: plain_title(item.get("title").and_then(|t| t.as_str()).unwrap_or("")),
+                    author: item.get("author").and_then(|a| a.as_str()).unwrap_or("").to_string(),
+                    duration_sec: duration_secs(item.get("duration").and_then(|d| d.as_str()).unwrap_or("")),
+                    play: item.get("play").and_then(|p| p.as_u64()).unwrap_or(0),
+                    pic: item.get("pic").and_then(|p| p.as_str()).unwrap_or("").to_string(),
+                    pubdate: item.get("pubdate").and_then(|p| p.as_u64()).unwrap_or(0),
+                    description: item.get("description").and_then(|d| d.as_str()).unwrap_or("").to_string(),
+                });
+            }
+        }
+    }
+    Ok(hits)
+}
+
+/// Searches B 站 for videos; `order` is the site's own sort (`totalrank`,
+/// `click`, `pubdate`, `dm`, `stow` or `scores`).
+pub async fn search(keyword: &str, page: u32, order: &str) -> Result<Vec<SearchHit>, String> {
+    let keyword = keyword.trim();
+    if keyword.is_empty() {
+        return Err("请输入要搜索的课程关键词".to_string());
+    }
+    let url = format!(
+        "https://api.bilibili.com/x/web-interface/search/all/v2?keyword={}&page={page}&order={order}",
+        crate::paper::urlencode(keyword)
+    );
+    let response = bili_client()?
+        .get(&url)
+        .header("Referer", "https://www.bilibili.com/")
+        .send()
+        .await
+        .map_err(|e| format!("请求 B 站搜索失败：{e}"))?;
+    parse_search(&response.text().await.map_err(|e| format!("读取 B 站搜索结果失败：{e}"))?)
+}
+
 /// Arguments for `yt-dlp` when downloading a course (without the URL).
 ///
 /// `--no-playlist` must only be used for single videos: keeping it on a
@@ -677,6 +779,59 @@ pub fn target_dir(base: Option<&Path>, title: &str) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn search_durations_are_minutes_and_seconds_not_clock_times() {
+        // 宋浩老师's 39-part course is 29.2 h: the API writes 105121 s as "1752:1".
+        assert_eq!(duration_secs("1752:1"), 1752 * 60 + 1);
+        assert_eq!(duration_secs("1:02:03"), 3723);
+        assert_eq!(duration_secs(""), 0);
+    }
+
+    #[test]
+    fn search_titles_lose_the_keyword_marks() {
+        assert_eq!(plain_title("《<em class=\"keyword\">线性代数</em>》4小时速成课"), "《线性代数》4小时速成课");
+        assert_eq!(plain_title("a <b>x</b>   b"), "a x b");
+    }
+
+    #[test]
+    fn search_keeps_video_rows_and_ignores_ads_and_tips() {
+        let hits = parse_search(&json!({
+            "code": 0,
+            "data": {"result": [
+                {"result_type": "tips", "data": [{"id": 1}]},
+                {"result_type": "brand_ad", "data": [{"bvid": "BVad"}]},
+                {"result_type": "video", "data": [
+                    {"bvid": "BV1Ey4y147xn", "title": "《<em class=\"keyword\">线性代数</em>》",
+                     "author": "框框老师课堂", "duration": "293:4", "play": 28077712,
+                     "pic": "//i2.hdslb.com/a.jpg", "pubdate": 1617891782, "description": "d"},
+                    {"title": "no bvid"}
+                ]}
+            ]}
+        }).to_string()).expect("parses");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].bvid, "BV1Ey4y147xn");
+        assert_eq!(hits[0].title, "《线性代数》");
+        assert_eq!(hits[0].duration_sec, 293 * 60 + 4);
+        assert_eq!(hits[0].play, 28_077_712);
+    }
+
+    #[test]
+    fn search_reports_the_site_error_instead_of_an_empty_list() {
+        let err = parse_search(r#"{"code":-400,"message":"请求错误"}"#).unwrap_err();
+        assert!(err.contains("请求错误"), "{err}");
+    }
+
+    #[test]
+    fn search_reads_the_saved_mobile_response() {
+        let raw = include_str!("../tests/fixtures/bili_search.json");
+        let hits = parse_search(raw).expect("fixture parses");
+        assert_eq!(hits.len(), 3);
+        assert!(hits[0].title.starts_with("《线性代数》4小时速成课"));
+        assert_eq!(hits[1].bvid, "BV1d7wAzsE8V");
+        assert_eq!(hits[1].duration_sec, 1752 * 60 + 1);
+    }
 
     #[test]
     fn finds_textbook_hints_and_links_in_a_description() {

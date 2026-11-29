@@ -8,7 +8,7 @@ import type { Index } from "../lib/segmentQuery";
 
 export type { Index };
 
-export type AssetKind = "pdf" | "video" | "transcript" | "derivation" | "formula";
+export type AssetKind = "pdf" | "video" | "transcript" | "derivation" | "formula" | "spec-media";
 
 export interface LlmConfig {
   providerName: string;
@@ -122,6 +122,38 @@ export interface BilibiliPreview {
   commentsScanned: number;
   /** True when the link points at a multi-part series. */
   series: boolean;
+}
+
+/** One row of a B 站 keyword search (the 「探索」page's Bilibili tab). */
+export interface BilibiliHit {
+  bvid: string;
+  title: string;
+  author: string;
+  /** Total length in seconds. */
+  durationSec: number;
+  play: number;
+  /** Protocol-relative thumbnail, e.g. `//i2.hdslb.com/….jpg`. */
+  pic: string;
+  /** Unix seconds. */
+  pubdate: number;
+  description: string;
+}
+
+export type BilibiliOrder = "totalrank" | "click" | "pubdate" | "stow";
+
+export const BILIBILI_ORDERS: Array<{ id: BilibiliOrder; label: string }> = [
+  { id: "totalrank", label: "综合" },
+  { id: "click", label: "最多播放" },
+  { id: "stow", label: "最多收藏" },
+  { id: "pubdate", label: "最新" },
+];
+
+export function searchBilibili(
+  keyword: string,
+  page = 1,
+  order: BilibiliOrder = "totalrank",
+): Promise<BilibiliHit[]> {
+  return invoke<BilibiliHit[]>("search_bilibili", { keyword, page, order });
 }
 
 export interface BilibiliProgress {

@@ -3,9 +3,14 @@ import { flushPromises, mount } from "@vue/test-utils";
 import SpecReader from "./SpecReader.vue";
 
 const specHtml = vi.fn();
+const resolveAsset = vi.fn();
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
-  return { ...actual, specHtml: (...a: unknown[]) => specHtml(...a) };
+  return {
+    ...actual,
+    specHtml: (...a: unknown[]) => specHtml(...a),
+    resolveAsset: (...a: unknown[]) => resolveAsset(...a),
+  };
 });
 
 /** A trimmed pandoc document: numbered clauses and an Annex paragraph heading. */
@@ -30,8 +35,39 @@ function mountReader(props: Partial<{ courseId: string; anchor: string | null; p
 describe("SpecReader", () => {
   beforeEach(() => {
     specHtml.mockReset().mockResolvedValue(HTML);
+    resolveAsset.mockReset().mockImplementation(async (_kind: string, path: string) => `asset://localhost/${encodeURIComponent(path)}`);
     // jsdom has no layout: scrollIntoView is a no-op we can observe
     Element.prototype.scrollIntoView = vi.fn();
+  });
+
+  it("points the extracted pictures at the asset protocol", async () => {
+    specHtml.mockResolvedValue(`
+<h1 id="scope">1 Scope</h1>
+<p><img src="media/image1.png" /></p>
+<p><img src="media/image10.png" /> and <img src="https://example.org/x.png" alt="external" /></p>
+`);
+    const w = mountReader();
+    await flushPromises();
+    // every relative picture is resolved under the course's data/ folder…
+    expect(resolveAsset).toHaveBeenCalledWith("spec-media", "data/media/image1.png");
+    expect(resolveAsset).toHaveBeenCalledWith("spec-media", "data/media/image10.png");
+    // …exactly once per distinct source, and never for absolute URLs
+    expect(resolveAsset).toHaveBeenCalledTimes(2);
+    const imgs = w.findAll("img").map((i) => i.attributes("src"));
+    expect(imgs).toEqual([
+      "asset://localhost/data%2Fmedia%2Fimage1.png",
+      "asset://localhost/data%2Fmedia%2Fimage10.png",
+      "https://example.org/x.png",
+    ]);
+  });
+
+  it("keeps the document when one picture cannot be resolved", async () => {
+    resolveAsset.mockRejectedValueOnce(new Error("file extension not allowed"));
+    specHtml.mockResolvedValue(`<p><img src="media/image1.emf" /></p><p>Text</p>`);
+    const w = mountReader();
+    await flushPromises();
+    expect(w.find('[data-role="spec-doc"]').text()).toContain("Text");
+    expect(w.find("img").attributes("src")).toBe("media/image1.emf");
   });
 
   it("renders the spec HTML and reports how many headings it has", async () => {

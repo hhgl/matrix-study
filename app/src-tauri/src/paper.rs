@@ -1470,7 +1470,7 @@ pub async fn fetch_feed(
 }
 
 /// Percent-encodes a query parameter value (the API wants `+` for spaces).
-fn urlencode(value: &str) -> String {
+pub(crate) fn urlencode(value: &str) -> String {
     let mut out = String::with_capacity(value.len() * 2);
     for byte in value.bytes() {
         match byte {

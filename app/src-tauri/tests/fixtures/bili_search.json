@@ -1,0 +1,73 @@
+{
+ "code": 0,
+ "message": "OK",
+ "data": {
+  "page": 1,
+  "pagesize": 20,
+  "numResults": 1000,
+  "result": [
+   {
+    "result_type": "tips",
+    "data": [
+     {
+      "id": 1,
+      "name": "tip"
+     }
+    ]
+   },
+   {
+    "result_type": "video",
+    "data": [
+     {
+      "type": "video",
+      "id": 802620349,
+      "author": "框框老师课堂",
+      "mid": 661141753,
+      "title": "《<em class=\"keyword\">线性代数</em>》4小时速成课（不挂科） | 框框老师",
+      "description": "应广大同学们的要求，老师又新上传了《高等数学（上）》、《高等数学（下）》、《概率论与数理统计》的速成课，快去看看吧。另外，如果可以的话，请同学们多多分享！\n配套电子讲义、章节练习题：在置顶评论区有获取方法",
+      "pic": "//i2.hdslb.com/bfs/archive/8c5703b4651ec5bf6d6a21003ace9c5f09a72594.jpg",
+      "duration": "293:4",
+      "pubdate": 1617891782,
+      "play": 28077712,
+      "review": 16740,
+      "arcurl": "http://www.bilibili.com/video/av802620349",
+      "bvid": "BV1Ey4y147xn",
+      "badge": null
+     },
+     {
+      "type": "video",
+      "id": 116211161497788,
+      "author": "宋浩老师官方",
+      "mid": 66607740,
+      "title": "《<em class=\"keyword\">线性代数</em>》教学视频 3.0版｜宋浩老师",
+      "description": "",
+      "pic": "//i0.hdslb.com/bfs/archive/deec09aa335c579754d32b16d76ef042c9fb36eb.jpg",
+      "duration": "1752:1",
+      "pubdate": 1773241884,
+      "play": 9615525,
+      "review": 4234,
+      "arcurl": "http://www.bilibili.com/video/av116211161497788",
+      "bvid": "BV1d7wAzsE8V",
+      "badge": null
+     },
+     {
+      "type": "video",
+      "id": 117682707895594,
+      "author": "正版考试课程分享",
+      "mid": 3747582778019574,
+      "title": "2027自考-2027自学考试-自考本科-自考大专-2027自考<em class=\"keyword\">线性代数</em>（经管类）【自考】【04184<em class=\"keyword\">线性代数</em>（经管类）】",
+      "description": "2027自考-大自考-小自考-社会自考-高自考-应用型自考-函授本科-自考专升本-自考本科-自考专科-自考大专-成人高考-专升本-线性代数（经管类）\n北京，天津，河北，山西，内蒙古，辽宁，吉林，黑龙江，上海，江苏，浙江，安徽，福建，江西，山东，河南，湖北，湖南，广东，广西，海南，重庆，四川，贵州，云南，西藏，陕西，甘肃，青海，新疆，宁夏",
+      "pic": "//i1.hdslb.com/bfs/archive/9e8d1b0872c04a0218ba895ab557951bb0f95375.jpg",
+      "duration": "7670:26",
+      "pubdate": 1795698200,
+      "play": 112,
+      "review": 0,
+      "arcurl": "http://www.bilibili.com/video/av117682707895594",
+      "bvid": "BV13K17zwEVi",
+      "badge": null
+     }
+    ]
+   }
+  ]
+ }
+}

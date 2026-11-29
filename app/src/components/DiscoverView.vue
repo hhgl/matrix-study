@@ -5,16 +5,24 @@
 // the import dialog already runs (probe → download → register).
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
+  BILIBILI_ORDERS,
   COMMON_SPECS,
   DEFAULT_SPEC_RELEASE,
   SPEC_RELEASES,
   discoverPapers,
+  importBilibili,
   importPaper,
   importSpec,
+  onBilibiliProgress,
   onPaperProgress,
   onSpecProgress,
+  probeBilibili,
   probePaper,
   probeSpec,
+  searchBilibili,
+  type BilibiliHit,
+  type BilibiliOrder,
+  type BilibiliPreview,
   type Course,
   type FeedPaper,
   type PaperPreview,
@@ -23,8 +31,8 @@ import {
 } from "../api";
 
 const props = defineProps<{ visible: boolean; source?: DiscoverSource }>();
-/** Which catalogue the page shows: arXiv papers or 3GPP specs. */
-export type DiscoverSource = "arxiv" | "spec";
+/** Which catalogue the page shows: arXiv papers, 3GPP specs or B 站 courses. */
+export type DiscoverSource = "arxiv" | "spec" | "bilibili";
 const emit = defineEmits<{
   (event: "close"): void;
   (event: "imported", course: Course): void;
@@ -41,6 +49,7 @@ const CATEGORIES = ["cs.LG", "cs.CV", "cs.CL", "cs.AI", "cs.NI", "cs.IT", "cs.RO
 const PAGE = 24;
 /** The two catalogues this page can show. */
 const SOURCES: Array<{ id: DiscoverSource; label: string }> = [
+  { id: "bilibili", label: "B 站课程" },
   { id: "arxiv", label: "arXiv 论文" },
   { id: "spec", label: "3GPP 规范" },
 ];
@@ -214,6 +223,7 @@ function switchSource(next: DiscoverSource) {
   source.value = next;
   error.value = "";
   specError.value = "";
+  biliError.value = "";
 }
 
 async function probeSpecNumber(input: string) {
@@ -277,6 +287,126 @@ async function importSpecSelected() {
   }
 }
 
+// ---- B 站课程探索 -----------------------------------------------------------
+const biliText = ref("");
+const biliOrder = ref<BilibiliOrder>("totalrank");
+const biliHits = ref<BilibiliHit[]>([]);
+const biliPage = ref(1);
+const biliLoading = ref(false);
+const biliLoaded = ref(false);
+const biliError = ref("");
+const biliHasMore = computed(() => biliHits.value.length > 0 && biliHits.value.length % BILI_PAGE === 0);
+/** `BV…` of the card in the preview pane. */
+const biliSelected = ref<string | null>(null);
+const biliPreview = ref<BilibiliPreview | null>(null);
+const biliProbing = ref(false);
+const biliPreviewError = ref("");
+const biliImporting = ref(false);
+const biliStage = ref("");
+const biliImportedId = ref("");
+
+async function loadBili(reset = true) {
+  if (reset) biliPage.value = 1;
+  const keyword = biliText.value.trim();
+  if (!keyword) {
+    biliError.value = "输入课程关键词，例如 线性代数 宋浩";
+    return;
+  }
+  if (biliLoading.value) return;
+  biliLoading.value = true;
+  biliError.value = "";
+  try {
+    const hits = await searchBilibili(keyword, biliPage.value, biliOrder.value);
+    biliHits.value = reset ? hits : [...biliHits.value, ...hits];
+    biliLoaded.value = true;
+  } catch (e) {
+    if (reset) biliHits.value = [];
+    biliError.value = message(e);
+  } finally {
+    biliLoading.value = false;
+  }
+}
+
+async function moreBili() {
+  biliPage.value += 1;
+  await loadBili(false);
+}
+
+function changeBiliOrder() {
+  if (biliText.value.trim()) void loadBili();
+}
+
+function biliUrl(hit: BilibiliHit): string {
+  return `https://www.bilibili.com/video/${hit.bvid}`;
+}
+
+async function pickBili(hit: BilibiliHit) {
+  if (biliSelected.value === hit.bvid && biliPreview.value) return;
+  biliSelected.value = hit.bvid;
+  biliPreview.value = null;
+  biliPreviewError.value = "";
+  biliProbing.value = true;
+  biliImportedId.value = "";
+  try {
+    biliPreview.value = await probeBilibili(biliUrl(hit));
+  } catch (e) {
+    biliPreviewError.value = message(e);
+  } finally {
+    biliProbing.value = false;
+  }
+}
+
+async function importBili() {
+  const hit = biliHits.value.find((h) => h.bvid === biliSelected.value);
+  if (!hit || biliImporting.value) return;
+  biliImporting.value = true;
+  biliStage.value = "准备下载…";
+  biliError.value = "";
+  let stop: (() => void) | undefined;
+  try {
+    stop = await onBilibiliProgress((event) => {
+      biliStage.value =
+        event.percent > 0 ? `下载 ${Math.round(event.percent)}% · ${event.detail}` : event.detail || "下载中…";
+    });
+  } catch {
+    stop = undefined;
+  }
+  try {
+    const course = await importBilibili(biliUrl(hit));
+    biliImportedId.value = course.id;
+    emit("imported", course);
+  } catch (e) {
+    biliError.value = message(e);
+  } finally {
+    stop?.();
+    biliImporting.value = false;
+    biliStage.value = "";
+  }
+}
+
+const BILI_PAGE = 20;
+/** `1752:1`-free, human duration: `1:04:12` or `12:04`. */
+function clock(sec: number): string {
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  return h
+    ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
+    : `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function count(n: number): string {
+  if (n >= 100_000_000) return `${(n / 100_000_000).toFixed(1)} 亿`;
+  if (n >= 10_000) return `${Math.round(n / 10_000)} 万`;
+  return String(n);
+}
+
+function date(pubdate: number): string {
+  if (!pubdate) return "";
+  const d = new Date(pubdate * 1000);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
 function authorLine(paper: FeedPaper): string {
   const names = paper.authors.map((a) => a.trim()).filter(Boolean);
   if (!names.length) return "";
@@ -288,7 +418,7 @@ function message(e: unknown): string {
 }
 
 function onKey(event: KeyboardEvent) {
-  if (event.key === "Escape" && !specBusy.value) emit("close");
+  if (event.key === "Escape" && !specBusy.value && !biliImporting.value) emit("close");
 }
 
 watch(
@@ -309,6 +439,12 @@ watch(source, (next) => {
 onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 
 defineExpose({
+  biliHits,
+  biliPreview,
+  biliImporting,
+  biliImportedId,
+  loadBili,
+  pickBili,
   papers,
   selected,
   preview,
@@ -344,7 +480,112 @@ defineExpose({
       </button>
     </header>
 
-    <template v-if="source === 'spec'">
+    <template v-if="source === 'bilibili'">
+    <form class="search" data-role="bili-search" @submit.prevent="loadBili(true)">
+      <span class="search-icon">▶</span>
+      <input
+        v-model="biliText"
+        type="search"
+        spellcheck="false"
+        placeholder="课程关键词，例如 线性代数 宋浩 / 信号与系统"
+        aria-label="B 站课程关键词"
+        data-role="bili-text"
+      />
+      <select v-model="biliOrder" class="cat" aria-label="排序" data-role="bili-order" @change="changeBiliOrder">
+        <option v-for="o in BILIBILI_ORDERS" :key="o.id" :value="o.id">{{ o.label }}</option>
+      </select>
+      <button type="submit" class="go" :disabled="biliLoading" data-action="bili-search">搜索</button>
+    </form>
+
+    <p class="meta" data-role="bili-meta">
+      B 站公开课 · 多 P 合集会整套下载并自动分章、抓取字幕；YouTube 课程后续加入。
+    </p>
+    <p v-if="biliError" class="error" data-role="bili-error">{{ biliError }}</p>
+
+    <div class="body">
+      <ul class="cards bili" data-role="bili-list">
+        <li
+          v-for="hit in biliHits"
+          :key="hit.bvid"
+          class="card bili-card"
+          :class="{ selected: biliSelected === hit.bvid }"
+          :data-bvid="hit.bvid"
+        >
+          <button type="button" class="card-main" data-action="pick-bili" @click="pickBili(hit)">
+            <img v-if="hit.pic" class="thumb" :src="hit.pic.startsWith('//') ? `https:${hit.pic}` : hit.pic" alt="" loading="lazy" />
+            <span class="card-body">
+              <span class="card-title">{{ hit.title }}</span>
+              <span class="card-tags">
+                <span class="tag">▶ {{ clock(hit.durationSec) }}</span>
+                <span>{{ hit.author }}</span>
+              </span>
+              <span class="card-tags dim">
+                <span v-if="hit.play">{{ count(hit.play) }} 播放</span>
+                <span>{{ date(hit.pubdate) }}</span>
+              </span>
+            </span>
+          </button>
+        </li>
+      </ul>
+      <div v-if="biliLoaded && !biliHits.length && !biliLoading" class="dim center" data-role="bili-empty">
+        没有搜到视频，换个关键词试试。
+      </div>
+      <button
+        v-if="biliHasMore"
+        type="button"
+        class="more"
+        :disabled="biliLoading"
+        data-action="bili-more"
+        @click="moreBili"
+      >{{ biliLoading ? "加载中…" : "更多结果" }}</button>
+
+      <aside class="preview" data-role="bili-preview-pane">
+        <template v-if="biliSelected">
+          <template v-if="biliProbing && !biliPreview">
+            <p class="dim" data-role="bili-loading">读取视频信息…</p>
+          </template>
+          <p v-else-if="biliPreviewError" class="error" data-role="bili-preview-error">{{ biliPreviewError }}</p>
+          <template v-else-if="biliPreview">
+            <h2 data-role="bili-title">{{ biliPreview.title }}</h2>
+            <p class="preview-tags">
+              <span class="tag">{{ biliPreview.series ? `合集 ${biliPreview.episodes.length} P` : "单个视频" }}</span>
+              <a class="link" :href="biliUrl(biliHits.find((h) => h.bvid === biliSelected)!)" target="_blank" rel="noreferrer" data-action="open-bili">B 站 ↗</a>
+            </p>
+            <p class="preview-status" data-role="bili-status">
+              共 {{ clock(biliPreview.episodes.reduce((n, e) => n + e.durationSec, 0)) }}
+              <span v-if="biliPreview.commentsScanned" class="dim">· 已扫描评论 {{ biliPreview.commentsScanned }} 条</span>
+            </p>
+            <ul v-if="biliPreview.episodes.length > 1" class="versions" data-role="bili-episodes">
+              <li v-for="e in biliPreview.episodes.slice(0, 12)" :key="e.index">
+                <span class="version static">
+                  <span class="v-num">P{{ e.index }}</span>
+                  <span class="v-date">{{ e.title }}</span>
+                  <span class="v-size dim">{{ clock(e.durationSec) }}</span>
+                </span>
+              </li>
+              <li v-if="biliPreview.episodes.length > 12" class="dim small">… 共 {{ biliPreview.episodes.length }} P</li>
+            </ul>
+            <p v-if="biliPreview.description" class="desc" data-role="bili-desc">{{ biliPreview.description.slice(0, 400) }}</p>
+            <ul v-if="biliPreview.textbookHints.length" class="hints" data-role="bili-hints">
+              <li v-for="h in biliPreview.textbookHints" :key="h">📖 {{ h }}</li>
+            </ul>
+          </template>
+        </template>
+        <p v-else class="dim" data-role="preview-empty">搜索后点一个视频，这里显示分 P、时长、简介和教材线索。</p>
+        <button
+          v-if="biliSelected && biliPreview"
+          type="button"
+          class="import"
+          :disabled="biliImporting"
+          data-action="import-bili"
+          @click="importBili"
+        >{{ biliImporting ? biliStage || "下载中…" : biliImportedId ? "已导入 · 打开课程" : "下载并导入" }}</button>
+        <p v-if="biliSelected && biliPreview" class="dim small">下载到本地后自动分章、提取字幕；大合集可能需要几十分钟。</p>
+      </aside>
+    </div>
+    </template>
+
+    <template v-else-if="source === 'spec'">
     <form class="search" data-role="spec-search" @submit.prevent="probeSpecNumber(specInput)">
       <span class="search-icon">📐</span>
       <input
@@ -962,5 +1203,74 @@ h1 {
   margin: 6px 0;
   color: var(--danger);
   font-size: 13px;
+}
+
+/* ---- B 站课程 ---- */
+.bili-card .card-main {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+.bili-card .thumb {
+  flex: 0 0 128px;
+  width: 128px;
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
+  border-radius: 6px;
+  background: var(--bg-hover);
+}
+.bili-card .card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.bili-card .card-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.bili .more,
+.more {
+  display: block;
+  width: 100%;
+  margin: 8px 0 0;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--fg);
+  cursor: pointer;
+}
+.more:disabled {
+  opacity: 0.6;
+}
+.center {
+  text-align: center;
+  padding: 24px 0;
+}
+.version.static {
+  cursor: default;
+  text-align: left;
+}
+.hints {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--fg);
+}
+.desc {
+  margin: 10px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--fg-dim);
+  white-space: pre-line;
+  max-height: 180px;
+  overflow: auto;
 }
 </style>

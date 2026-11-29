@@ -21,6 +21,7 @@ const emit = defineEmits<{
   (event: "discover"): void;
   (event: "add-spec"): void;
   (event: "discover-spec"): void;
+  (event: "discover-bili"): void;
 }>();
 
 const store = useCoursesStore();
@@ -147,6 +148,9 @@ defineExpose({ courses, papers, specs, statuses, query, pick, remove, focus });
       </button>
       <button v-if="focus === 'spec'" type="button" class="ghost" data-action="library-discover" @click="emit('discover-spec')">
         ⌕ 探索 3GPP
+      </button>
+      <button v-else-if="focus === 'course'" type="button" class="ghost" data-action="library-discover" @click="emit('discover-bili')">
+        ⌕ 探索课程
       </button>
       <button v-else type="button" class="ghost" data-action="library-discover" @click="emit('discover')">
         ⌕ 探索 arXiv

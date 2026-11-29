@@ -6,6 +6,7 @@
 // printed page numbers are shown in the toolbar because a docx has no pages.
 import { nextTick, ref, watch } from "vue";
 import { specHtml } from "../api";
+import { resolveSpecMedia } from "../lib/specMedia";
 import { stripDocumentChrome } from "../lib/sanitizeHtml";
 
 const props = defineProps<{
@@ -31,7 +32,7 @@ async function load() {
   try {
     // Defence in depth: imports already strip this, but a package produced
     // before that (or by hand) must never restyle the whole app.
-    html.value = stripDocumentChrome(await specHtml());
+    html.value = await resolveSpecMedia(stripDocumentChrome(await specHtml()));
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
     loading.value = false;
@@ -40,6 +41,9 @@ async function load() {
   loading.value = false;
   // the article only mounts once `loading` is false: give it a tick
   await nextTick();
+  root.value?.querySelectorAll("img").forEach((img) => {
+    img.addEventListener("click", () => img.classList.toggle("zoomed"));
+  });
   emit("loaded", root.value?.querySelectorAll("h1,h2,h3,h4,h5,h6,p.heading").length ?? 0);
   if (props.anchor) await scrollTo(props.anchor);
 }
@@ -119,6 +123,21 @@ defineExpose({ load, scrollTo, headingFor });
   margin: 0 auto;
   font-size: 14px;
   line-height: 1.6;
+}
+/* Word's drawings are rendered at their pixel size (a state machine is
+   ~1600 px wide): keep them inside the column and let them be enlarged. */
+.doc :deep(img) {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 12px auto;
+  background: #fff;
+  border-radius: 4px;
+  cursor: zoom-in;
+}
+.doc :deep(img.zoomed) {
+  max-width: none;
+  cursor: zoom-out;
 }
 .doc :deep(h1),
 .doc :deep(h2),

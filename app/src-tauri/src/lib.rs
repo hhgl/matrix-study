@@ -107,6 +107,7 @@ pub fn run() {
             commands::course_status,
             commands::course_statuses,
             commands::probe_bilibili,
+            commands::search_bilibili,
             commands::probe_ocw,
             commands::import_ocw,
             commands::import_bilibili,
