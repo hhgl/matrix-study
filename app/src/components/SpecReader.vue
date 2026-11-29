@@ -125,8 +125,8 @@ defineExpose({ load, scrollTo, headingFor });
   background: var(--panel);
   color: var(--fg);
   font-family: "Iowan Old Style", "Palatino Linotype", Palatino, "Charter", "Source Serif Pro", Georgia, "Songti SC", "Noto Serif CJK SC", serif;
-  font-size: 15px;
-  line-height: 1.65;
+  font-size: 14px;
+  line-height: 1.45;
   scroll-behavior: smooth;
 }
 .state {
@@ -153,28 +153,25 @@ defineExpose({ load, scrollTo, headingFor });
   scroll-margin-top: 16px;
 }
 .doc :deep(h1) {
-  font-size: 22px;
-  margin: 2.4em 0 0.8em;
+  font-size: 17px;
+  margin: 1.6em 0 0.5em;
 }
 .doc :deep(h2) {
-  font-size: 18px;
-  margin: 2em 0 0.6em;
+  font-size: 14px;
+  margin: 1.4em 0 0.4em;
 }
-.doc :deep(h3) {
-  font-size: 16px;
-  margin: 1.8em 0 0.5em;
-}
+.doc :deep(h3),
 .doc :deep(h4),
 .doc :deep(h5),
 .doc :deep(h6) {
-  font-size: 14.5px;
-  margin: 1.6em 0 0.4em;
+  font-size: 14px;
+  margin: 1.2em 0 0.3em;
 }
 
 /* ── title page ─────────────────────────────────────────────────────────── */
 .doc :deep(.titlepage) {
-  margin: 0 0 40px;
-  padding: 40px 48px 28px;
+  margin: 0 0 28px;
+  padding: 32px 40px 22px;
   border: 1px solid var(--line);
   border-radius: 14px;
   background: var(--bg-elev);
@@ -327,16 +324,17 @@ defineExpose({ load, scrollTo, headingFor });
 
 /* ── front matter (Foreword) ────────────────────────────────────────────── */
 .doc :deep(.front-matter) {
-  margin: 0 0 40px;
+  margin: 0 0 28px;
   padding: 8px 0 0;
   border-top: 1px solid var(--line);
 }
 .doc :deep(.front-heading) {
-  margin: 18px 0 12px;
-  font-size: 22px;
+  margin: 0 0 8px;
+  font-size: 17px;
+  font-weight: 700;
 }
 .doc :deep(.front-matter p) {
-  margin: 0 0 0.8em;
+  margin: 0 0 0.45em;
 }
 .doc :deep(.version-line) {
   margin: 0.6em 0 0.2em !important;
@@ -350,11 +348,11 @@ defineExpose({ load, scrollTo, headingFor });
 .doc :deep(.clause-defs) {
   display: grid;
   grid-template-columns: max-content 1fr;
-  gap: 4px 14px;
-  margin: 6px 0 12px;
+  gap: 2px 14px;
+  margin: 4px 0 8px;
 }
 .doc :deep(.clause-defs dt) {
-  font-weight: 600;
+  font-weight: 700;
   white-space: nowrap;
 }
 .doc :deep(.clause-defs dd) {
@@ -383,39 +381,48 @@ defineExpose({ load, scrollTo, headingFor });
   left: 0;
   width: 56px;
   text-align: right;
-  font-weight: 600;
+  font-weight: inherit;
   font-variant-numeric: tabular-nums;
   color: var(--accent);
-  font-size: 0.92em;
+  font-size: inherit;
 }
 .doc :deep(.clause-heading .title) {
   flex: 1;
 }
-.doc :deep(.clause-heading h1),
-.doc :deep(h1.clause-heading) {
-  border-top: 2px solid var(--line);
-  padding-top: 18px;
-  margin-top: 48px;
-}
-.doc :deep(section.clause[data-level="1"]) {
-  margin-top: 24px;
-}
+/* 3GPP prints all clause headings at the body size: level 1 is bold over a
+   rule, level 2 bold, level 3 bold but with the number in a lighter tone,
+   deeper levels plain text so they don't compete with the body. */
 .doc :deep(section.clause[data-level="1"] > .clause-heading) {
-  font-size: 22px;
+  font-size: 14px;
+  font-weight: 700;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  margin: 20px 0 6px;
 }
 .doc :deep(section.clause[data-level="2"] > .clause-heading) {
-  font-size: 17px;
-  margin-top: 28px;
+  font-size: 14px;
+  font-weight: 700;
+  margin: 14px 0 4px;
 }
 .doc :deep(section.clause[data-level="3"] > .clause-heading) {
-  font-size: 15.5px;
-  margin-top: 22px;
+  font-size: 14px;
+  font-weight: 700;
+  margin: 11px 0 3px;
+}
+.doc :deep(section.clause[data-level="3"] > .clause-heading .no) {
+  color: var(--fg);
 }
 .doc :deep(section.clause[data-level="4"] > .clause-heading),
 .doc :deep(section.clause[data-level="5"] > .clause-heading),
 .doc :deep(section.clause[data-level="6"] > .clause-heading) {
-  font-size: 14.5px;
-  margin-top: 18px;
+  font-size: 14px;
+  font-weight: 400;
+  margin: 9px 0 2px;
+}
+.doc :deep(section.clause[data-level="4"] > .clause-heading .no),
+.doc :deep(section.clause[data-level="5"] > .clause-heading .no),
+.doc :deep(section.clause[data-level="6"] > .clause-heading .no) {
+  color: var(--fg);
 }
 .doc :deep(.clause-heading em),
 .doc :deep(.clause-heading .title em) {
@@ -423,44 +430,43 @@ defineExpose({ load, scrollTo, headingFor });
   font-weight: 600;
 }
 .doc :deep(section.clause > p) {
-  margin: 0 0 0.7em;
-}
-.doc :deep(section.clause > p + p) {
-  margin-top: -0.2em;
+  margin: 0 0 0.45em;
 }
 /* the annex banner */
 .doc :deep(section.clause.annex) {
-  margin-top: 56px;
+  margin-top: 36px;
   padding-top: 0;
 }
 .doc :deep(section.clause.annex > .clause-heading) {
   display: block;
-  font-size: 20px;
+  font-size: 14px;
+  font-weight: 700;
 }
 .doc :deep(section.clause.annex > .clause-heading .no) {
   position: static;
   display: block;
   width: auto;
   text-align: left;
-  font-size: 0.85em;
+  color: var(--accent);
+  font-size: 12px;
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
 .doc :deep(section.clause.annex > .clause-heading .title) {
   display: block;
-  margin-top: 2px;
+  margin-top: 1px;
 }
 
 /* ── lists, steps, notes ────────────────────────────────────────────────── */
 .doc :deep(.clause-list) {
-  margin: 0.2em 0 0.9em;
+  margin: 0.1em 0 0.5em;
   padding: 0;
   list-style: none;
 }
 .doc :deep(.clause-list li) {
   position: relative;
-  margin: 0 0 0.35em;
-  padding-left: 36px;
+  margin: 0 0 0.12em;
+  padding-left: 34px;
 }
 .doc :deep(.clause-list.bullets li)::before {
   content: "–";
@@ -478,13 +484,13 @@ defineExpose({ load, scrollTo, headingFor });
   font-variant-numeric: tabular-nums;
 }
 .doc :deep(.note) {
-  margin: 0.8em 0 0.9em;
-  padding: 8px 12px;
+  margin: 0.5em 0 0.6em;
+  padding: 6px 10px;
   border-left: 3px solid var(--accent);
   border-radius: 0 6px 6px 0;
   background: var(--accent-soft);
-  font-size: 13.5px;
-  line-height: 1.55;
+  font-size: 13px;
+  line-height: 1.4;
 }
 .doc :deep(.note-label) {
   font-weight: 600;
@@ -495,8 +501,8 @@ defineExpose({ load, scrollTo, headingFor });
   margin: 0.2em 0 0.9em;
 }
 .doc :deep(.clause-defs.terms dt) {
-  margin-top: 0.7em;
-  font-weight: 600;
+  margin-top: 0.45em;
+  font-weight: 700;
 }
 .doc :deep(.clause-defs.terms dt::after) {
   content: ":";
@@ -507,10 +513,10 @@ defineExpose({ load, scrollTo, headingFor });
 
 /* ── figures, tables, code ──────────────────────────────────────────────── */
 .doc :deep(figure.spec-figure) {
-  margin: 14px 0 18px;
-  padding: 12px 12px 8px;
+  margin: 10px 0 12px;
+  padding: 10px 10px 6px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 8px;
   background: var(--bg-elev);
   text-align: center;
 }
@@ -534,8 +540,8 @@ defineExpose({ load, scrollTo, headingFor });
 }
 .doc :deep(figcaption),
 .doc :deep(p.caption) {
-  margin-top: 8px;
-  font-size: 12.5px;
+  margin-top: 6px;
+  font-size: 12px;
   color: var(--fg-dim);
   text-align: center;
 }
@@ -560,18 +566,18 @@ defineExpose({ load, scrollTo, headingFor });
   display: block;
   max-width: 100%;
   overflow-x: auto;
-  margin: 12px 0 18px;
+  margin: 8px 0 12px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 6px;
   border-collapse: separate;
   border-spacing: 0;
-  font-size: 12.5px;
+  font-size: 12px;
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
   line-height: 1.45;
 }
 .doc :deep(th),
 .doc :deep(td) {
-  padding: 6px 10px;
+  padding: 4px 8px;
   border-bottom: 1px solid var(--line);
   vertical-align: top;
   text-align: left;
@@ -645,9 +651,6 @@ defineExpose({ load, scrollTo, headingFor });
   .doc :deep(.clause-heading .no) {
     width: 36px;
     font-size: 0.85em;
-  }
-  .doc :deep(section.clause[data-level="1"] > .clause-heading) {
-    font-size: 19px;
   }
   .doc :deep(.clause-list li) {
     padding-left: 28px;
