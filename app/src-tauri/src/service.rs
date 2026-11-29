@@ -2028,16 +2028,21 @@ impl AppState {
                         };
                         positional.push(text);
                     }
-                    let lines: Vec<String> = if !by_number.is_empty() {
+                    // numbered answers are mapped by number (a dropped line must not shift the rest);
+                    // only a model that ignored the numbering falls back to position
+                    // numbered answers are mapped by number (a dropped line must not shift the rest);
+                    // only a model that ignored the numbering falls back to position
+                    let resolved: Vec<Option<String>> = if !by_number.is_empty() {
                         chunk
                             .iter()
                             .enumerate()
-                            .filter_map(|(i, _)| by_number.get(&(i + 1)).cloned())
+                            .map(|(i, _)| by_number.get(&(i + 1)).cloned())
                             .collect()
                     } else {
-                        positional
+                        positional.into_iter().map(Some).collect()
                     };
-                    for ((index, source), translated) in chunk.iter().zip(lines) {
+                    for ((index, source), translated) in chunk.iter().zip(resolved) {
+                        let Some(translated) = translated else { continue };
                         if translated.is_empty() {
                             continue;
                         }
@@ -3718,6 +3723,37 @@ mod tests {
         // only answers once, so reaching it again would fail
         let again = state.translate_many_with(&endpoint, &texts).await.unwrap();
         assert_eq!(again, out);
+    }
+
+    #[tokio::test]
+    async fn translate_many_keeps_each_translation_with_its_own_source_when_a_line_is_dropped() {
+        let (_dir, state) = paper_state();
+        // the model answered 1 and 3 but silently dropped line 2
+        let reply = r#"{"content":[{"type":"text","text":"1|参考文献分为特定引用和非特定引用两类。\n3|对于非特定引用，采用最新版本。\n"}]}"#;
+        let (base_url, _seen) = spawn_recording_mock_server(reply.to_string()).await;
+        let endpoint = ChatEndpoint {
+            base_url,
+            auth_token: "token".into(),
+            model: "text-model".into(),
+            system: "system".into(),
+            vision: false,
+        };
+        let texts = vec![
+            "References are either specific or non-specific.".to_string(),
+            "For a specific reference, subsequent revisions do not apply.".to_string(),
+            "For a non-specific reference, the latest version applies.".to_string(),
+        ];
+        let out = state.translate_many_with(&endpoint, &texts).await.unwrap();
+        // before: the positional zip stored "3|…" under the second source
+        assert_eq!(out[0].as_deref(), Some("参考文献分为特定引用和非特定引用两类。"));
+        assert_eq!(out[1], None);
+        assert_eq!(out[2].as_deref(), Some("对于非特定引用，采用最新版本。"));
+        // and the cache agrees: the dropped line left nothing behind, line 3 is stored under its own source
+        let store = state.open_store().unwrap();
+        let key3 = crate::derivation::fingerprint(texts[2].as_bytes());
+        let key2 = crate::derivation::fingerprint(texts[1].as_bytes());
+        assert_eq!(store.cached_translation(&key3).unwrap().as_deref(), Some("对于非特定引用，采用最新版本。"));
+        assert_eq!(store.cached_translation(&key2).unwrap(), None);
     }
 
     /// One-shot SSE server: writes the given `data:` frames one at a time with
