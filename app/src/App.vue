@@ -23,10 +23,11 @@ import Divider from "./components/Divider.vue";
 import EpisodePicker from "./components/EpisodePicker.vue";
 import { paperInsights, annotateText } from "./api";
 import { looksChinese } from "./lib/textDetect";
-import type { Citation, Derivation, PaperSummary, FormulaExplanation, FormulaLevel } from "./api";
+import type { Citation, Course, Derivation, PaperSummary, FormulaExplanation, FormulaLevel } from "./api";
 import ModelPicker from "./components/ModelPicker.vue";
 import CourseSwitcher from "./components/CourseSwitcher.vue";
 import AddCourseDialog from "./components/AddCourseDialog.vue";
+import DiscoverView from "./components/DiscoverView.vue";
 import SettingsPanel from "./components/SettingsPanel.vue";
 import SubtitlePanel from "./components/SubtitlePanel.vue";
 import { loadTranscriptLines, type SubtitleLine } from "./api";
@@ -127,6 +128,25 @@ const videoSrc = ref("");
 const videoElKey = ref(0); // forces the <video> element to reload on episode change
 const settingsOpen = ref(false);
 const courseDialogOpen = ref(false);
+/**
+ * What fills the workspace: the three-pane reader, or the arXiv「探索」page.
+ * The reader is only hidden (v-show), so video / PDF / scroll state survive.
+ */
+const mainView = ref<"reader" | "discover">("reader");
+const discovering = computed(() => mainView.value === "discover");
+function openDiscover() {
+  mainView.value = "discover";
+  chatFullscreen.value = false;
+}
+function closeDiscover() {
+  mainView.value = "reader";
+}
+/** A paper imported from 探索 becomes the active course; show it in the reader. */
+async function onDiscovered(course: Course) {
+  await onCourseAdded(course);
+  closeDiscover();
+}
+
 /** Which form the dialog shows first: a course (video) or a paper (arXiv). */
 const courseDialogTab = ref<"course" | "paper">("course");
 
@@ -1180,7 +1200,16 @@ async function reloadLlm() {
         @switched="onCourseSwitched"
         @add="openCourseDialog('course')"
         @add-paper="openCourseDialog('paper')"
+        @discover="openDiscover"
       />
+      <button
+        class="discover-btn"
+        :class="{ on: discovering }"
+        title="探索 arXiv：最新论文、搜索、作者订阅"
+        data-action="toggle-discover"
+        :aria-pressed="discovering"
+        @click="discovering ? closeDiscover() : openDiscover()"
+      >⌕ 探索</button>
       <button
         v-if="canAutoChapters && !chapterJob"
         class="chapter-auto-btn"
@@ -1231,7 +1260,18 @@ async function reloadLlm() {
       class="workspace"
       :class="{ 'chat-fullscreen': chatFullscreen }"
     >
-      <div ref="panesRef" class="panes" :class="{ 'paper-mode': isPaper }">
+      <DiscoverView
+        :visible="discovering"
+        @close="closeDiscover"
+        @imported="onDiscovered"
+      />
+
+      <div
+        ref="panesRef"
+        v-show="!discovering"
+        class="panes"
+        :class="{ 'paper-mode': isPaper }"
+      >
         <aside
           class="pane left"
           :style="{ width: layout.leftWidth.value + 'px' }"
@@ -1737,6 +1777,22 @@ body,
   min-height: 0;
   min-width: 0;
   position: relative; /* anchor for the floating center-restore strip */
+}
+.discover-btn {
+  flex: 0 0 auto;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-dim);
+  cursor: pointer;
+}
+.discover-btn:hover,
+.discover-btn.on {
+  color: var(--fg);
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 .panes {
   position: relative;

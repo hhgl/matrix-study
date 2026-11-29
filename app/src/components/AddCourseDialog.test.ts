@@ -514,68 +514,16 @@ describe("AddCourseDialog", () => {
     expect(shown(w, '[data-action="confirm-add-course"]')).toBe(false);
   });
 
-  it("lists the newest papers of a category when the paper tab opens", async () => {
+  it("hands off to the discover page instead of listing papers inline", async () => {
     const w = mountDialog();
     await showPaper(w);
     await flushPromises();
-    expect(discoverPapers).toHaveBeenLastCalledWith("", "cs.LG", 20);
-    const rows = w.findAll('[data-role="feed-list"] .feed-item');
-    expect(rows).toHaveLength(2);
-    expect(rows[0].text()).toContain("Counterfactual World Models");
-    expect(rows[0].text()).toContain("Randall Balestriero, Yann LeCun, Kerda Varaku");
-    expect(rows[0].text()).toContain("cs.LG");
-    expect(rows[0].text()).toContain("2026-11-18");
-    expect(rows[0].text()).toContain("12 pages");
-    expect(w.find('[data-role="feed-meta"]').text()).toContain("共 242 篇");
-  });
-
-  it("switches the category and reloads the listing", async () => {
-    const w = mountDialog();
-    await showPaper(w);
-    await flushPromises();
-    await w.find('[data-role="feed-category"]').setValue("cs.CV");
-    await flushPromises();
-    expect(discoverPapers).toHaveBeenLastCalledWith("", "cs.CV", 20);
-  });
-
-  it("searches by keyword and by author from the feed bar", async () => {
-    const w = mountDialog();
-    await showPaper(w);
-    await flushPromises();
-    await w.find('[data-feed="search"]').trigger("click");
-    await flushPromises();
-    await w.find('[data-role="feed-text"]').setValue("sliding window attention");
-    await w.find('[data-action="feed-refresh"]').trigger("click");
-    await flushPromises();
-    expect(discoverPapers).toHaveBeenLastCalledWith("sliding window attention", "cs.LG", 20);
-    await w.find('[data-feed="author"]').trigger("click");
-    await flushPromises();
-    await w.find('[data-role="feed-text"]').setValue("Yann LeCun");
-    await w.find('[data-action="feed-refresh"]').trigger("click");
-    await flushPromises();
-    expect(discoverPapers).toHaveBeenLastCalledWith("au:Yann LeCun", "cs.LG", 20);
-  });
-
-  it("picks a listed paper, probes it and enables the import button", async () => {
-    probePaper.mockResolvedValue({ ...PAPER, arxivId: "2611.24778" });
-    const w = mountDialog();
-    await showPaper(w);
-    await flushPromises();
-    await w.find('[data-action="feed-pick"]').trigger("click");
-    await flushPromises();
-    expect(probePaper).toHaveBeenCalledWith("2611.24778");
-    expect((w.find('[data-role="paper-input"]').element as HTMLInputElement).value).toBe("2611.24778");
-    expect(w.find('[data-action="import-paper"]').attributes("disabled")).toBeUndefined();
-  });
-
-  it("shows the feed error instead of a list when arXiv fails", async () => {
-    discoverPapers.mockRejectedValue(new Error("连接 arXiv 失败"));
-    const w = mountDialog();
-    await showPaper(w);
-    await flushPromises();
-    expect(w.find('[data-role="feed-error"]').text()).toContain("连接 arXiv 失败");
+    expect(discoverPapers).not.toHaveBeenCalled();
     expect(w.find('[data-role="feed-list"]').exists()).toBe(false);
+    await w.find('[data-action="open-discover"]').trigger("click");
+    expect(w.emitted("discover")).toHaveLength(1);
   });
+
 
   it("emits close from the cancel button", async () => {
     const w = mountDialog();

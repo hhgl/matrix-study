@@ -170,4 +170,13 @@ describe("CourseSwitcher", () => {
     expect(matrix.text()).toContain("教材 ✓");
     expect(w.find('[data-course-status="physics"]').text()).toContain("空目录");
   });
+
+  it("hands off to the discover page from the menu", async () => {
+    const w = mount(CourseSwitcher, { props: {}, attachTo: document.body });
+    await w.find('[data-action="open-course-picker"]').trigger("click");
+    await w.find('[data-action="open-discover"]').trigger("click");
+    expect(w.emitted("discover")).toHaveLength(1);
+    // the menu closes behind the page
+    expect(w.find('[data-course-menu]').exists()).toBe(false);
+  });
 });
