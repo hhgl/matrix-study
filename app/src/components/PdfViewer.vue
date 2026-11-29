@@ -473,6 +473,10 @@ async function renderPage(pageNum: number) {
     const dpr = window.devicePixelRatio || 1;
     const unscaled = pdfPage.getViewport({ scale: 1 });
     naturalSize.value = { width: unscaled.width, height: unscaled.height };
+    // Measure the scroll box now instead of trusting the cached value: the fit
+    // toggle and the ResizeObserver can race, and a stale box makes the page
+    // wider than the column — cut off on both sides and unreachable by scroll.
+    measureWrap();
     const baseScale = props.scale ?? fitScale(wrapSize.value, naturalSize.value, props.fit ?? "width");
     lastBaseScale = baseScale;
     const viewport = pdfPage.getViewport({ scale: baseScale * dpr });
@@ -517,6 +521,13 @@ async function renderPage(pageNum: number) {
     trace(
       `rendered page ${pageNum}: canvas ${canvas.width}x${canvas.height} css ${canvas.style.width}x${canvas.style.height} ink=${nonWhite}/${sampled}`,
     );
+    // A page that shrank (width fit → page fit, or a wider column) must start at
+    // its top; a leftover scroll offset would hide the header for good.
+    const wrap = canvasWrapRef.value;
+    if (wrap && wrap.scrollTop > 0) {
+      wrap.scrollTop = 0;
+      measurePage();
+    }
   } catch (e) {
     if (myToken !== renderToken) return;
     error.value = e instanceof Error ? e.message : String(e);
@@ -653,10 +664,19 @@ watch(
 
 let wrapObserver: ResizeObserver | null = null;
 
+/** Below this the column is clearly not laid out yet (startup, hidden tab). */
+const MIN_BOX_WIDTH = 120;
+
 function measureWrap() {
   const el = canvasWrapRef.value;
   if (!el) return;
-  wrapSize.value = { width: el.clientWidth, height: el.clientHeight };
+  // `clientWidth/Height` exclude scrollbars; the fit must target the area the
+  // page can actually occupy, otherwise the scrollbar that appears after a render
+  // changes the box and triggers another render (an endless shrink/grow loop).
+  const next = { width: el.clientWidth, height: el.clientHeight };
+  // A box that is still tiny belongs to a layout that has not happened yet:
+  // keep the last sane measurement instead of shrinking the page to nothing.
+  if (next.width >= MIN_BOX_WIDTH || !wrapSize.value.width) wrapSize.value = next;
 }
 
 onMounted(() => {
@@ -664,11 +684,13 @@ onMounted(() => {
   wrapObserver = new ResizeObserver(() => {
     measureWrap();
     measurePage();
-    // keep the page fitted while the window changes; skip the first pass
-    // (renderPage is already in flight) and never override an explicit scale
-    if (props.scale === undefined && naturalSize.value.width && numPages.value) {
+    // Keep the page fitted while the window changes (sidebar opening, column
+    // drag, window resize). Compare against the scale the canvas was actually
+    // painted at so a late layout always wins over the startup guess. Only a
+    // change of ≥ 8px matters: a scrollbar appearing is not a new column width.
+    if (props.scale === undefined && naturalSize.value.width && numPages.value && wrapSize.value.width >= MIN_BOX_WIDTH) {
       const next = fitScale(wrapSize.value, naturalSize.value, props.fit ?? "width");
-      if (Math.abs(next - lastBaseScale) > 0.01) void renderPage(props.page);
+      if (Math.abs(next - lastBaseScale) * naturalSize.value.width >= 8) void renderPage(props.page);
     }
   });
   if (canvasWrapRef.value) wrapObserver.observe(canvasWrapRef.value);
@@ -872,13 +894,18 @@ onBeforeUnmount(() => {
   font-variant-numeric: tabular-nums;
   font-size: 13px;
 }
+/* Block layout on purpose: a flex container that centres an item taller than
+   itself overflows on BOTH sides, and the overflow-start side can never be
+   scrolled to — the top of the page would stay hidden. `margin: auto` only
+   centres horizontally, so vertical overflow goes to the bottom and scrolls. */
 .canvas-wrap {
   position: relative;
   flex: 1;
+  min-height: 0;
   overflow: auto;
-  display: flex;
-  justify-content: center;
+  display: block;
   padding: 12px;
+  box-sizing: border-box;
 }
 canvas {
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.4);
@@ -886,7 +913,7 @@ canvas {
 }
 .page {
   position: relative;
-  align-self: center;
+  margin: 0 auto;
 }
 .hl {
   position: absolute;
