@@ -545,6 +545,10 @@ async function openInsightsTab() {
 // ── Figure interpretation (crop a figure out of the paper) ────────────────
 const figureMode = ref(false);
 
+/** Print the Chinese translation under each PDF paragraph (the page is re-laid out). */
+const pdfTranslated = ref(localStorage.getItem("matrixstudy.pdf.translate") === "1");
+watch(pdfTranslated, (next) => localStorage.setItem("matrixstudy.pdf.translate", next ? "1" : "0"));
+
 function toggleFigureMode() {
   if (figureMode.value) {
     exitCropModes();
@@ -1524,6 +1528,16 @@ async function reloadLlm() {
             </button>
             <button
               type="button"
+              data-action="toggle-pdf-translate"
+              :class="{ active: pdfTranslated }"
+              :aria-pressed="pdfTranslated"
+              title="每段下方插入中文译文（重新排版这一页）"
+              @click="pdfTranslated = !pdfTranslated"
+            >
+              {{ pdfTranslated ? "关闭译文" : "逐段翻译" }}
+            </button>
+            <button
+              type="button"
               class="fit-toggle"
               data-action="toggle-pdf-fit"
               :title="pdfFit === 'page' ? '整页显示：一页完整可见' : '适合宽度：填满栏宽，上下滚动'"
@@ -1577,6 +1591,7 @@ async function reloadLlm() {
             :annotation="selectionAnnotation"
             :note="selectionNote"
             :annotation-text="activeSelection?.text ?? ''"
+            :translated="pdfTranslated"
             @note="onPdfNote"
           />
           <div v-else-if="!isSpec" class="placeholder">

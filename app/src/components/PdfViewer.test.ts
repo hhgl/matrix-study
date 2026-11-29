@@ -3,7 +3,7 @@ import { mount, flushPromises } from "@vue/test-utils";
 import PdfViewer from "./PdfViewer.vue";
 
 // A fake pdf.js document: 3 pages, each render() records its call.
-function makeFakeDoc(numPages: number) {
+function makeFakeDoc(numPages: number, items: unknown[] = []) {
   const renders: { pageNum: number; viewport: { width: number; height: number } }[] = [];
   const pages = Array.from({ length: numPages }, (_, i) => {
     const pageNum = i + 1;
@@ -14,7 +14,7 @@ function makeFakeDoc(numPages: number) {
         renders.push({ pageNum, viewport: opts.viewport });
         return { promise: Promise.resolve() };
       },
-      getTextContent: async () => ({ items: [], styles: {} }),
+      getTextContent: async () => ({ items: items.map((it) => ({ ...(it as object) })), styles: {} }),
       // @see https://github.com/mozilla/pdf.js/issues/8305 for cleanup
       cleanup: () => {},
     };
@@ -28,6 +28,16 @@ function makeFakeDoc(numPages: number) {
 }
 
 const mockGetDocument = vi.fn();
+const translateDocument = vi.fn();
+const onTranslatedLine = vi.fn();
+vi.mock("../api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../api")>();
+  return {
+    ...actual,
+    translateDocument: (...a: unknown[]) => translateDocument(...a),
+    onTranslatedLine: (...a: unknown[]) => onTranslatedLine(...a),
+  };
+});
 vi.mock("pdfjs-dist", () => ({
   getDocument: (...args: unknown[]) => mockGetDocument(...args),
   GlobalWorkerOptions: { workerSrc: "" },
@@ -40,16 +50,34 @@ vi.mock("pdfjs-dist", () => ({
   },
 }));
 
+/** Two paragraphs of text items, as pdf.js reports them (transform: [a,b,c,d,e,f]; (e,f) = baseline). */
+const PARAGRAPHS = [
+  { str: "Attention Is All", transform: [12, 0, 0, 12, 10, 30], width: 90, hasEOL: true },
+  { str: "The dominant sequence transduction models", transform: [12, 0, 0, 12, 10, 50], width: 300, hasEOL: true },
+  { str: "are based on complex recurrent or convolutional", transform: [12, 0, 0, 12, 10, 70], width: 320, hasEOL: true },
+  { str: "networks.", transform: [12, 0, 0, 12, 10, 90], width: 70, hasEOL: true },
+  { str: "We propose a new simple architecture,", transform: [12, 0, 0, 12, 10, 130], width: 280, hasEOL: true },
+  { str: "the Transformer, based solely on attention.", transform: [12, 0, 0, 12, 10, 150], width: 300, hasEOL: true },
+];
+
 function setDoc(doc: ReturnType<typeof makeFakeDoc>) {
   mockGetDocument.mockReturnValue({ promise: Promise.resolve(doc) });
 }
 
 beforeEach(() => {
   mockGetDocument.mockReset();
+  translateDocument.mockReset();
+  onTranslatedLine.mockReset().mockResolvedValue(() => undefined);
   // happy-dom returns null for getContext("2d"); provide a minimal stub so the
   // component's render path runs.
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
-    // enough surface for pdf.js page.render — most calls are no-ops in tests
+    // enough surface for pdf.js page.render and the reflow painter — all no-ops
+    fillRect: () => {},
+    drawImage: () => {},
+    fillText: () => {},
+    measureText: (text: string) => ({ width: String(text).length * 12 }),
+    save: () => {},
+    restore: () => {},
   } as unknown as CanvasRenderingContext2D);
 });
 
@@ -313,5 +341,35 @@ it("emits select(cssRect) when the user drags and confirms a region", async () =
     expect(page.style.height).toBe("240px");
     // and the pdf.js scale variables follow the same number
     expect(page.style.getPropertyValue("--total-scale-factor")).toBe("1.2");
+  });
+
+  it("asks for the paragraphs of the page and prints the Chinese under each one when translation is on", async () => {
+    const doc = makeFakeDoc(1, PARAGRAPHS);
+    setDoc(doc);
+    translateDocument.mockImplementation(async (texts: string[]) => texts.map((t) => `译:${t.slice(0, 8)}`));
+    const w = mount(PdfViewer, { props: { src: "asset://paper.pdf", page: 1, translated: true }, attachTo: document.body });
+    await flushPromises();
+    await new Promise((r) => setTimeout(r, 30));
+    // the two body paragraphs, in document order; the short title line above
+    // them is merged into the first paragraph by the line-gap rule (same pitch),
+    // which is acceptable: a title is translated together with its first line.
+    expect(translateDocument).toHaveBeenCalledTimes(1);
+    const requested = (translateDocument.mock.calls[0][0] as string[]).map((t) => t.replace(/\s+/g, " ").trim());
+    expect(requested.map((t) => t.split(" ").slice(0, 2).join(" "))).toEqual(["Attention Is", "We propose"]);
+    // every paragraph is sent whole, with its line breaks folded to spaces
+    expect(requested[0].endsWith("networks.")).toBe(true);
+    expect(requested[1].endsWith("attention.")).toBe(true);
+    // the page grew to make room for the two Chinese bands (200px original)
+    const page = w.element.querySelector(".page") as HTMLElement;
+    expect(parseFloat(page.style.height)).toBeGreaterThan(200);
+    w.unmount();
+  });
+
+  it("does not translate anything while the switch is off", async () => {
+    const doc = makeFakeDoc(1, PARAGRAPHS);
+    setDoc(doc);
+    mount(PdfViewer, { props: { src: "asset://paper.pdf", page: 1 } });
+    await flushPromises();
+    expect(translateDocument).not.toHaveBeenCalled();
   });
 });
