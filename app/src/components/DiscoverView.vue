@@ -511,7 +511,14 @@ defineExpose({
           :class="{ selected: biliSelected === hit.bvid }"
           :data-bvid="hit.bvid"
         >
-          <button type="button" class="card-main" data-action="pick-bili" @click="pickBili(hit)">
+          <div
+            class="card-main bili-main"
+            role="button"
+            tabindex="0"
+            data-action="pick-bili"
+            @click="pickBili(hit)"
+            @keydown.enter.prevent="pickBili(hit)"
+          >
             <img v-if="hit.pic" class="thumb" :src="hit.pic.startsWith('//') ? `https:${hit.pic}` : hit.pic" alt="" loading="lazy" />
             <span class="card-body">
               <span class="card-title">{{ hit.title }}</span>
@@ -524,7 +531,7 @@ defineExpose({
                 <span>{{ date(hit.pubdate) }}</span>
               </span>
             </span>
-          </button>
+          </div>
         </li>
       </ul>
       <div v-if="biliLoaded && !biliHits.length && !biliLoading" class="dim center" data-role="bili-empty">
@@ -1206,10 +1213,15 @@ h1 {
 }
 
 /* ---- B 站课程 ---- */
-.bili-card .card-main {
+.bili-main {
   display: flex;
+  flex-direction: row;
   gap: 12px;
   align-items: flex-start;
+  width: 100%;
+  min-width: 0;
+  color: var(--fg);
+  cursor: pointer;
 }
 .bili-card .thumb {
   flex: 0 0 128px;
@@ -1220,16 +1232,17 @@ h1 {
   background: var(--bg-hover);
 }
 .bili-card .card-body {
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+  color: var(--fg);
 }
 .bili-card .card-title {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  display: block;
   overflow: hidden;
+  color: var(--fg);
 }
 .bili .more,
 .more {
