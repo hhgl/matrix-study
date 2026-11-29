@@ -39,6 +39,23 @@ fn translation_prompt(text: &str) -> String {
     format!("请翻译下面的片段：\n\n{text}")
 }
 
+/// System prompt for a numbered batch (listing titles, author names).
+const BATCH_TRANSLATE_SYSTEM: &str = "你是学术翻译。用户会给出若干条带编号的英文片段，\
+把每一条翻成简洁、准确的中文，按编号顺序每行输出一条译文，格式为 \"序号|译文\"；\
+人名按通行译法翻译（如 Kevin Li → 凯文·李），没有通行译法的保留原文；\
+术语首次出现时在括号里保留英文原词；只输出译文行，不要解释、不要加引号。";
+
+/// Passages per translation request (titles + author lines of a listing).
+const TRANSLATE_BATCH: usize = 8;
+
+fn batch_translation_prompt(items: &[(usize, String)]) -> String {
+    let mut prompt = String::from("请翻译下面的片段，每行输出 \"序号|译文\"：\n");
+    for (index, text) in items {
+        prompt.push_str(&format!("{}|{}\n", index + 1, text));
+    }
+    prompt
+}
+
 pub const SYSTEM_PROMPT_BASE: &str = "回答用中文，推导清晰；若问题超出课程范围或你不确定，明确说明，不要编造。\
 所有数学公式、符号和推导步骤必须用 LaTeX 书写，并用分隔符包裹：行内公式用 $...$，\
 独立成行的公式用 $$...$$。即使是单个符号（如希腊字母、向量、矩阵，例如 $\\alpha$、$\\boldsymbol{x}$）\
@@ -1748,6 +1765,120 @@ impl AppState {
         self.translate_text_with(&endpoint, text).await
     }
 
+    /// Translates a list of short passages in one request (arXiv listing
+    /// titles, author names), answering in the order given. One call for a
+    /// whole page instead of one per card keeps the listing cheap; each
+    /// passage is still cached on its own, so a re-render only sends the
+    /// ones that were never translated.
+    pub async fn translate_many(&self, texts: &[String]) -> Result<Vec<Option<String>>, String> {
+        let endpoint = self.chat_endpoint()?;
+        self.translate_many_with(&endpoint, texts).await
+    }
+
+    /// Same as [`Self::translate_many`] against an explicit endpoint.
+    pub async fn translate_many_with(
+        &self,
+        endpoint: &ChatEndpoint,
+        texts: &[String],
+    ) -> Result<Vec<Option<String>>, String> {
+        if texts.iter().all(|t| t.trim().chars().count() < 2 || crate::text_is_chinese(t.trim())) {
+            return Ok(vec![None; texts.len()]);
+        }
+        let store = self.open_store()?;
+        let mut out: Vec<Option<String>> = vec![None; texts.len()];
+        let mut todo: Vec<(usize, String)> = Vec::new();
+        for (index, text) in texts.iter().enumerate() {
+            let key = crate::derivation::fingerprint(text.trim().as_bytes());
+            if text.trim().chars().count() < 2 || crate::text_is_chinese(text.trim()) {
+                continue;
+            }
+            if let Some(cached) = store.cached_translation(&key)? {
+                out[index] = Some(cached);
+            } else {
+                todo.push((index, text.trim().to_string()));
+            }
+        }
+        if todo.is_empty() {
+            return Ok(out);
+        }
+
+        // Keep each request short: the thinking budget is the same regardless
+        // of batch size, so a long listing is sent in slices and the caller
+        // only pays for the lines that were never translated.
+        let mut first_error: Option<String> = None;
+        for chunk in todo.chunks(TRANSLATE_BATCH) {
+            let total_chars: usize = chunk.iter().map(|(_, t)| t.chars().count()).sum();
+            // The translation itself is about as long as the source (×2 for
+            // CJK), plus headroom for the numbered prefixes; reasoning models
+            // spend their thinking first, so start with a roomy budget.
+            let budget = ((total_chars as u32) * 3 + 1500).clamp(1500, 6000);
+            match crate::llm::complete(
+                endpoint,
+                BATCH_TRANSLATE_SYSTEM,
+                &batch_translation_prompt(chunk),
+                budget,
+            )
+            .await
+            {
+                Ok(raw) => {
+                    // "3|译文": the model is asked to number each line; take the
+                    // lines that came back (a model may drop one), ignore the rest.
+                    let mut by_number: std::collections::BTreeMap<usize, String> = std::collections::BTreeMap::new();
+                    let mut positional: Vec<String> = Vec::new();
+                    for line in raw.lines() {
+                        let line = line.trim();
+                        if line.is_empty() {
+                            continue;
+                        }
+                        let text = match line.split_once('|') {
+                            Some((n, t)) if !n.trim().is_empty() && n.trim().chars().all(|c| c.is_ascii_digit()) => {
+                                if let Ok(number) = n.trim().parse::<usize>() {
+                                    by_number.insert(number, t.trim().trim_matches('"').trim().to_string());
+                                }
+                                continue;
+                            }
+                            _ => line.trim_matches('"').trim().to_string(),
+                        };
+                        positional.push(text);
+                    }
+                    let lines: Vec<String> = if !by_number.is_empty() {
+                        chunk
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, _)| by_number.get(&(i + 1)).cloned())
+                            .collect()
+                    } else {
+                        positional
+                    };
+                    for ((index, source), translated) in chunk.iter().zip(lines) {
+                        if translated.is_empty() {
+                            continue;
+                        }
+                        store.store_translation(
+                            &crate::derivation::fingerprint(source.as_bytes()),
+                            source,
+                            &translated,
+                            &endpoint.model,
+                        )?;
+                        out[*index] = Some(translated);
+                    }
+                }
+                Err(e) => {
+                    // remember why a slice failed, but let the other slices through
+                    if first_error.is_none() {
+                        first_error = Some(e);
+                    }
+                }
+            }
+        }
+        if out.iter().all(|t| t.is_none()) {
+            if let Some(e) = first_error {
+                return Err(e);
+            }
+        }
+        Ok(out)
+    }
+
     /// Same as [`Self::translate_text`] but against an explicit endpoint, which
     /// keeps the cache + prompt path testable without provider plumbing.
     pub async fn translate_text_with(&self, endpoint: &ChatEndpoint, text: &str) -> Result<String, String> {
@@ -1838,13 +1969,16 @@ impl AppState {
             Some(selected) => selected,
             None => self.effective_provider()?,
         };
+        // The catalog shows the bare name; the request body must carry the
+        // same bare name (MiniMax rejects `MiniMax-M3.1-Flash[1M]` with 400).
+        let model = config::normalize_model(&provider.model);
         let vision = self
             .manual_override_vision()
-            .unwrap_or_else(|| config::guess_vision(&provider.model));
+            .unwrap_or_else(|| config::guess_vision(&model));
         Ok(ChatEndpoint {
             base_url: provider.base_url,
             auth_token: provider.auth_token,
-            model: provider.model,
+            model,
             system: self.system_prompt(),
             vision,
         })
@@ -3361,6 +3495,103 @@ mod tests {
         // The mock only answers one request: a second call must come from cache.
         let second = state.translate_text_with(&endpoint, "Sliding window attention").await.unwrap();
         assert_eq!(second, "滑动窗口注意力");
+    }
+
+    #[tokio::test]
+    async fn translate_many_translates_a_page_in_one_request_and_caches_each_line() {
+        let (_dir, state) = paper_state();
+        let reply = r#"{"content":[{"type":"text","text":"1|CAMPS：适用于混合精度求解器的可组合适配器\n2|凯文·李，钱德拉吉特·巴贾吉\n3|反事实世界模型：会推理\"如果\"的 JEPA\n"}]}"#;
+        let (base_url, seen) = spawn_recording_mock_server(reply.to_string()).await;
+        let endpoint = ChatEndpoint {
+            base_url,
+            auth_token: "token".into(),
+            model: "text-model".into(),
+            system: "system".into(),
+            vision: false,
+        };
+        let texts = vec![
+            "CAMPS: Composable Adapters for Mixed-Precision Solvers".to_string(),
+            "Kevin Li, Chandrajit Bajaj".to_string(),
+            "Counterfactual World Models: JEPAs That Reason About \"What If\"".to_string(),
+        ];
+        let out = state.translate_many_with(&endpoint, &texts).await.unwrap();
+        assert_eq!(
+            out,
+            vec![
+                Some("CAMPS：适用于混合精度求解器的可组合适配器".to_string()),
+                Some("凯文·李，钱德拉吉特·巴贾吉".to_string()),
+                Some("反事实世界模型：会推理\"如果\"的 JEPA".to_string()),
+            ]
+        );
+        // one request carrying all three numbered passages
+        let body = seen.lock().unwrap().clone();
+        assert!(body.contains("1|CAMPS: Composable Adapters"), "{body}");
+        assert!(body.contains("3|Counterfactual World Models"), "{body}");
+        // the second call is served entirely from the per-line cache: the mock
+        // only answers once, so reaching it again would fail
+        let again = state.translate_many_with(&endpoint, &texts).await.unwrap();
+        assert_eq!(again, out);
+    }
+
+    #[tokio::test]
+    async fn translate_many_skips_chinese_and_too_short_passages_without_a_request() {
+        let (_dir, state) = paper_state();
+        let endpoint = ChatEndpoint {
+            base_url: "http://127.0.0.1:9".into(), // nothing listens here
+            auth_token: "token".into(),
+            model: "text-model".into(),
+            system: "system".into(),
+            vision: false,
+        };
+        let out = state
+            .translate_many_with(&endpoint, &["线性代数".to_string(), "a".to_string()])
+            .await
+            .unwrap();
+        assert_eq!(out, vec![None, None]);
+    }
+
+    #[tokio::test]
+    async fn translate_many_keeps_the_lines_a_model_did_answer() {
+        let (_dir, state) = paper_state();
+        let endpoint = ChatEndpoint {
+            base_url: spawn_mock_json_server(
+                r#"{"content":[{"type":"text","text":"1|第一篇\n2|第二篇\n"}]}"#.to_string(),
+            )
+            .await,
+            auth_token: "token".into(),
+            model: "text-model".into(),
+            system: "system".into(),
+            vision: false,
+        };
+        // three passages, one slice, the model skipped the third line
+        let out = state
+            .translate_many_with(
+                &endpoint,
+                &["First title".to_string(), "Second title".to_string(), "Third title".to_string()],
+            )
+            .await
+            .unwrap();
+        assert_eq!(out[0].as_deref(), Some("第一篇"));
+        assert_eq!(out[1].as_deref(), Some("第二篇"));
+        assert_eq!(out[2], None);
+    }
+
+    #[tokio::test]
+    async fn translate_many_surfaces_the_error_when_nothing_came_back() {
+        let (_dir, state) = paper_state();
+        // a server that answers with an empty body makes the client fail
+        let endpoint = ChatEndpoint {
+            base_url: "http://127.0.0.1:9".into(),
+            auth_token: "token".into(),
+            model: "text-model".into(),
+            system: "system".into(),
+            vision: false,
+        };
+        let err = state
+            .translate_many_with(&endpoint, &["First title".to_string()])
+            .await
+            .unwrap_err();
+        assert!(!err.is_empty());
     }
 
     #[tokio::test]

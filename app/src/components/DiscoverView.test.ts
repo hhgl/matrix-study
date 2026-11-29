@@ -12,6 +12,7 @@ const searchBilibili = vi.fn();
 const probeBilibili = vi.fn();
 const importBilibili = vi.fn();
 const bilibiliThumb = vi.fn();
+const translateMany = vi.fn();
 // Only the four functions this view calls go through the api module; the
 // library store is given a fake backend in beforeEach, so `...actual` is kept
 // for the types/consts without ever reaching for Tauri's invoke().
@@ -28,6 +29,7 @@ vi.mock("../api", async (importOriginal) => {
     importSpec: (...a: unknown[]) => importSpec(...a),
     searchBilibili: (...a: unknown[]) => searchBilibili(...a),
     bilibiliThumb: (...a: unknown[]) => bilibiliThumb(...a),
+    translateMany: (...a: unknown[]) => translateMany(...a),
     probeBilibili: (...a: unknown[]) => probeBilibili(...a),
     importBilibili: (...a: unknown[]) => importBilibili(...a),
     onBilibiliProgress: vi.fn(() => Promise.resolve(() => undefined)),
@@ -127,6 +129,13 @@ describe("DiscoverView", () => {
     importPaper.mockReset().mockResolvedValue(COURSE);
     searchBilibili.mockReset().mockResolvedValue(BILI_HITS);
     bilibiliThumb.mockReset().mockResolvedValue("data:image/jpeg;base64,/9j/");
+    translateMany.mockReset().mockImplementation(async (texts: string[]) =>
+      texts.map((text) =>
+        text.startsWith("Counterfactual") ? "反事实世界模型：会推理\"如果\"的 JEPA"
+        : text.startsWith("Kevin") || text.startsWith("Randall") ? "兰德尔·巴莱斯特里耶罗，杨立昆"
+        : "译文",
+      ),
+    );
     probeBilibili.mockReset().mockResolvedValue(BILI_PREVIEW);
     importBilibili.mockReset().mockResolvedValue(BILI_COURSE);
     // the real API answers with the canonical number it was asked about
@@ -150,6 +159,118 @@ describe("DiscoverView", () => {
     expect(w.find('[data-role="discover-meta"]').text()).toContain("共 242 篇");
     // more than four authors are folded, alphaXiv-style
     expect(cards[1].text()).toContain("等 6 人");
+  });
+
+  it("adds a Chinese echo under titles and authors when translation is on", async () => {
+    localStorage.setItem("matrixstudy.discover.translate", "1");
+    const w = mountView();
+    await flushPromises();
+    await flushPromises();
+    // one request for the whole page: titles and author lines of both papers
+    expect(translateMany).toHaveBeenCalledTimes(1);
+    const sent = translateMany.mock.calls[0][0] as string[];
+    expect(sent).toContain(PAPERS[0].title);
+    expect(sent).toContain(PAPERS[0].authors.join(", "));
+    expect(sent).toContain(PAPERS[1].title);
+    expect(sent).toHaveLength(4);
+    const card = w.find('[data-paper-id="2611.24778"]');
+    expect(card.find('[data-role="card-title-zh"]').text()).toBe("反事实世界模型：会推理\"如果\"的 JEPA");
+    expect(card.find('[data-role="card-authors-zh"]').text()).toBe("兰德尔·巴莱斯特里耶罗，杨立昆");
+    // the English line is still there
+    expect(card.find(".card-title").text()).toContain("Counterfactual World Models");
+    expect(w.find('[data-action="toggle-translate"]').attributes("aria-pressed")).toBe("true");
+    // the preview pane echoes the same translations
+    await w.find('[data-action="pick-paper"]').trigger("click");
+    await flushPromises();
+    expect(w.find('[data-role="preview-title-zh"]').text()).toContain("反事实世界模型");
+    expect(translateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not translate by default and stops when toggled off", async () => {
+    const w = mountView();
+    await flushPromises();
+    await flushPromises();
+    expect(translateMany).not.toHaveBeenCalled();
+    expect(w.find('[data-role="card-title-zh"]').exists()).toBe(false);
+    await w.find('[data-action="toggle-translate"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(translateMany).toHaveBeenCalledTimes(1);
+    expect(w.find('[data-role="card-title-zh"]').exists()).toBe(true);
+    await w.find('[data-action="toggle-translate"]').trigger("click");
+    await flushPromises();
+    expect(w.find('[data-role="card-title-zh"]').exists()).toBe(false);
+    expect(localStorage.getItem("matrixstudy.discover.translate")).toBe("0");
+  });
+
+  it("sends a long listing in small batches so a reasoning model can answer", async () => {
+    localStorage.setItem("matrixstudy.discover.translate", "1");
+    const many = Array.from({ length: 12 }, (_, i) => ({ ...PAPERS[0], arxivId: `2611.2500${i}`, title: `Paper number ${i} on a long listing` }));
+    discoverPapers.mockReset().mockResolvedValue({ query: "cat:cs.LG", total: 12, papers: many });
+    const w = mountView();
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+    // 12 papers × (title + authors) = 24 passages → 10 + 10 + 4, sent in order
+    const sizes = translateMany.mock.calls.map((call) => (call[0] as string[]).length);
+    expect(sizes).toEqual([10, 10, 4]);
+    expect(w.findAll('[data-role="card-title-zh"]')).toHaveLength(12);
+  });
+
+  it("shows a title echo that the model ended with a newline", async () => {
+    localStorage.setItem("matrixstudy.discover.translate", "1");
+    // the real backend keeps the line break the model appended to the last line
+    translateMany.mockReset().mockImplementation(async (texts: string[]) =>
+      texts.map((text) => (text === PAPERS[0].title ? "反事实世界模型：会推理\"如果\"的 JEPA\n" : text)),
+    );
+    const w = mountView();
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+    const first = w.find('[data-paper-id="2611.24778"]');
+    expect(first.find('[data-role="card-title-zh"]').text()).toBe("反事实世界模型：会推理\"如果\"的 JEPA");
+    expect(first.find('[data-role="card-authors-zh"]').exists()).toBe(false);
+  });
+
+  it("accepts a translation that keeps many English terms in brackets", async () => {
+    localStorage.setItem("matrixstudy.discover.translate", "1");
+    // 2 CJK runs around 3 English terms: under a third of the letters, still a translation
+    translateMany.mockReset().mockImplementation(async (texts: string[]) =>
+      texts.map((text) => (text === PAPERS[0].title ? "分词（Tokenisation）不在 APX 类中" : text)),
+    );
+    const w = mountView();
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+    expect(w.find('[data-role="card-title-zh"]').text()).toBe("分词（Tokenisation）不在 APX 类中");
+  });
+
+  it("does not print an unchanged name list twice", async () => {
+    localStorage.setItem("matrixstudy.discover.translate", "1");
+    // the model sends the second paper's author line back verbatim (no established Chinese names)
+    translateMany.mockReset().mockImplementation(async (texts: string[]) =>
+      texts.map((text) => (text.includes("Kappiyath") ? text : "中文译文")),
+    );
+    const w = mountView();
+    await flushPromises();
+    await flushPromises();
+    const first = w.find('[data-paper-id="2611.24778"]');
+    const second = w.find('[data-paper-id="2611.11379"]');
+    expect(first.find('[data-role="card-authors-zh"]').text()).toBe("中文译文");
+    // unchanged English is not a translation: no echo, no duplicate
+    expect(second.find('[data-role="card-authors-zh"]').exists()).toBe(false);
+    expect(second.text().match(/Kappiyath/g)?.length).toBe(1);
+  });
+
+  it("keeps the listing when translation fails", async () => {
+    localStorage.setItem("matrixstudy.discover.translate", "1");
+    translateMany.mockReset().mockRejectedValue(new Error("模型离线"));
+    const w = mountView();
+    await flushPromises();
+    await flushPromises();
+    expect(w.findAll('[data-action="pick-paper"]')).toHaveLength(2);
+    expect(w.find('[data-role="discover-error"]').exists()).toBe(false);
+    expect(w.find('[data-role="card-title-zh"]').exists()).toBe(false);
   });
 
   it("does not fetch while hidden and loads once it becomes visible", async () => {

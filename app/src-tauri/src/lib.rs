@@ -35,6 +35,29 @@ mod transcript;
 use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+/// True when a passage already reads as Chinese (more than 30% CJK characters),
+/// so translation can be skipped for it. Mirrors `looksChinese` on the frontend.
+pub fn text_is_chinese(text: &str) -> bool {
+    let mut cjk = 0usize;
+    let mut letters = 0usize;
+    for ch in text.chars() {
+        if ch.is_whitespace() || ch.is_ascii_punctuation() {
+            continue;
+        }
+        letters += 1;
+        let code = ch as u32;
+        let is_cjk = (0x4E00..=0x9FFF).contains(&code)
+            || (0x3400..=0x4DBF).contains(&code)
+            || (0xF900..=0xFAFF).contains(&code)
+            || (0x3000..=0x303F).contains(&code)
+            || (0xFF00..=0xFFEF).contains(&code);
+        if is_cjk {
+            cjk += 1;
+        }
+    }
+    letters > 0 && cjk * 10 >= letters * 3
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -96,6 +119,7 @@ pub fn run() {
             commands::paper_insights,
             commands::list_highlights,
             commands::translate_text,
+            commands::translate_many,
             commands::annotate_text,
             commands::save_highlight,
             commands::attach_annotation,

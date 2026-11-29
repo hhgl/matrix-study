@@ -4,6 +4,7 @@
 // pane with one large "import" action. Importing reuses the paper pipeline
 // the import dialog already runs (probe → download → register).
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { trace } from "../lib/frontendLog";
 import {
   BILIBILI_ORDERS,
   bilibiliThumb,
@@ -18,6 +19,7 @@ import {
   onPaperProgress,
   onSpecProgress,
   probeBilibili,
+  translateMany,
   probePaper,
   probeSpec,
   searchBilibili,
@@ -56,11 +58,29 @@ const SOURCES: Array<{ id: DiscoverSource; label: string }> = [
 ];
 /** Saved searches, so the page opens on what you were tracking last time. */
 const SOURCES_KEY = "matrixstudy.discover.sources";
+/** "1" when the user wants the English listing echoed in Chinese, like a bilingual feed. */
+const TRANSLATE_KEY = "matrixstudy.discover.translate";
+/** Passages per request: short enough that a reasoning model still answers. */
+const TRANSLATE_BATCH = 10;
+/** Counts CJK characters (the Chinese part of a bilingual line). */
+const cjkCount = (text: string) => text.match(/[\u3400-\u9fff\uf900-\ufaff]/g)?.length ?? 0;
+/** A passage that already reads as Chinese: a third of its letters are CJK. */
+const isChinese = (text: string) => {
+  const letters = text.replace(/[^\p{L}\p{N}]/gu, "");
+  if (!letters) return false;
+  return cjkCount(letters) * 10 >= letters.length * 3;
+};
+/** Whether a line *gained* Chinese: translations keep English terms in brackets, so the English source has no CJK and the result does. */
+const becameChinese = (source: string, result: string) => cjkCount(result) > 0 && cjkCount(source) === 0;
 
 const mode = ref<"latest" | "search" | "author">("latest");
 const category = ref("cs.LG");
 const text = ref("");
 const papers = ref<FeedPaper[]>([]);
+/** arXiv id → { title, authors } in Chinese, filled in after a listing loads. */
+const zh = ref<Record<string, { title: string; authors: string; settled?: { title?: boolean; authors?: boolean } }>>({});
+const translating = ref(false);
+const translate = ref(localStorage.getItem(TRANSLATE_KEY) === "1");
 const total = ref(0);
 const loading = ref(false);
 const loaded = ref(false);
@@ -135,6 +155,7 @@ async function load() {
     papers.value = feed.papers;
     total.value = feed.total;
     loaded.value = true;
+    void translateListing(feed.papers);
   } catch (e) {
     papers.value = [];
     total.value = 0;
@@ -142,6 +163,71 @@ async function load() {
   } finally {
     loading.value = false;
   }
+}
+
+/**
+ * Bilingual listing (alphaXiv style): the English title/author line stays and a
+ * Chinese line is added under it. The page is sent in small batches (reasoning
+ * models spend their output budget on long requests), every line is cached on
+ * the backend, and passages that are already Chinese are skipped.
+ */
+async function translateListing(list: FeedPaper[]) {
+  if (!translate.value || !list.length || translating.value) return;
+  const texts: string[] = [];
+  const slots: Array<{ paper: FeedPaper; field: "title" | "authors" }> = [];
+  for (const paper of list) {
+    const done = zh.value[paper.arxivId];
+    if (!done?.title && !done?.settled?.title && !isChinese(paper.title)) {
+      texts.push(paper.title);
+      slots.push({ paper, field: "title" });
+    }
+    const authors = paper.authors.join(", ");
+    if (!done?.authors && !done?.settled?.authors && !isChinese(authors)) {
+      texts.push(authors);
+      slots.push({ paper, field: "authors" });
+    }
+  }
+  if (!texts.length) return;
+  translating.value = true;
+  trace(`translate listing: ${texts.length} passages in batches of ${TRANSLATE_BATCH}`);
+  // Reasoning models spend their output budget on thinking when a batch is
+  // long; keep each request short and let one failed batch cost only itself.
+  try {
+    for (let start = 0; start < texts.length; start += TRANSLATE_BATCH) {
+      const batch = texts.slice(start, start + TRANSLATE_BATCH);
+      const batchSlots = slots.slice(start, start + TRANSLATE_BATCH);
+      try {
+        const results = await translateMany(batch);
+        results.forEach((text, i) => {
+          const slot = batchSlots[i];
+          // A name list with no established Chinese form comes back unchanged
+          // (and is cached that way): do not print the English twice, but mark
+          // the slot as settled so it is not asked for again.
+          if (!text || !slot) return;
+          const previous = zh.value[slot.paper.arxivId];
+          const entry = previous ?? { title: "", authors: "" };
+          const settled = previous?.settled ?? {};
+          // unchanged English (a name list with no established Chinese form) is
+          // not a translation: remember it as settled so it is not asked again
+          const real = becameChinese(batch[i], text);
+          entry[slot.field] = real ? text.trim() : "";
+          settled[slot.field] = true;
+          zh.value[slot.paper.arxivId] = { ...entry, settled };
+        });
+      } catch (e) {
+        // a translation outage must not hide the listing, but leave a trace
+        trace(`translate listing batch failed: ${message(e)}`);
+      }
+    }
+  } finally {
+    translating.value = false;
+  }
+}
+
+function toggleTranslate() {
+  translate.value = !translate.value;
+  localStorage.setItem(TRANSLATE_KEY, translate.value ? "1" : "0");
+  if (translate.value) void translateListing(papers.value);
 }
 
 async function pick(paper: FeedPaper) {
@@ -763,6 +849,15 @@ defineExpose({
           <span class="chip-x" data-action="remove-source" @click.stop="removeSource(i)">×</span>
         </button>
       </span>
+      <button
+        type="button"
+        class="translate"
+        :class="{ active: translate }"
+        :aria-pressed="translate"
+        data-action="toggle-translate"
+        :title="translate ? '关闭中文对照' : '标题与作者显示中文对照'"
+        @click="toggleTranslate"
+      >{{ translating ? "翻译中…" : translate ? "中 ✓" : "译" }}</button>
     </nav>
 
     <p v-if="loaded && !error" class="meta" data-role="discover-meta">
@@ -782,9 +877,11 @@ defineExpose({
         >
           <button type="button" class="card-main" data-action="pick-paper" @click="pick(paper)">
             <span class="card-title">{{ paper.title }}</span>
+            <span v-if="translate && zh[paper.arxivId]?.title" class="card-title zh" data-role="card-title-zh">{{ zh[paper.arxivId].title }}</span>
             <span class="card-authors">
               <span class="avatar" aria-hidden="true">{{ paper.authors[0]?.trim()?.[0] ?? "·" }}</span>
-              {{ authorLine(paper) }}
+              <span class="author-line">{{ authorLine(paper) }}</span>
+              <span v-if="translate && zh[paper.arxivId]?.authors" class="zh author-zh" data-role="card-authors-zh">{{ zh[paper.arxivId].authors }}</span>
             </span>
             <span class="card-abstract">{{ paper.abstract }}</span>
             <span class="card-tags">
@@ -810,7 +907,9 @@ defineExpose({
       <aside class="preview" data-role="paper-preview-pane">
         <template v-if="selected">
           <h2>{{ selected.title }}</h2>
+          <h2 v-if="translate && zh[selected.arxivId]?.title" class="zh" data-role="preview-title-zh">{{ zh[selected.arxivId].title }}</h2>
           <p class="preview-authors">{{ selected.authors.join(", ") }}</p>
+          <p v-if="translate && zh[selected.arxivId]?.authors && zh[selected.arxivId].authors !== selected.authors.join(', ')" class="preview-authors zh" data-role="preview-authors-zh">{{ zh[selected.arxivId].authors }}</p>
           <p class="preview-tags">
             <span class="tag" v-for="c in selected.categories.slice(0, 4)" :key="c">{{ c }}</span>
             <span>{{ selected.published }}</span>
@@ -1109,6 +1208,42 @@ h1 {
   font-size: 16px;
   font-weight: 600;
   line-height: 1.35;
+}
+/* the Chinese echo: same size as the English line it mirrors, slightly lighter */
+.card-title.zh,
+.preview h2.zh {
+  font-weight: 500;
+  color: var(--fg);
+}
+.card-authors {
+  flex-wrap: wrap;
+}
+.card-authors .author-line {
+  min-width: 0;
+}
+.card-authors .zh,
+.preview-authors.zh {
+  color: var(--fg);
+}
+.card-authors .author-zh {
+  flex-basis: 100%;
+  padding-left: 26px; /* under the names, past the avatar */
+}
+.translate {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: 12px;
+  cursor: pointer;
+}
+.translate.active {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 .card-authors {
   display: flex;

@@ -911,6 +911,11 @@ export function translateText(text: string): Promise<string> {
   return invoke<string>("translate_text", { text });
 }
 
+/** Translates a page of short passages in one request; Chinese/too-short entries come back null. */
+export function translateMany(texts: string[]): Promise<Array<string | null>> {
+  return invoke<Array<string | null>>("translate_many", { texts });
+}
+
 export function deleteHighlight(id: string): Promise<boolean> {
   return invoke<boolean>("delete_highlight", { id });
 }

@@ -2150,6 +2150,16 @@ pub async fn translate_text(state: tauri::State<'_, AppState>, text: String) -> 
     state.translate_text(&text).await
 }
 
+/// 批量即时翻译（arXiv 列表标题/作者）：一次请求翻译整页，逐条缓存；
+/// 已经是中文或太短的条目返回 null。
+#[tauri::command]
+pub async fn translate_many(
+    state: tauri::State<'_, AppState>,
+    texts: Vec<String>,
+) -> Result<Vec<Option<String>>, String> {
+    state.translate_many(&texts).await
+}
+
 #[tauri::command]
 pub fn list_highlights(
     state: tauri::State<'_, AppState>,
