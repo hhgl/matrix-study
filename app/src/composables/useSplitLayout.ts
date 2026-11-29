@@ -38,6 +38,11 @@ export function useSplitLayout() {
   const containerWidth = ref(2000);
   const containerHeight = ref(600);
 
+  /** Widths the user asked for (drag / collapse / restore). They survive the
+   *  window being too narrow to show them, so growing the window gives the
+   *  panes back instead of leaving them permanently squeezed. */
+  const wantedLeft = ref(DEFAULTS.left);
+  const wantedRight = ref(DEFAULTS.right);
   const leftWidth = ref(DEFAULTS.left);
   const rightWidth = ref(DEFAULTS.right);
   const bottomHeight = ref(DEFAULTS.bottom);
@@ -65,23 +70,30 @@ export function useSplitLayout() {
   }
 
   function reflowSides() {
-    const overflow =
-      leftWidth.value + rightWidth.value + VERTICAL_DIVIDERS - containerWidth.value;
-    if (overflow <= 0) return;
-    const fromRight = Math.min(rightWidth.value, overflow);
-    rightWidth.value -= fromRight;
-    const remaining = overflow - fromRight;
-    if (remaining > 0) leftWidth.value = Math.max(0, leftWidth.value - remaining);
+    // Start from what the user wants; only what does not fit is peeled off
+    // (right first, then left) so the layout never overflows.
+    let left = wantedLeft.value;
+    let right = wantedRight.value;
+    const overflow = left + right + VERTICAL_DIVIDERS - containerWidth.value;
+    if (overflow > 0) {
+      const fromRight = Math.min(right, overflow);
+      right -= fromRight;
+      left = Math.max(0, left - (overflow - fromRight));
+    }
+    leftWidth.value = left;
+    rightWidth.value = right;
   }
 
   function setLeftWidth(width: number) {
     const max = Math.max(0, containerWidth.value - rightWidth.value - VERTICAL_DIVIDERS);
-    leftWidth.value = clamp(Math.round(width), 0, max);
+    wantedLeft.value = clamp(Math.round(width), 0, max);
+    reflowSides();
   }
 
   function setRightWidth(width: number) {
     const max = Math.max(0, containerWidth.value - leftWidth.value - VERTICAL_DIVIDERS);
-    rightWidth.value = clamp(Math.round(width), 0, max);
+    wantedRight.value = clamp(Math.round(width), 0, max);
+    reflowSides();
   }
 
   function setBottomHeight(height: number, workspaceHeight: number) {

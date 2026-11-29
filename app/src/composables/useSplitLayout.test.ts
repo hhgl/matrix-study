@@ -29,6 +29,42 @@ describe("useSplitLayout", () => {
     expect(s.centerWidth.value).toBe(1600 - 280 - 480 - DIVIDERS);
   });
 
+  it("peels side panes off when the window shrinks and gives them back when it grows", () => {
+    const s = useSplitLayout();
+    s.setContainerSize(W, 600);
+    s.dragLeftBoundary(40); // the user widened the tree to 320
+    expect(s.leftWidth.value).toBe(320);
+
+    // Shrunk to 500: the right pane gives up width first (480 -> 168), the
+    // tree keeps its 320 and nothing overflows.
+    s.setContainerSize(500, 600);
+    expect(s.leftWidth.value).toBe(320);
+    expect(s.rightWidth.value).toBe(500 - 320 - DIVIDERS);
+    expect(s.centerWidth.value).toBe(0);
+
+    // Shrunk further than the tree alone: right is gone, left is peeled too.
+    s.setContainerSize(300, 600);
+    expect(s.rightWidth.value).toBe(0);
+    expect(s.leftWidth.value).toBe(300 - DIVIDERS);
+
+    // Back to the original size: the user's widths come back.
+    s.setContainerSize(W, 600);
+    expect(s.leftWidth.value).toBe(320);
+    expect(s.rightWidth.value).toBe(480);
+    expect(s.centerWidth.value).toBe(W - 320 - 480 - DIVIDERS);
+  });
+
+  it("a pane the user collapsed by dragging stays collapsed across resizes", () => {
+    const s = useSplitLayout();
+    s.setContainerSize(W, 600);
+    s.dragRightBoundary(480); // right -> 0 on purpose
+    expect(s.rightCollapsed.value).toBe(true);
+    s.setContainerSize(700, 600);
+    s.setContainerSize(W, 600);
+    expect(s.rightWidth.value).toBe(0);
+    expect(s.leftWidth.value).toBe(280);
+  });
+
   it("drags the left boundary: right grows left, shrinks center", () => {
     const s = useSplitLayout();
     s.setContainerSize(W, 600);
