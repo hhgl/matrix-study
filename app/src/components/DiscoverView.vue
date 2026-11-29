@@ -503,6 +503,7 @@ defineExpose({
     <p v-if="biliError" class="error" data-role="bili-error">{{ biliError }}</p>
 
     <div class="body">
+      <div class="list-col">
       <ul class="cards bili" data-role="bili-list">
         <li
           v-for="hit in biliHits"
@@ -545,6 +546,7 @@ defineExpose({
         data-action="bili-more"
         @click="moreBili"
       >{{ biliLoading ? "加载中…" : "更多结果" }}</button>
+      </div>
 
       <aside class="preview" data-role="bili-preview-pane">
         <template v-if="biliSelected">
@@ -1041,6 +1043,7 @@ h1 {
 .cards {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   margin: 0;
   padding: 0 8px 20px 0;
   overflow-y: auto;
@@ -1213,6 +1216,16 @@ h1 {
 }
 
 /* ---- B 站课程 ---- */
+/* the list and its "more" button stack in one column; `.more` is width:100%
+   of *this* column, not a flex sibling of the list (which squeezed the cards
+   to nothing: 8 px wide). */
+.list-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
 .bili-main {
   display: flex;
   flex-direction: row;
@@ -1244,9 +1257,9 @@ h1 {
   overflow: hidden;
   color: var(--fg);
 }
-.bili .more,
 .more {
   display: block;
+  flex: 0 0 auto;
   width: 100%;
   margin: 8px 0 0;
   padding: 8px;
