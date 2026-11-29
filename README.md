@@ -69,6 +69,7 @@ npm run tauri dev      # 首次会编译 Rust 依赖，约 3–5 分钟
 | `yt-dlp` | B 站 / YouTube / OCW 视频下载 |
 | `mlx-whisper`（Python venv） | 本地语音转写；见 `scripts/transcribe_dir.py` |
 | `pandoc` | 把 3GPP 规范的 docx 转成可检索章节的 HTML（读协议必需） |
+| `libwmf` / `libemf2svg` / `librsvg` | 规范里的 Visio 图、公式是 WMF/EMF 矢量图，导入时转成 PNG（`brew install libwmf libemf2svg librsvg`；缺了只影响图片，文字照常） |
 
 Python 依赖见 [`requirements.txt`](requirements.txt)，完整版本矩阵见 [`DEPENDENCIES.md`](DEPENDENCIES.md)。
 
