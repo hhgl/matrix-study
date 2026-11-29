@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import DiscoverView from "./DiscoverView.vue";
+import { abstractHead } from "../lib/abstractHead";
 import type { BilibiliHit, Course, FeedPaper } from "../api";
 import { resetLlmConfigState } from "../composables/useLlmConfig";
 
@@ -179,8 +180,9 @@ describe("DiscoverView", () => {
     expect(sent).toContain(PAPERS[0].authors.join(", "));
     expect(sent).toContain(PAPERS[1].title);
     expect(sent).toHaveLength(4);
-    // abstracts are paragraphs: a non-thinking model takes a few per request
-    expect(translateMany.mock.calls[1][0]).toEqual([PAPERS[0].abstract, PAPERS[1].abstract]);
+    // a card clamps the abstract to two lines: only the first sentences are sent
+    expect(translateMany.mock.calls[1][0]).toEqual([abstractHead(PAPERS[0].abstract), abstractHead(PAPERS[1].abstract)]);
+    expect(translateMany.mock.calls[1][0][0].length).toBeLessThan(PAPERS[0].abstract.length + 1);
     expect(w.find('[data-role="card-abstract-zh"]').text()).toBe("译文");
     const card = w.find('[data-paper-id="2611.24778"]');
     expect(card.find('[data-role="card-title-zh"]').text()).toBe("反事实世界模型：会推理\"如果\"的 JEPA");
@@ -193,7 +195,9 @@ describe("DiscoverView", () => {
     await flushPromises();
     expect(w.find('[data-role="preview-title-zh"]').text()).toContain("反事实世界模型");
     expect(w.find('[data-role="preview-abstract-zh"]').text()).toBe("译文");
-    expect(translateMany).toHaveBeenCalledTimes(2);
+    // the preview pane shows the whole paragraph: it is translated once the paper is picked
+    expect(translateMany.mock.calls[2][0]).toEqual([PAPERS[0].abstract]);
+    expect(translateMany).toHaveBeenCalledTimes(3);
   });
 
   it("does not translate by default and stops when toggled off", async () => {

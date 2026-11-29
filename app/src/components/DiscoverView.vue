@@ -6,6 +6,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { trace } from "../lib/frontendLog";
 import { useLlmConfig } from "../composables/useLlmConfig";
+import { abstractHead } from "../lib/abstractHead";
 import {
   BILIBILI_ORDERS,
   bilibiliThumb,
@@ -84,7 +85,15 @@ const text = ref("");
 const papers = ref<FeedPaper[]>([]);
 /** arXiv id → { title, authors } in Chinese, filled in after a listing loads. */
 const zh = ref<
-  Record<string, { title: string; authors: string; abstract: string; settled?: { title?: boolean; authors?: boolean; abstract?: boolean } }>
+  Record<string, {
+    title: string;
+    authors: string;
+    /** the first sentences, for the card's 2-line clamp */
+    abstract: string;
+    /** the whole paragraph, for the preview pane (translated on pick) */
+    abstractFull?: string;
+    settled?: { title?: boolean; authors?: boolean; abstract?: boolean; abstractFull?: boolean };
+  }>
 >({});
 const translating = ref(false);
 const translate = ref(localStorage.getItem(TRANSLATE_KEY) === "1");
@@ -189,7 +198,7 @@ async function translateListing(list: FeedPaper[]) {
   // so a reasoning model has room to answer.
   const shortTexts: string[] = [];
   const shortSlots: Array<{ paper: FeedPaper; field: "title" | "authors" }> = [];
-  const abstracts: Array<{ paper: FeedPaper }> = [];
+  const abstracts: Array<{ paper: FeedPaper; text: string }> = [];
   for (const paper of list) {
     const done = zh.value[paper.arxivId];
     if (!done?.title && !done?.settled?.title && !isChinese(paper.title)) {
@@ -201,8 +210,11 @@ async function translateListing(list: FeedPaper[]) {
       shortTexts.push(authors);
       shortSlots.push({ paper, field: "authors" });
     }
-    if (!done?.abstract && !done?.settled?.abstract && !isChinese(paper.abstract)) {
-      abstracts.push({ paper });
+    // the card clamps the abstract to two lines: translate what is shown,
+    // not the whole paragraph (measured 0.4s vs 1.3s per abstract)
+    const head = abstractHead(paper.abstract);
+    if (!done?.abstract && !done?.settled?.abstract && !isChinese(head)) {
+      abstracts.push({ paper, text: head });
     }
   }
   if (!shortTexts.length && !abstracts.length) return;
@@ -242,11 +254,12 @@ async function translateListing(list: FeedPaper[]) {
     for (let i = 0; i < abstracts.length; i += thinkingModel ? 1 : ABSTRACT_BATCH) {
       groups.push(abstracts.slice(i, i + (thinkingModel ? 1 : ABSTRACT_BATCH)).map((a) => a.paper));
     }
+    const textOf = new Map(abstracts.map((a) => [a.paper.arxivId, a.text]));
     let next = 0;
     const worker = async () => {
       while (next < groups.length) {
         const group = groups[next++];
-        const texts = group.map((paper) => paper.abstract);
+        const texts = group.map((paper) => textOf.get(paper.arxivId) ?? paper.abstract);
         try {
           apply(texts, group.map((paper) => ({ paper, field: "abstract" as const })), await translateMany(texts));
         } catch (e) {
@@ -267,12 +280,30 @@ function toggleTranslate() {
   if (translate.value) void translateListing(papers.value);
 }
 
+/** The preview pane shows the whole abstract: translate it in full once the paper is picked. */
+async function translateFullAbstract(paper: FeedPaper) {
+  const done = zh.value[paper.arxivId];
+  if (!translate.value || done?.abstractFull || done?.settled?.abstractFull || isChinese(paper.abstract)) return;
+  const entry = () => zh.value[paper.arxivId] ?? { title: "", authors: "", abstract: "" };
+  try {
+    const [text] = await translateMany([paper.abstract]);
+    if (!text || !becameChinese(paper.abstract, text)) {
+      zh.value[paper.arxivId] = { ...entry(), settled: { ...entry().settled, abstractFull: true } };
+      return;
+    }
+    zh.value[paper.arxivId] = { ...entry(), abstractFull: text.trim() };
+  } catch (e) {
+    trace(`translate full abstract failed: ${message(e)}`);
+  }
+}
+
 async function pick(paper: FeedPaper) {
   selected.value = paper;
   preview.value = null;
   previewError.value = "";
   importedId.value = "";
   previewing.value = true;
+  void translateFullAbstract(paper);
   try {
     preview.value = await probePaper(paper.version || paper.arxivId);
   } catch (e) {
@@ -960,7 +991,7 @@ defineExpose({
             >arXiv ↗</a>
           </p>
           <p class="preview-abstract">{{ selected.abstract }}</p>
-          <p v-if="translate && zh[selected.arxivId]?.abstract" class="preview-abstract zh" data-role="preview-abstract-zh">{{ zh[selected.arxivId].abstract }}</p>
+          <p v-if="translate && (zh[selected.arxivId]?.abstractFull || zh[selected.arxivId]?.abstract)" class="preview-abstract zh" data-role="preview-abstract-zh">{{ zh[selected.arxivId].abstractFull || zh[selected.arxivId].abstract }}</p>
           <p v-if="preview" class="preview-status" data-role="preview-status">
             {{ preview.hasHtml ? "有 HTML 版 · 公式与章节更准" : "只有 PDF · 章节按页分" }}
             <span v-if="preview.year">· {{ preview.year }}</span>
