@@ -83,6 +83,30 @@ export function headingLevel(text: string, font?: number, bodyFont?: number): 0 
   return m[1].includes(".") ? 2 : 1;
 }
 
+/**
+ * Signature block: the regular paragraphs that immediately follow the
+ * document title (author line, affiliations) and end at the abstract.
+ * Returns their indices in the given array so the pane can size them
+ * between the title and body text.
+ */
+export function signatureBlock(paragraphs: ReflowParagraph[]): Set<number> {
+  const out = new Set<number>();
+  const fonts = paragraphs
+    .filter((p) => p.text.length >= MIN_CHARS)
+    .map((p) => p.font)
+    .sort((a, b) => a - b);
+  const bodyFont = fonts.length ? fonts[Math.floor(fonts.length / 2)] : 0;
+  const title = paragraphs.findIndex((p) => headingLevel(p.text, p.font, bodyFont) === 3);
+  if (title === -1) return out;
+  for (let i = title + 1; i < paragraphs.length && i <= title + 4; i++) {
+    const p = paragraphs[i];
+    if (headingLevel(p.text, p.font, bodyFont) !== 0) break;
+    if (/^(Abstract\b|摘要)/i.test(p.text.trim())) break;
+    out.add(i);
+  }
+  return out;
+}
+
 /** Body font estimate: median glyph height over the long paragraphs. */
 export function bodyFontOf(paragraphs: ReflowParagraph[]): number {
   const fonts = paragraphs

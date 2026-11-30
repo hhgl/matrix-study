@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bodyFontOf, figureRegions, findGutter, groupLines, groupParagraphs, headingLevel, isJunkLine, trimBandTop, type ReflowItem } from "./pdfReflow";
+import { bodyFontOf, figureRegions, findGutter, groupLines, groupParagraphs, headingLevel, isJunkLine, signatureBlock, trimBandTop, type ReflowItem, type ReflowLine, type ReflowParagraph } from "./pdfReflow";
 
 /** Build a text item the way pdf.js does: `y` is the top of its box. */
 function item(str: string, x: number, y: number, w = str.length * 6, h = 10): ReflowItem {
@@ -344,5 +344,28 @@ describe("headingLevel by font size", () => {
     expect(paras.map((p) => p.font)).toEqual([18, 10]);
     expect(bodyFontOf(paras)).toBe(10);
     expect(headingLevel("1 Introduction", 10, 12.1)).toBe(0); // oversized body: not a heading tier
+  });
+});
+
+describe("signatureBlock", () => {
+  const para = (text: string, font: number): ReflowParagraph => {
+    const line: ReflowLine = { items: [{ str: text, x: 10, y: 0, w: text.length * 5, h: font }], text, top: 0, bottom: font, left: 10, right: 10 + text.length * 5, paragraph: 0, font };
+    return { lines: [line], top: 0, bottom: font, left: 10, right: 10 + text.length * 5, text, font };
+  };
+
+  it("takes the author and affiliation lines after the title, ending at the abstract", () => {
+    const paras = [
+      para("Mixture-of-Loops Transformer", 18),
+      para("Lianghui Zhu 1 , Shijie Wang, Xinggang Wang, Jinze Bai", 12),
+      para("Huazhong University of Science & Technology, ByteDance Seed, University of Toronto", 10),
+      para("Abstract. We introduce Mistral 7B, a language model with 7 billion parameters.", 10),
+      para("1 Introduction. Language models are everywhere these days, are they not?", 10),
+    ];
+    expect([...signatureBlock(paras)]).toEqual([1, 2]);
+  });
+
+  it("is empty without a document title", () => {
+    const paras = [para("Just some body text that runs long enough to count as body text here.", 10)];
+    expect(signatureBlock(paras).size).toBe(0);
   });
 });

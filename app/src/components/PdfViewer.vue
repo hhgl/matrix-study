@@ -20,7 +20,7 @@ import MarginNote from "./MarginNote.vue";
 import { expandToSentence } from "../lib/sentence";
 import { fitScale } from "../lib/pdfFit";
 import { translateDocument, onTranslatedLine } from "../api";
-import { bodyFontOf, columnOf, figureRegions, findGutter, groupLines, groupParagraphs, headingLevel, isInk, isJunkLine, MIN_CHARS, trimBandTop, type FigureRegion } from "../lib/pdfReflow";
+import { bodyFontOf, columnOf, figureRegions, findGutter, groupLines, groupParagraphs, headingLevel, isInk, isJunkLine, MIN_CHARS, signatureBlock, trimBandTop, type FigureRegion } from "../lib/pdfReflow";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -197,6 +197,7 @@ const mixParagraphs = computed(() => {
     .map((entry, position) => ({ [entry.i]: position }))
     .reduce((acc, map) => Object.assign(acc, map), {} as Record<number, number>);
   const bodyFont = bodyFontOf(translatedParagraphs.value);
+  const subs = signatureBlock(translatedParagraphs.value);
   return src
     .map(({ paragraph, i }) => {
       const text = paragraph.text.replace(/\s+/g, " ").trim();
@@ -207,6 +208,7 @@ const mixParagraphs = computed(() => {
         zh: zhByParagraph.value.get(i) ?? "",
         heading: text.length < MIN_CHARS,
         hlevel: headingLevel(text, paragraph.font, bodyFont),
+        sub: subs.has(i),
         column: column0 === -1 ? 0 : column0,
         top: paragraph.top,
       };
@@ -1225,6 +1227,7 @@ onBeforeUnmount(() => {
           <template v-for="entry in paneItems" :key="entry.kind === 'p' ? entry.para.i : entry.fig.key">
             <div v-if="entry.kind === 'p'" class="mix-block">
               <p v-if="entry.para.hlevel === 3" class="mix-h0">{{ entry.para.text }}</p>
+              <p v-else-if="entry.para.sub" class="mix-sub">{{ entry.para.text }}</p>
               <p v-else-if="entry.para.hlevel === 1" class="mix-h1">{{ entry.para.text }}</p>
               <p v-else-if="entry.para.hlevel === 2" class="mix-h2">{{ entry.para.text }}</p>
               <p v-else class="mix-src">{{ entry.para.text }}</p>
@@ -1438,6 +1441,11 @@ canvas {
   font-size: 21px;
   font-weight: 700;
   margin: 0.2em 0 0.9em;
+}
+.mix-sub {
+  font-size: 16px;
+  font-weight: 400;
+  margin: 0.5em 0 1.1em;
 }
 .mix-h1,
 .mix-h2 {
