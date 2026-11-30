@@ -20,7 +20,7 @@ import MarginNote from "./MarginNote.vue";
 import { expandToSentence } from "../lib/sentence";
 import { fitScale } from "../lib/pdfFit";
 import { translateDocument, onTranslatedLine } from "../api";
-import { groupLines, groupParagraphs, MIN_CHARS } from "../lib/pdfReflow";
+import { columnOf, findGutter, groupLines, groupParagraphs, MIN_CHARS } from "../lib/pdfReflow";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -160,15 +160,29 @@ function syncParagraphs() {
  */
 const mixParagraphs = computed(() => {
   const src = translatedParagraphs.value;
-  return src.map((paragraph, i) => {
-    const text = paragraph.text.replace(/\s+/g, " ").trim();
-    return {
-      i,
-      text,
-      zh: zhByParagraph.value.get(i) ?? "",
-      heading: text.length < MIN_CHARS,
-    };
-  });
+  // Two-column pages: the line loop walks the page top-down, so paragraphs
+  // alternate between the columns. The pane reads one column fully first
+  // (full-width blocks ride with the left one), each by vertical position.
+  const gutter = findGutter(reflowLines)?.x ?? null;
+  const order = src
+    .map((paragraph, i) => {
+      const column = columnOf(paragraph.lines[0], gutter);
+      return { i, column: column === -1 ? 0 : column, top: paragraph.top };
+    })
+    .sort((a, b) => a.column - b.column || a.top - b.top)
+    .map((entry, position) => ({ [entry.i]: position }))
+    .reduce((acc, map) => Object.assign(acc, map), {} as Record<number, number>);
+  return src
+    .map((paragraph, i) => {
+      const text = paragraph.text.replace(/\s+/g, " ").trim();
+      return {
+        i,
+        text,
+        zh: zhByParagraph.value.get(i) ?? "",
+        heading: text.length < MIN_CHARS,
+      };
+    })
+    .sort((a, b) => (order[a.i] ?? 0) - (order[b.i] ?? 0));
 });
 
 const actionsVisible = ref(false);
@@ -292,8 +306,8 @@ async function translatePage() {
   const texts = paragraphTexts();
   trace(
     `paragraphs page ${props.page}: ${reflowParagraphs
-      .map((p, i) => `${i}@${Math.round(p.top)},${Math.round(p.left)}w${Math.round(p.right - p.left)}:${p.text.slice(0, 16).replace(/\s+/g, " ")}`)
-      .join(" | ")}`,
+      .map((p, i) => `${i}@${Math.round(p.top)},${Math.round(p.left)}w${Math.round(p.right - p.left)}:[${p.text.replace(/\s+/g, " ").slice(0, 160)}]`)
+      .join("\n  ")}`,
   );
   const wanted: number[] = [];
   const sources: string[] = [];
@@ -308,6 +322,7 @@ async function translatePage() {
   const unlisten = await onTranslatedLine((line) => {
     if (myToken !== translateRun) return;
     const p = wanted[line.index];
+    trace(`translate line ${line.index} -> p${p}: ${(line.text ?? "").slice(0, 40)}`);
     if (p === undefined || !line.text) return;
     setZh(p, line.text);
   });
@@ -365,7 +380,13 @@ async function renderTextLayer(pdfPage: pdfjsLib.PDFPageProxy, scale: number) {
       // grouping, so they are skipped for grouping and overlays.
       if (Math.abs(tx[1]) > 0.01 || Math.abs(tx[2]) > 0.01) return null;
       const size = Math.max(Math.hypot(tx[0], tx[1]), Math.hypot(tx[2], tx[3]), 1);
-      return { str: item.str ?? "", x: tx[4], y: tx[5] - size, w: item.width ?? 0, h: size };
+      // pdf.js reports y in PDF user space (origin bottom-left); flip to
+      // top-origin so "ascending y" is the reading order everywhere downstream
+      // (grouping, paragraph text, translation order). Without this the mix
+      // pane shreds paragraphs bottom-up and pairs translations with the
+      // wrong fragments.
+      const pageH = naturalSize.value.height || viewport.height / (viewport.scale || 1);
+      return { str: item.str ?? "", x: tx[4], y: pageH - tx[5], w: item.width ?? 0, h: size };
     })
     .filter((item): item is PositionedText => item !== null);
   pageText.value = rawItems

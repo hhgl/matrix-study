@@ -42,6 +42,8 @@ fn translation_prompt(text: &str) -> String {
 /// System prompt for a numbered batch (listing titles, author names).
 const BATCH_TRANSLATE_SYSTEM: &str = "你是学术翻译。用户会给出若干条带编号的英文片段，\
 把每一条翻成简洁、准确的中文，按编号顺序每行输出一条译文，格式为 \"序号|译文\"；\
+序号必须与输入一一对应，从 1 开始连续递增，一条不多、一条不少、不要跳号、不要合并；\
+每条译文写在一行内（不要把一条译文拆成多行）；\
 人名按通行译法翻译（如 Kevin Li → 凯文·李），没有通行译法的保留原文；\
 术语首次出现时在括号里保留英文原词；只输出译文行，不要解释、不要加引号。";
 
@@ -71,6 +73,48 @@ fn split_numbered_line(line: &str) -> (Option<usize>, Option<String>) {
             }
         }
         _ => (None, Some(line.trim_matches('"').trim().to_string())),
+    }
+}
+
+/// Accumulates one streamed output line for a batch translation: a numbered
+/// line lands in `lines` (first sight records the arrival `order`; a repeat of
+/// the same number is a wrapped continuation and is appended), an unnumbered
+/// line directly after a numbered one continues that translation, and any
+/// other unnumbered line is kept in `positional` for the no-number fallback.
+fn absorb_translation_line(
+    line: &str,
+    lines: &mut std::collections::BTreeMap<usize, String>,
+    order: &mut Vec<usize>,
+    positional: &mut Vec<String>,
+) {
+    let (number, text) = split_numbered_line(line);
+    match (number, text) {
+        (Some(n), Some(text)) => {
+            if lines.contains_key(&n) {
+                let joined = format!("{} {}", lines[&n], text);
+                lines.insert(n, joined);
+            } else {
+                order.push(n);
+                lines.insert(n, text);
+            }
+        }
+        (None, Some(text)) => {
+            // a wrapped continuation of the translation that just arrived
+            let mut continues = false;
+            if let Some(&last) = order.last() {
+                if let Some(existing) = lines.get_mut(&last) {
+                    if !existing.ends_with(|c: char| c == '。' || c == '！' || c == '？' || c == '"') {
+                        let joined = format!("{} {}", existing, text);
+                        *existing = joined;
+                        continues = true;
+                    }
+                }
+            }
+            if !continues {
+                positional.push(text);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1871,9 +1915,13 @@ impl AppState {
             let mut stream = std::pin::pin!(started);
             // Partial "N|译文" accumulator: a line is reported once the next
             // line starts or the stream ends, so a paragraph appears as soon
-            // as the model finished writing it.
+            // as the model finished writing it. `order` remembers the arrival
+            // sequence because models occasionally skip or shift numbers —
+            // when the numbering is incomplete we align by order instead of
+            // trusting the absolute numbers.
             let mut buffer = String::new();
             let mut lines: std::collections::BTreeMap<usize, String> = std::collections::BTreeMap::new();
+            let mut order: Vec<usize> = Vec::new();
             let mut positional: Vec<String> = Vec::new();
             let mut truncated = false;
             let mut stream_error: Option<String> = None;
@@ -1887,15 +1935,7 @@ impl AppState {
                             if line.is_empty() {
                                 continue;
                             }
-                            let (number, text) = split_numbered_line(&line);
-                            match number {
-                                Some(n) => {
-                                    if let Some(text) = text {
-                                        lines.insert(n, text);
-                                    }
-                                }
-                                None => positional.push(line),
-                            }
+                            absorb_translation_line(&line, &mut lines, &mut order, &mut positional);
                         }
                     }
                     Ok(SseEvent::Truncated) => truncated = true,
@@ -1912,13 +1952,7 @@ impl AppState {
             }
             if !buffer.trim().is_empty() {
                 let line = buffer.trim().to_string();
-                match split_numbered_line(&line) {
-                    (Some(n), Some(text)) => {
-                        lines.insert(n, text);
-                    }
-                    (None, Some(text)) => positional.push(text),
-                    _ => {}
-                }
+                absorb_translation_line(&line, &mut lines, &mut order, &mut positional);
             }
             if let Some(e) = stream_error {
                 if first_error.is_none() {
@@ -1930,14 +1964,21 @@ impl AppState {
                     first_error = Some("模型在翻完这一批之前用完了输出额度（已保留翻完的行）".to_string());
                 }
             }
-            let resolved: Vec<Option<String>> = if !lines.is_empty() {
-                chunk
-                    .iter()
-                    .enumerate()
-                    .map(|(i, _)| lines.get(&(i + 1)).cloned())
-                    .collect()
-            } else {
+            let resolved: Vec<Option<String>> = if lines.is_empty() {
                 positional.into_iter().map(Some).collect()
+            } else {
+                let expected: std::collections::BTreeSet<usize> = (1..=chunk.len()).collect();
+                if expected.iter().all(|n| lines.contains_key(n)) {
+                    // the numbering is complete: trust it
+                    expected.iter().map(|n| lines.get(n).cloned()).collect()
+                } else {
+                    // numbering incomplete (skipped / shifted / zero-based):
+                    // pair the lines by arrival order with the batch, leaving
+                    // the tail untranslated for a later retry
+                    (0..chunk.len())
+                        .map(|i| order.get(i).and_then(|n| lines.get(n).cloned()))
+                        .collect()
+                }
             };
             for ((index, source), translated) in chunk.iter().zip(resolved) {
                 let Some(translated) = translated else { continue };
@@ -3873,6 +3914,88 @@ mod tests {
             .cached_translation(&crate::derivation::fingerprint(b"First passage"))
             .unwrap();
         assert_eq!(cached, Some("第一条".to_string()));
+    }
+
+    #[tokio::test]
+    async fn translate_many_streaming_realigns_when_the_model_skips_a_number() {
+        // The model skipped number 2 and numbered the rest 1, 3, 4: trusting
+        // the absolute numbers mispairs every line after the gap (this bug
+        // poisoned the translation cache with shifted pairs). When the
+        // numbering is incomplete the lines are aligned by arrival order
+        // instead, and the unmatched tail stays untranslated for a retry.
+        let (_dir, state) = paper_state();
+        let frames = vec![
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"1|第一\\n\"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"3|第三\\n\"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"4|第四\\n\"}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+        ];
+        let base_url = spawn_sse_server(frames).await;
+        let endpoint = ChatEndpoint {
+            base_url,
+            auth_token: "token".into(),
+            model: "glm-test".into(),
+            system: "system".into(),
+            vision: false,
+        };
+        let texts = vec![
+            "First passage".to_string(),
+            "Second passage".to_string(),
+            "Third passage".to_string(),
+            "Fourth passage".to_string(),
+        ];
+        let seen: std::sync::Arc<std::sync::Mutex<Vec<(usize, String)>>> = Default::default();
+        let sink = seen.clone();
+        let out = state
+            .translate_many_streaming_with(&endpoint, &texts, move |index, text| {
+                sink.lock().unwrap().push((index, text));
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            out,
+            vec![
+                Some("第一".to_string()),
+                Some("第三".to_string()),
+                Some("第四".to_string()),
+                None,
+            ]
+        );
+        assert_eq!(
+            seen.lock().unwrap().clone(),
+            vec![(0, "第一".to_string()), (1, "第三".to_string()), (2, "第四".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn translate_many_streaming_appends_a_wrapped_continuation_line() {
+        // A translation too long for one output line arrives as an unnumbered
+        // continuation right after its numbered line; appending beats both
+        // dropping it and treating it as a positional translation.
+        let (_dir, state) = paper_state();
+        let frames = vec![
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"1|第一段前半\\n\"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"第一段后半\\n\"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"2|第二段\\n\"}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+        ];
+        let base_url = spawn_sse_server(frames).await;
+        let endpoint = ChatEndpoint {
+            base_url,
+            auth_token: "token".into(),
+            model: "glm-test".into(),
+            system: "system".into(),
+            vision: false,
+        };
+        let texts = vec!["First passage".to_string(), "Second passage".to_string()];
+        let out = state
+            .translate_many_streaming_with(&endpoint, &texts, |_, _| {})
+            .await
+            .unwrap();
+        assert_eq!(
+            out,
+            vec![Some("第一段前半 第一段后半".to_string()), Some("第二段".to_string())]
+        );
     }
 
     #[tokio::test]

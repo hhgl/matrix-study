@@ -60,13 +60,16 @@ vi.mock("pdfjs-dist", () => ({
 /** Two paragraphs of text items, as pdf.js reports them (transform: [a,b,c,d,e,f]; (e,f) = baseline). */
 // Real PDFs set body text at ~1.1-1.2x the font box; paragraph breaks land at
 // ~1.5x+. Line pitch here: 14px on a 12px box; the paragraph gap: 40px.
+// transforms are real pdf.js items: y is the baseline in PDF user space
+// (origin bottom-left), so the visual top-down order has DESCENDING tx[5]
+// (page height 200: title baseline 182 = 18px from the top)
 const PARAGRAPHS = [
-  { str: "Attention Is All", transform: [12, 0, 0, 12, 10, 30], width: 90, hasEOL: true },
-  { str: "The dominant sequence transduction models", transform: [12, 0, 0, 12, 10, 44], width: 300, hasEOL: true },
-  { str: "are based on complex recurrent or convolutional", transform: [12, 0, 0, 12, 10, 58], width: 320, hasEOL: true },
-  { str: "networks.", transform: [12, 0, 0, 12, 10, 72], width: 70, hasEOL: true },
-  { str: "We propose a new simple architecture,", transform: [12, 0, 0, 12, 10, 112], width: 280, hasEOL: true },
-  { str: "the Transformer, based solely on attention.", transform: [12, 0, 0, 12, 10, 126], width: 300, hasEOL: true },
+  { str: "Attention Is All", transform: [12, 0, 0, 12, 10, 182], width: 90, hasEOL: true },
+  { str: "The dominant sequence transduction models", transform: [12, 0, 0, 12, 10, 168], width: 300, hasEOL: true },
+  { str: "are based on complex recurrent or convolutional", transform: [12, 0, 0, 12, 10, 154], width: 320, hasEOL: true },
+  { str: "networks.", transform: [12, 0, 0, 12, 10, 140], width: 70, hasEOL: true },
+  { str: "We propose a new simple architecture,", transform: [12, 0, 0, 12, 10, 100], width: 280, hasEOL: true },
+  { str: "the Transformer, based solely on attention.", transform: [12, 0, 0, 12, 10, 86], width: 300, hasEOL: true },
 ];
 
 function setDoc(doc: ReturnType<typeof makeFakeDoc>) {
