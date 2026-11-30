@@ -9,7 +9,7 @@
 // `selectCancel`). The actual canvas-pixel cropping + PNG encoding is done by
 // the parent so PdfViewer stays free of canvas-data concerns.
 
-import { ref, watch, onMounted, onBeforeUnmount, computed } from "vue";
+import { ref, watch, onMounted, onBeforeUnmount, computed, nextTick } from "vue";
 import * as pdfjsLib from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { reportError, trace } from "../lib/frontendLog";
@@ -200,6 +200,7 @@ const error = ref("");
 
 let doc: pdfjsLib.PDFDocumentProxy | null = null;
 let renderToken = 0;
+let refitQueued = false;
 /** The scale the current canvas was rendered at, to detect a changed fit. */
 let lastBaseScale = 0;
 
@@ -210,6 +211,11 @@ async function loadDoc() {
     const task = pdfjsLib.getDocument({ url: props.src, wasmUrl: WASM_URL });
     doc = await task.promise;
     numPages.value = doc.numPages;
+    // The first paint must wait for a stable layout: the mix pane, tabs and
+    // fonts all settle right after mount, and rendering before that bakes in
+    // a wrong wrap width (a second render then fixes it seconds later).
+    await nextTick();
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     await renderPage(props.page);
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
@@ -818,9 +824,17 @@ onMounted(() => {
     // drag, window resize). Compare against the scale the canvas was actually
     // painted at so a late layout always wins over the startup guess. Only a
     // change of ≥ 8px matters: a scrollbar appearing is not a new column width.
+    // Bursts (window restore, pane mount, scrollbar toggling) coalesce into one
+    // trailing re-render — eager refits here are what makes opening stutter.
     if (props.scale === undefined && naturalSize.value.width && numPages.value && wrapSize.value.width >= MIN_BOX_WIDTH) {
       const next = fitScale(wrapSize.value, naturalSize.value, props.fit ?? "width");
-      if (Math.abs(next - lastBaseScale) * naturalSize.value.width >= 8) void renderPage(props.page);
+      if (Math.abs(next - lastBaseScale) * naturalSize.value.width >= 8 && !refitQueued) {
+        refitQueued = true;
+        requestAnimationFrame(() => {
+          refitQueued = false;
+          void renderPage(props.page);
+        });
+      }
     }
   });
   if (canvasWrapRef.value) wrapObserver.observe(canvasWrapRef.value);

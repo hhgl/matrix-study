@@ -1,5 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
+
+/** The viewer waits two animation frames before its first render (layout
+ * stability); walk jsdom's frame timers so tests observe the same sequence. */
+async function settleFrames(frames = 3) {
+  for (let i = 0; i < frames; i++) await new Promise((r) => requestAnimationFrame(() => r(null)));
+  await flushPromises();
+}
 import PdfViewer from "./PdfViewer.vue";
 
 // A fake pdf.js document: 3 pages, each render() records its call.
@@ -94,7 +101,7 @@ describe("PdfViewer", () => {
     mount(PdfViewer, {
       props: { src: "asset://book.pdf", page: 27 },
     });
-    await flushPromises();
+    await settleFrames();
     expect(doc.getPage).toHaveBeenCalledWith(27);
     expect(doc._renders.some((r) => r.pageNum === 27)).toBe(true);
   });
@@ -336,7 +343,7 @@ it("emits select(cssRect) when the user drags and confirms a region", async () =
   it("sizes the page from the measured scroll box when no scale is given", async () => {
     setDoc(makeFakeDoc(1));
     const w = mount(PdfViewer, { props: { src: "asset://book.pdf", page: 1 } });
-    await flushPromises();
+    await settleFrames();
     const page = w.find(".page").element as HTMLElement;
     // jsdom reports 0 for clientWidth/Height, so the fit falls back to 1.2 × the natural size
     expect(page.style.width).toBe("120px");
