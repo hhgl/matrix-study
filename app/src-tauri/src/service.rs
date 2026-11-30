@@ -16,6 +16,7 @@ use crate::transcript::Transcript;
 use std::path::{Path, PathBuf};
 use futures_util::StreamExt;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 /// Version of the course-index content pipeline (bump to force a rebuild).
@@ -49,6 +50,46 @@ const BATCH_TRANSLATE_SYSTEM: &str = "你是学术翻译。用户会给出若干
 
 /// Passages per translation request (titles + author lines of a listing).
 const TRANSLATE_BATCH: usize = 8;
+
+/// Hard ceiling for one vision-analysis request (frame / figure / formula).
+/// The LLM stream itself has no read deadline once headers arrive, so a
+/// gateway that goes quiet mid-stream would otherwise hold the analysis
+/// mutex forever and freeze every later attempt.
+const ANALYSIS_TIMEOUT_SECS: u64 = 600;
+
+/// Polls the cancel flag until it flips; used as a `select!` branch so an
+/// in-flight analysis can be abandoned from the UI.
+async fn wait_cancelled(flag: Arc<AtomicBool>) {
+    loop {
+        if flag.load(Ordering::SeqCst) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+}
+
+/// Runs one analysis under the shared busy mutex: bounded by a total timeout
+/// (releasing the mutex even when the provider stalls) and abortable through
+/// `cancel`.
+async fn run_analysis_with<F, T>(
+    timeout_secs: u64,
+    cancel: Arc<AtomicBool>,
+    work: F,
+) -> Result<T, String>
+where
+    F: Future<Output = Result<T, String>>,
+{
+    tokio::select! {
+        r = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), work) => match r {
+            Ok(r) => r,
+            Err(_) => Err(format!(
+                "识别超时（{} 秒无响应），已释放队列，请重试或换一个模型",
+                timeout_secs
+            )),
+        },
+        _ = wait_cancelled(cancel) => Err("已取消识别".to_string()),
+    }
+}
 
 fn batch_translation_prompt(items: &[(usize, String)]) -> String {
     let mut prompt = String::from("请翻译下面的片段，每行输出 \"序号|译文\"：\n");
@@ -169,6 +210,7 @@ pub struct AppState {
     /// One frame analysis at a time: a second capture while the first is still
     /// in flight gets a "busy" error instead of a queue.
     analysis_busy: Arc<AtomicBool>,
+    analysis_cancel: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -193,6 +235,7 @@ impl AppState {
             last_selection: Mutex::new(None),
             cancel: Arc::new(AtomicBool::new(false)),
             analysis_busy: Arc::new(AtomicBool::new(false)),
+            analysis_cancel: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -232,6 +275,7 @@ impl AppState {
             last_selection: Mutex::new(None),
             cancel: Arc::new(AtomicBool::new(false)),
             analysis_busy: Arc::new(AtomicBool::new(false)),
+            analysis_cancel: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -246,6 +290,11 @@ impl AppState {
     }
 
     /// A snapshot of the flag that long tasks poll.
+    /// Flag that aborts the in-flight frame/figure/formula analysis.
+    pub fn analysis_cancel_flag(&self) -> Arc<AtomicBool> {
+        self.analysis_cancel.clone()
+    }
+
     pub fn cancel_flag(&self) -> Arc<AtomicBool> {
         self.cancel.clone()
     }
@@ -296,7 +345,7 @@ impl AppState {
         if self.analysis_busy.swap(true, Ordering::SeqCst) {
             return Err("上一帧还在识别中，请稍候".to_string());
         }
-        let result = async {
+        let work = async {
             let endpoint = self.chat_endpoint()?;
             self.analyze_frame_with(
                 &endpoint,
@@ -308,8 +357,9 @@ impl AppState {
                 cropped,
             )
             .await
-        }
-        .await;
+        };
+        let result = run_analysis_with(ANALYSIS_TIMEOUT_SECS, self.analysis_cancel.clone(), work).await;
+        self.analysis_cancel.store(false, Ordering::SeqCst);
         self.analysis_busy.store(false, Ordering::SeqCst);
         result
     }
@@ -429,11 +479,12 @@ impl AppState {
         if self.analysis_busy.swap(true, Ordering::SeqCst) {
             return Err("上一张图还在识别中，请稍候".to_string());
         }
-        let result = async {
+        let work = async {
             let endpoint = self.chat_endpoint()?;
             self.analyze_figure_with(&endpoint, &course, pdf_page, png).await
-        }
-        .await;
+        };
+        let result = run_analysis_with(ANALYSIS_TIMEOUT_SECS, self.analysis_cancel.clone(), work).await;
+        self.analysis_cancel.store(false, Ordering::SeqCst);
         self.analysis_busy.store(false, Ordering::SeqCst);
         result
     }
@@ -458,12 +509,13 @@ impl AppState {
         if self.analysis_busy.swap(true, Ordering::SeqCst) {
             return Err("上一张图还在识别中，请稍候".to_string());
         }
-        let result = async {
+        let work = async {
             let endpoint = self.chat_endpoint()?;
             self.explain_formula_with(&endpoint, &course, pdf_page, png, context, level, force)
                 .await
-        }
-        .await;
+        };
+        let result = run_analysis_with(ANALYSIS_TIMEOUT_SECS, self.analysis_cancel.clone(), work).await;
+        self.analysis_cancel.store(false, Ordering::SeqCst);
         self.analysis_busy.store(false, Ordering::SeqCst);
         result
     }
@@ -2356,6 +2408,33 @@ mod tests {
     use super::*;
     use crate::courses::{Course, Library};
     use std::fs;
+
+    #[tokio::test]
+    async fn run_analysis_reports_cancellation() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let setter = flag.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            setter.store(true, Ordering::SeqCst);
+        });
+        let work = async {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            Ok::<i32, String>(1)
+        };
+        let result = run_analysis_with(600, flag, work).await;
+        assert_eq!(result.unwrap_err(), "已取消识别");
+    }
+
+    #[tokio::test]
+    async fn run_analysis_times_out_a_stalled_work_future() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let work = async {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            Ok::<i32, String>(1)
+        };
+        let result = run_analysis_with(1, flag, work).await;
+        assert!(result.unwrap_err().contains("识别超时"));
+    }
 
     /// Builds state around a two-course library in a temp dir.
     fn two_course_state() -> (tempfile::TempDir, AppState) {

@@ -6,6 +6,7 @@
 
 import { defineStore } from "pinia";
 import {
+  cancelAnalysis,
   analyzeFrame as apiAnalyzeFrame,
   analyzeFigure as apiAnalyzeFigure,
   listDerivations as apiListDerivations,
@@ -98,6 +99,16 @@ export const useDerivationsStore = defineStore("derivations", {
     },
 
     /** Analyses a figure cropped out of a PDF page. */
+    /** Aborts the in-flight frame/figure analysis (the backend drops the request). */
+    async cancel() {
+      this.pending = null;
+      this.error = "";
+      try {
+        await cancelAnalysis();
+      } catch {
+        /* backend already idle */
+      }
+    },
     async analyzeFigure(courseId: string, pdfPage: number, imageBase64: string): Promise<Derivation | null> {
       this.error = "";
       this.pending = {

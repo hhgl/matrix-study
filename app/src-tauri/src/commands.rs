@@ -1959,6 +1959,14 @@ pub fn course_statuses(
 }
 
 #[tauri::command]
+pub async fn cancel_analysis(state: State<'_, AppState>) -> Result<(), String> {
+    state
+        .analysis_cancel_flag()
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn auto_chapters(
     app: AppHandle,
     state: State<'_, AppState>,

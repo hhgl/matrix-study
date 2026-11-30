@@ -104,3 +104,20 @@ describe("DerivationPanel", () => {
     expect(wrapper.emitted("ask")).toBeTruthy();
   });
 });
+
+describe("DerivationPanel cancellation", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  it("offers a cancel button while a frame is in flight and emits cancel", async () => {
+    const wrapper = mount(DerivationPanel);
+    const store = useDerivationsStore();
+    store.pending = { episodeId: "p01", videoTime: 65, previewUrl: "", startedAt: 1 };
+    await wrapper.vm.$nextTick();
+    const button = wrapper.find('[data-action="cancel-derivation"]');
+    expect(button.exists()).toBe(true);
+    await button.trigger("click");
+    expect(wrapper.emitted("cancel")).toHaveLength(1);
+  });
+});

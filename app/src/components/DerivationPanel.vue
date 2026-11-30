@@ -13,6 +13,7 @@ const emit = defineEmits<{
   (e: "jump", videoTime: number, pdfPage: number | null): void;
   (e: "ask", derivation: Derivation): void;
   (e: "retry"): void;
+  (e: "cancel"): void;
 }>();
 
 const store = useDerivationsStore();
@@ -41,6 +42,7 @@ async function remove(id: string) {
     <div v-if="pending" class="pending" data-role="derivation-pending">
       <span class="pulse" />
       {{ pendingLabel }}
+      <button type="button" data-action="cancel-derivation" @click="emit('cancel')">取消</button>
     </div>
 
     <div v-if="loading && items.length === 0" class="hint">载入识别记录…</div>

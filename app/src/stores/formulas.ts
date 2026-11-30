@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import {
+  cancelAnalysis,
   explainFormula as apiExplainFormula,
   listFormulas as apiListFormulas,
   deleteFormula as apiDeleteFormula,
@@ -80,6 +81,16 @@ export const useFormulasStore = defineStore("formulas", {
         return null;
       } finally {
         this.pending = null;
+      }
+    },
+    /** Aborts the in-flight explanation (the backend drops the request). */
+    async cancel() {
+      this.pending = null;
+      this.error = "";
+      try {
+        await cancelAnalysis();
+      } catch {
+        /* backend already idle */
       }
     },
     /** Re-explains the current crop at another depth level (cached on the backend). */

@@ -1604,6 +1604,7 @@ async function reloadLlm() {
             @jump="onDerivationJump"
             @ask="askAboutDerivation"
             @retry="retryDerivation"
+            @cancel="() => derivations.cancel()"
           />
           <FormulaPanel
             v-if="isPaper"
@@ -1620,6 +1621,7 @@ async function reloadLlm() {
             @delete="(id) => formulas.remove(id)"
             @select="(f) => (formulas.current = f)"
             @retry="() => lastFormulaCrop && explainPdfFormula(lastFormulaCrop.imageBase64)"
+            @cancel="() => formulas.cancel()"
           />
           <NotesPanel v-if="isDocument" v-show="centerTab === 'notes'" @jump="(page, section) => onHighlightJump(page, section)" />
           <PaperInsightsPanel

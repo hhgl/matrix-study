@@ -19,6 +19,7 @@ const emit = defineEmits<{
   (e: "delete", id: string): void;
   (e: "select", explanation: FormulaExplanation): void;
   (e: "retry"): void;
+  (e: "cancel"): void;
 }>();
 </script>
 
@@ -26,6 +27,7 @@ const emit = defineEmits<{
   <section class="formula-panel" data-formula-panel>
     <p v-if="pending" class="state" data-role="formula-pending">
       正在解释第 {{ pending.pdfPage }} 页的公式（{{ pending.level === "intuition" ? "直觉版" : pending.level === "undergraduate" ? "本科版" : "严格版" }}）…
+      <button type="button" data-action="cancel-formula" @click="emit('cancel')">取消</button>
     </p>
     <p v-else-if="error" class="state error" data-role="formula-error">
       {{ error }}
@@ -83,6 +85,16 @@ const emit = defineEmits<{
 }
 .state.error {
   color: var(--danger);
+}
+.state button {
+  margin-left: 8px;
+  font-size: 11px;
+  padding: 1px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg-dim);
+  cursor: pointer;
 }
 .state.error button {
   margin-left: 8px;

@@ -702,6 +702,11 @@ export interface FormulaExplanation {
   createdAt: number;
 }
 
+/** Aborts the in-flight frame/figure/formula analysis on the backend. */
+export function cancelAnalysis(): Promise<void> {
+  return invoke("cancel_analysis");
+}
+
 /** Explains a formula crop; cached per (crop, level) on the backend. */
 export function explainFormula(
   courseId: string,

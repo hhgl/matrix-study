@@ -111,6 +111,7 @@ pub fn run() {
             commands::dub_episode,
             commands::list_dubbed,
             commands::rebuild_dub_subtitles,
+            commands::cancel_analysis,
             commands::analyze_frame,
             commands::analyze_figure,
             commands::explain_formula,
