@@ -20,7 +20,7 @@ import MarginNote from "./MarginNote.vue";
 import { expandToSentence } from "../lib/sentence";
 import { fitScale } from "../lib/pdfFit";
 import { translateDocument, onTranslatedLine } from "../api";
-import { columnOf, findGutter, groupLines, groupParagraphs, MIN_CHARS } from "../lib/pdfReflow";
+import { columnOf, figureRegions, findGutter, groupLines, groupParagraphs, MIN_CHARS, type FigureRegion } from "../lib/pdfReflow";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -175,15 +175,109 @@ const mixParagraphs = computed(() => {
   return src
     .map((paragraph, i) => {
       const text = paragraph.text.replace(/\s+/g, " ").trim();
+      const column0 = columnOf(paragraph.lines[0], gutter);
       return {
         i,
         text,
         zh: zhByParagraph.value.get(i) ?? "",
         heading: text.length < MIN_CHARS,
+        column: column0 === -1 ? 0 : column0,
+        top: paragraph.top,
       };
     })
     .sort((a, b) => (order[a.i] ?? 0) - (order[b.i] ?? 0));
 });
+
+/** A figure/table region clipped out of the rendered page canvas. */
+interface PaneFigure {
+  key: string;
+  src: string;
+  top: number;
+  column: number;
+}
+const paneFigures = ref<PaneFigure[]>([]);
+
+/**
+ * The reading flow: paragraphs and figures interleaved by column and vertical
+ * position, so a drawing sits right above its caption, exactly like on the
+ * page.
+ */
+const paneItems = computed(() => {
+  const paras = mixParagraphs.value.map((para) => ({ kind: "p" as const, column: para.column, top: para.top, para }));
+  const figs = paneFigures.value.map((fig) => ({ kind: "fig" as const, column: fig.column, top: fig.top, fig }));
+  return [...paras, ...figs].sort((a, b) => a.column - b.column || a.top - b.top);
+});
+
+/** Cut the figure/table bands out of the page canvas into inline images. */
+async function renderPaneFigures() {
+  const canvas = canvasRef.value;
+  const natural = naturalSize.value;
+  if (!canvas || !canvas.width || !natural.width || !reflowParagraphs.length) {
+    paneFigures.value = [];
+    return;
+  }
+  const gutter = findGutter(reflowLines)?.x ?? null;
+  const regions = figureRegions(reflowParagraphs, { gutterX: gutter, pageBottom: natural.height - 8 });
+  const k = canvas.width / natural.width;
+  const out: PaneFigure[] = [];
+  for (const region of regions) {
+    const src = clipCanvasRegion(canvas, region, k);
+    if (!src) continue;
+    const caption = reflowParagraphs[region.caption];
+    const column = columnOf(caption.lines[0], gutter);
+    out.push({
+      key: `${region.kind}-${region.caption}`,
+      src,
+      top: region.top,
+      column: column === -1 ? 0 : column,
+    });
+  }
+  paneFigures.value = out;
+  trace(`pane figures page ${props.page}: ${out.length}/${regions.length} regions`);
+}
+
+/** Render one page-space rect as a PNG trimmed to its ink; a blank band
+ * (e.g. a table caption with nothing below) returns null and is dropped. */
+function clipCanvasRegion(canvas: HTMLCanvasElement, region: FigureRegion, k: number): string | null {
+  const sx = Math.max(0, Math.floor(region.left * k));
+  const sy = Math.max(0, Math.floor(region.top * k));
+  const sw = Math.min(canvas.width - sx, Math.round((region.right - region.left) * k));
+  const sh = Math.min(canvas.height - sy, Math.round((region.bottom - region.top) * k));
+  if (sw < 8 || sh < 8) return null;
+  const band = document.createElement("canvas");
+  band.width = sw;
+  band.height = sh;
+  const bctx = band.getContext("2d");
+  if (!bctx) return null;
+  bctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);
+  const image = bctx.getImageData(0, 0, sw, sh);
+  const px = image.data;
+  let minX = sw;
+  let minY = sh;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < sh; y += 2) {
+    for (let x = 0; x < sw; x += 2) {
+      const o = (y * sw + x) * 4;
+      if (px[o] < 232 || px[o + 1] < 232 || px[o + 2] < 232) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < 0) return null;
+  minX = Math.max(0, minX - 8);
+  minY = Math.max(0, minY - 8);
+  maxX = Math.min(sw - 1, maxX + 8);
+  maxY = Math.min(sh - 1, maxY + 8);
+  const crop = document.createElement("canvas");
+  crop.width = maxX - minX + 1;
+  crop.height = maxY - minY + 1;
+  crop.getContext("2d")?.drawImage(band, minX, minY, crop.width, crop.height, 0, 0, crop.width, crop.height);
+  return crop.toDataURL("image/png");
+}
 
 const actionsVisible = ref(false);
 /** Page the current selection belongs to — the note only shows on that page. */
@@ -401,7 +495,10 @@ async function renderTextLayer(pdfPage: pdfjsLib.PDFPageProxy, scale: number) {
   reflowLines = groupLines(positionedText);
   reflowParagraphs = groupParagraphs(reflowLines);
   syncParagraphs();
-  if (translated.value) void translatePage();
+  if (translated.value) {
+    void translatePage();
+    void renderPaneFigures();
+  }
 }
 
 function onTextMouseUp() {
@@ -932,15 +1029,20 @@ watch(() => props.src, () => {
 });
 watch(translated, () => {
   zhByParagraph.value = new Map();
+  paneFigures.value = [];
   translateRun += 1;
   stopTranslated?.();
   stopTranslated = null;
-  if (translated.value && reflowParagraphs.length) void translatePage();
+  if (translated.value && reflowParagraphs.length) {
+    void translatePage();
+    void renderPaneFigures();
+  }
 });
 watch(
   () => props.page,
   () => {
     zhByParagraph.value = new Map();
+    paneFigures.value = [];
     translateRun += 1;
   },
 );
@@ -1056,11 +1158,16 @@ onBeforeUnmount(() => {
           @dblclick="resetPaneWidth"
         />
         <div v-if="translated" class="mix-pane" data-test="mix-pane" :style="paneWidth ? { width: paneWidth + 'px' } : undefined">
-          <div v-for="para in mixParagraphs" :key="para.i" class="mix-block">
-            <p v-if="para.heading" class="mix-heading">{{ para.text }}</p>
-            <p v-else class="mix-src">{{ para.text }}</p>
-            <p v-if="!para.heading" class="mix-zh" :data-para="para.i">{{ para.zh || "…" }}</p>
-          </div>
+          <template v-for="entry in paneItems" :key="entry.kind === 'p' ? entry.para.i : entry.fig.key">
+            <div v-if="entry.kind === 'p'" class="mix-block">
+              <p v-if="entry.para.heading" class="mix-heading">{{ entry.para.text }}</p>
+              <p v-else class="mix-src">{{ entry.para.text }}</p>
+              <p v-if="!entry.para.heading" class="mix-zh" :data-para="entry.para.i">{{ entry.para.zh || "…" }}</p>
+            </div>
+            <figure v-else class="mix-fig">
+              <img :src="entry.fig.src" alt="" />
+            </figure>
+          </template>
         </div>
         <div v-if="loading" class="overlay">加载中…</div>
         <div v-if="error" class="overlay error">{{ error }}</div>
@@ -1248,6 +1355,16 @@ canvas {
   line-height: 1.7;
   margin: 0 0 14px !important;
   text-align: justify;
+}
+.mix-fig {
+  margin: 2px 0 14px !important;
+}
+.mix-fig img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 4px;
+  background: #fff;
 }
 .mix-heading {
   color: var(--fg);

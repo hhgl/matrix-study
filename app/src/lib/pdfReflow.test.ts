@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findGutter, groupLines, groupParagraphs, type ReflowItem } from "./pdfReflow";
+import { figureRegions, findGutter, groupLines, groupParagraphs, type ReflowItem } from "./pdfReflow";
 
 /** Build a text item the way pdf.js does: `y` is the top of its box. */
 function item(str: string, x: number, y: number, w = str.length * 6, h = 10): ReflowItem {
@@ -140,5 +140,79 @@ describe("two-column pages", () => {
     expect(paragraphs).toHaveLength(5);
     expect(paragraphs[2].text).toContain("wide table");
     expect(paragraphs[2].lines).toHaveLength(1);
+  });
+});
+
+describe("figureRegions", () => {
+  /** A two-column page: gutter at 300, text block 10..640, like the trace of
+   * the Mistral paper's page 2. y grows downward (top of page = 0). */
+  function page2() {
+    const lines = groupLines([
+      // heading
+      item("2 Architectural details", 10, 215, 123),
+      // the figure (vector drawing — no text items here)
+      // full-width caption under it
+      item("Figure 1: Sliding Window Attention. The number of operations in", 10, 395, 396),
+      // right column holds a float table next to body text
+      item("Parameter Value", 406, 477, 87),
+      item("dim 4096", 406, 492, 87),
+      item("Mistral 7B is based on a transformer architecture. The main", 10, 471, 277),
+      item("Table 1: Model architecture.", 395, 592, 109),
+      item("Rolling Buffer Cache. A fixed attention span means that we can limit", 10, 624, 396),
+    ]);
+    return groupParagraphs(lines, 1.4, 300);
+  }
+
+  it("carves the band above a full-width figure caption, bounded by the text above", () => {
+    const paras = page2();
+    const cap = paras.findIndex((p) => p.text.startsWith("Figure 1"));
+    const regions = figureRegions(paras, { gutterX: 300, pageBottom: 760 });
+    const region = regions.find((r) => r.caption === cap);
+    expect(region).toBeDefined();
+    expect(region!.kind).toBe("figure");
+    // top = bottom of the heading above, bottom = caption top
+    expect(region!.top).toBeCloseTo(225, 0);
+    expect(region!.bottom).toBeCloseTo(393, 0);
+    // full-width caption spans the whole text block (out to the float table)
+    expect(region!.left).toBeLessThanOrEqual(10);
+    expect(region!.right).toBeGreaterThanOrEqual(490);
+  });
+
+  it("bounds a column figure band by same-column text only", () => {
+    const paras = page2();
+    // put a figure caption in the right column under the float table
+    const withCaption = [
+      ...paras,
+      {
+        lines: groupLines([item("Figure 2: Benchmark plots.", 395, 700, 180)]),
+        top: 700,
+        bottom: 710,
+        left: 395,
+        right: 575,
+        text: "Figure 2: Benchmark plots.",
+      } as unknown as ReturnType<typeof groupParagraphs>[number],
+    ];
+    const regions = figureRegions(withCaption, { gutterX: 300, pageBottom: 760 });
+    const region = regions.find((r) => r.kind === "figure" && r.left > 300);
+    expect(region).toBeDefined();
+    // the left-column paragraph beside it must not bound the band
+    expect(region!.top).toBeGreaterThan(620);
+    expect(region!.left).toBeGreaterThanOrEqual(300);
+  });
+
+  it("offers the band below a table caption", () => {
+    const paras = page2();
+    const cap = paras.findIndex((p) => p.text.startsWith("Table 1"));
+    const regions = figureRegions(paras, { gutterX: 300, pageBottom: 760 });
+    const region = regions.find((r) => r.caption === cap);
+    expect(region).toBeDefined();
+    expect(region!.kind).toBe("table");
+    expect(region!.top).toBeCloseTo(604, 0);
+    expect(region!.bottom).toBeCloseTo(622, 0);
+  });
+
+  it("ignores ordinary paragraphs", () => {
+    const paras = page2().filter((p) => !/^(Figure|Table|Fig\.)/.test(p.text.trim()));
+    expect(figureRegions(paras, { gutterX: 300, pageBottom: 760 })).toHaveLength(0);
   });
 });

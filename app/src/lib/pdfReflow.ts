@@ -211,3 +211,70 @@ export function findGutter(lines: ReflowLine[]): { x: number } | null {
   return best ? { x: best.x } : null;
 }
 
+
+/** Where a figure or table sits on the page, derived from its caption. */
+export interface FigureRegion {
+  /** Index (into the same paragraph list) of the caption paragraph. */
+  caption: number;
+  kind: "figure" | "table";
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+const CAPTION_FIGURE = /^(Figure|Fig\.|Scheme|Plate|Chart|插图|图)\s*\d+/i;
+const CAPTION_TABLE = /^(Table|表)\s*\d+/i;
+
+/**
+ * Locate figure/table areas from caption paragraphs alone, so the reading
+ * pane can show the drawing above a "Figure N:" caption (or below a "Table
+ * N:" one). A figure band runs from the caption's top up to the nearest text
+ * that horizontally overlaps the band; a table band mirrors that downward.
+ * The caller renders the band from the page canvas and drops it when it
+ * turns out to be blank.
+ */
+export function figureRegions(
+  paragraphs: ReflowParagraph[],
+  opts: { gutterX: number | null; pageBottom: number },
+): FigureRegion[] {
+  if (!paragraphs.length) return [];
+  const left = Math.min(...paragraphs.map((p) => p.left));
+  const right = Math.max(...paragraphs.map((p) => p.right));
+  const columnExtent = (cap: ReflowParagraph): [number, number] => {
+    const col = columnOf(cap.lines[0], opts.gutterX);
+    if (col === 0) return [left, (opts.gutterX ?? right) - 2];
+    if (col === 1) return [(opts.gutterX ?? left) + 2, right];
+    return [left, right];
+  };
+  // Two boxes interact when their x-extents share more than a sliver: text
+  // beside a figure (other column) must not bound the figure's band.
+  const overlaps = (p: ReflowParagraph, l: number, r: number) => p.right > l + 4 && p.left < r - 4;
+  const regions: FigureRegion[] = [];
+  for (const [i, cap] of paragraphs.entries()) {
+    const text = cap.text.replace(/\s+/g, " ").trim();
+    const kind = CAPTION_FIGURE.test(text) ? ("figure" as const) : CAPTION_TABLE.test(text) ? ("table" as const) : null;
+    if (!kind) continue;
+    const [l, r] = columnExtent(cap);
+    let top: number;
+    let bottom: number;
+    if (kind === "figure") {
+      bottom = cap.top - 2;
+      top = paragraphs.reduce((acc, p, j) => {
+        if (j === i || p.bottom > cap.top) return acc;
+        return overlaps(p, l, r) ? Math.max(acc, p.bottom) : acc;
+      }, 8);
+    } else {
+      top = cap.bottom + 2;
+      bottom =
+        paragraphs.reduce((acc, p, j) => {
+          if (j === i || p.top < cap.bottom) return acc;
+          return overlaps(p, l, r) ? Math.min(acc, p.top) : acc;
+        }, opts.pageBottom) - 2;
+    }
+    if (bottom - top >= 8) {
+      regions.push({ caption: i, kind, left: l, right: r, top, bottom });
+    }
+  }
+  return regions;
+}
