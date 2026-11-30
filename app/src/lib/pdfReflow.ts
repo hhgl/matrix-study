@@ -276,9 +276,16 @@ export function figureRegions(
     let bottom: number;
     if (kind === "figure") {
       bottom = cap.top - 2;
+      // Body text above the figure bounds the band: multi-line blocks and
+      // section headings. The figure's own labels (narrow one-liners, panel
+      // captions, table rows drawn as text) must not collapse the carve band.
       top = paragraphs.reduce((acc, p, j) => {
         if (j === i || p.bottom > cap.top) return acc;
-        return overlaps(p, l, r) ? Math.max(acc, p.bottom) : acc;
+        if (!overlaps(p, l, r)) return acc;
+        // Stacked table rows also merge into multi-line paragraphs but carry
+        // little text; real body blocks are long.
+        const bodyLike = headingLevel(p.text) > 0 || (p.lines.length >= 2 && p.text.length >= 60);
+        return bodyLike ? Math.max(acc, p.bottom) : acc;
       }, 8);
     } else {
       top = cap.bottom + 2;

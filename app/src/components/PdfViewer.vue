@@ -141,16 +141,36 @@ const zhByParagraph = ref<Map<number, string>>(new Map());
 let translateRun = 0;
 let stopTranslated: (() => void) | null = null;
 
-/** Paragraph texts of the current page, in document order (index = paragraph). */
-function paragraphTexts(): string[] {
-  return reflowParagraphs.map((p) => p.text.replace(/\s+/g, " ").trim());
+/** Paragraph texts of the current page, in document order (index = paragraph).
+ * Paragraphs carved as figure/table regions are the figure's own labels, not
+ * body text — they stay out of the reading flow and out of translation. */
+function paragraphTexts(): Array<[number, string]> {
+  const out: Array<[number, string]> = [];
+  reflowParagraphs.forEach((p, i) => {
+    if (insideFigure(p, paneRegions.value)) return;
+    out.push([i, p.text.replace(/\s+/g, " ").trim()]);
+  });
+  return out;
 }
 
 /** Reactive snapshot of the reflow paragraphs, refreshed when a page's text
  * layer is (re)grouped; the plain `let` above feeds this on each regroup. */
 const translatedParagraphs = ref<ReturnType<typeof groupParagraphs>>([]);
+/** Figure/table carve regions of the current page (same geometry the pane
+ * clips images with). */
+const paneRegions = ref<FigureRegion[]>([]);
+/** True when a paragraph's center falls inside a carved figure/table region. */
+function insideFigure(p: { left: number; right: number; top: number; bottom: number }, regions: FigureRegion[]): boolean {
+  const cx = (p.left + p.right) / 2;
+  const cy = (p.top + p.bottom) / 2;
+  return regions.some((r) => cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom);
+}
 function syncParagraphs() {
   translatedParagraphs.value = reflowParagraphs;
+  const natural = naturalSize.value;
+  paneRegions.value = natural.width
+    ? figureRegions(reflowParagraphs, { gutterX: findGutter(reflowLines)?.x ?? null, pageBottom: natural.height - 8 })
+    : [];
 }
 
 /**
@@ -159,13 +179,16 @@ function syncParagraphs() {
  * Paragraphs too short to translate (headings, page numbers) pass through.
  */
 const mixParagraphs = computed(() => {
-  const src = translatedParagraphs.value;
+  // Figure-internal labels are excluded from the reading flow entirely.
+  const src = translatedParagraphs.value
+    .map((paragraph, i) => ({ paragraph, i }))
+    .filter(({ paragraph }) => !insideFigure(paragraph, paneRegions.value));
   // Two-column pages: the line loop walks the page top-down, so paragraphs
   // alternate between the columns. The pane reads one column fully first
   // (full-width blocks ride with the left one), each by vertical position.
   const gutter = findGutter(reflowLines)?.x ?? null;
   const order = src
-    .map((paragraph, i) => {
+    .map(({ paragraph, i }) => {
       const column = columnOf(paragraph.lines[0], gutter);
       return { i, column: column === -1 ? 0 : column, top: paragraph.top };
     })
@@ -173,7 +196,7 @@ const mixParagraphs = computed(() => {
     .map((entry, position) => ({ [entry.i]: position }))
     .reduce((acc, map) => Object.assign(acc, map), {} as Record<number, number>);
   return src
-    .map((paragraph, i) => {
+    .map(({ paragraph, i }) => {
       const text = paragraph.text.replace(/\s+/g, " ").trim();
       const column0 = columnOf(paragraph.lines[0], gutter);
       return {
@@ -218,7 +241,7 @@ async function renderPaneFigures() {
     return;
   }
   const gutter = findGutter(reflowLines)?.x ?? null;
-  const regions = figureRegions(reflowParagraphs, { gutterX: gutter, pageBottom: natural.height - 8 });
+  const regions = paneRegions.value;
   const k = canvas.width / natural.width;
   const out: PaneFigure[] = [];
   for (const region of regions) {
@@ -249,7 +272,8 @@ function clipCanvasRegion(canvas: HTMLCanvasElement, region: FigureRegion, k: nu
   band.width = sw;
   band.height = sh;
   const bctx = band.getContext("2d");
-  if (!bctx) return null;
+  // jsdom's canvas stub lacks pixel access — no ink pruning there.
+  if (!bctx || typeof bctx.getImageData !== "function") return null;
   bctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);
   const image = bctx.getImageData(0, 0, sw, sh);
   const px = image.data;
@@ -406,12 +430,12 @@ async function translatePage() {
   );
   const wanted: number[] = [];
   const sources: string[] = [];
-  texts.forEach((text, i) => {
+  for (const [i, text] of texts) {
     if (text.length >= MIN_CHARS && !zhByParagraph.value.has(i)) {
       wanted.push(i);
       sources.push(text);
     }
-  });
+  }
   if (!sources.length) return;
   trace(`translatePage p${props.page} (run ${myToken}): wanted=[${wanted}] sources=${sources.length}`);
   stopTranslated?.();

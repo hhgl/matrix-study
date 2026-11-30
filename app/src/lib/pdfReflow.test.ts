@@ -195,9 +195,28 @@ describe("figureRegions", () => {
     const regions = figureRegions(withCaption, { gutterX: 300, pageBottom: 760 });
     const region = regions.find((r) => r.kind === "figure" && r.left > 300);
     expect(region).toBeDefined();
-    // the left-column paragraph beside it must not bound the band
-    expect(region!.top).toBeGreaterThan(620);
+    // the left-column paragraph beside it must not bound the band, and the
+    // narrow table rows above it (single-line, not headings) don't either —
+    // a text-bearing figure's labels must not collapse the carve band
+    expect(region!.top).toBe(8);
     expect(region!.left).toBeGreaterThanOrEqual(300);
+  });
+
+  it("keeps body text above a figure out of the carve band but lets labels stay inside", () => {
+    const lines = groupLines([
+      item("Body text above the figure spans", 10, 60, 250),
+      item("a second line of the same block.", 10, 72, 250),
+      item("700M - OLMo3  700M - U-MoLT", 60, 290, 180),
+      item("15.76  38.2  COPA", 60, 302, 110),
+      item("Figure 3: Panel plots.", 10, 330, 160),
+    ]);
+    const paras = groupParagraphs(lines, 1.4, 300);
+    const regions = figureRegions(paras, { gutterX: 300, pageBottom: 760 });
+    const region = regions.find((r) => r.kind === "figure");
+    expect(region).toBeDefined();
+    // the multi-line body block bounds the band; the narrow label rows don't
+    expect(region!.top).toBeCloseTo(82, 0);
+    expect(region!.bottom).toBeCloseTo(328, 0);
   });
 
   it("offers the band below a table caption", () => {

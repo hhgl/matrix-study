@@ -398,6 +398,36 @@ it("emits select(cssRect) when the user drags and confirms a region", async () =
     w.unmount();
   });
 
+  it("leaves figure-internal labels out of the reading flow and the translation", async () => {
+    // A page: body block, a figure (label rows drawn as text) with its
+    // caption below, then more body. The label sits inside the carve band of
+    // the caption and must be neither shown nor translated.
+    const doc = makeFakeDoc(1, [
+      { str: "The dominant sequence transduction models", transform: [12, 0, 0, 12, 10, 182], width: 300, hasEOL: true },
+      { str: "are based on complex recurrent architectures", transform: [12, 0, 0, 12, 10, 168], width: 300, hasEOL: true },
+      { str: "700M OLMo3 700M U-MoLT", transform: [12, 0, 0, 12, 40, 130], width: 160, hasEOL: true },
+      { str: "Figure 1: Results across benchmarks.", transform: [12, 0, 0, 12, 10, 100], width: 220, hasEOL: true },
+      { str: "We propose a new simple architecture,", transform: [12, 0, 0, 12, 10, 60], width: 280, hasEOL: true },
+      { str: "the Transformer, based solely on attention.", transform: [12, 0, 0, 12, 10, 46], width: 300, hasEOL: true },
+    ]);
+    setDoc(doc);
+    translateDocument.mockImplementation(async (texts: string[]) => texts.map((t) => `译:${t.slice(0, 8)}`));
+    const w = mount(PdfViewer, { props: { src: "asset://paper.pdf", page: 1, translated: true }, attachTo: document.body });
+    await flushPromises();
+    await new Promise((r) => setTimeout(r, 30));
+    const requested = (translateDocument.mock.calls[0]?.[0] as string[] | undefined)?.map((t) => t.replace(/\s+/g, " ").trim()) ?? [];
+    // the label is not sent to the model; body and caption are
+    expect(requested.some((t) => t.includes("700M"))).toBe(false);
+    expect(requested.some((t) => t.startsWith("The dominant"))).toBe(true);
+    expect(requested.some((t) => t.startsWith("Figure 1:"))).toBe(true);
+    // and it is not rendered in the reading pane either
+    await new Promise((r) => setTimeout(r, 20));
+    const html = w.find('[data-test="mix-pane"]').text();
+    expect(html).not.toContain("700M");
+    expect(html).toContain("The dominant");
+    w.unmount();
+  });
+
   it("does not translate anything while the switch is off", async () => {
     const doc = makeFakeDoc(1, PARAGRAPHS);
     setDoc(doc);
