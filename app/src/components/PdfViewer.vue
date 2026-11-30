@@ -20,7 +20,7 @@ import MarginNote from "./MarginNote.vue";
 import { expandToSentence } from "../lib/sentence";
 import { fitScale } from "../lib/pdfFit";
 import { translateDocument, onTranslatedLine } from "../api";
-import { columnOf, figureRegions, findGutter, groupLines, groupParagraphs, headingLevel, MIN_CHARS, trimBandTop, type FigureRegion } from "../lib/pdfReflow";
+import { columnOf, figureRegions, findGutter, groupLines, groupParagraphs, headingLevel, isInk, MIN_CHARS, trimBandTop, type FigureRegion } from "../lib/pdfReflow";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -262,7 +262,8 @@ async function renderPaneFigures() {
   }
   figureRects.value = rects;
   paneFigures.value = out;
-  trace(`pane figures page ${props.page}: ${out.length}/${rects.length} regions`);
+  const dims = out.map((f) => `${f.src.length}B`).join(",") || "-";
+  trace(`pane figures page ${props.page}: ${out.length}/${rects.length} regions [${dims}]`);
 }
 
 /** Render one page-space rect as a PNG trimmed to its ink; a blank band
@@ -279,6 +280,10 @@ function clipCanvasRegion(canvas: HTMLCanvasElement, region: FigureRegion, k: nu
   const bctx = band.getContext("2d");
   // jsdom's canvas stub lacks pixel access — no ink pruning there.
   if (!bctx || typeof bctx.getImageData !== "function") return null;
+  // The page canvas keeps blank areas transparent; fill white first so the
+  // crop is opaque and blank areas read as white, not invisible black.
+  bctx.fillStyle = "#ffffff";
+  bctx.fillRect(0, 0, sw, sh);
   bctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);
   const image = bctx.getImageData(0, 0, sw, sh);
   const px = image.data;
@@ -291,7 +296,7 @@ function clipCanvasRegion(canvas: HTMLCanvasElement, region: FigureRegion, k: nu
     let inked = false;
     for (let x = 0; x < sw; x += 2) {
       const o = (y * sw + x) * 4;
-      if (px[o] < 232 || px[o + 1] < 232 || px[o + 2] < 232) {
+      if (isInk(px[o], px[o + 1], px[o + 2], px[o + 3])) {
         inked = true;
         if (x < minX) minX = x;
         if (x > maxX) maxX = x;
@@ -543,8 +548,9 @@ async function renderTextLayer(pdfPage: pdfjsLib.PDFPageProxy, scale: number) {
   reflowParagraphs = groupParagraphs(reflowLines);
   syncParagraphs();
   if (translated.value) {
-    // Figures first: their rects drive the label exclusion translatePage uses.
-    void renderPaneFigures();
+    // Translation only needs the paragraph text — start it while the canvas
+    // is still painting. Figure carving must wait for the painted canvas
+    // (renderPage calls it after the render task resolves).
     void translatePage();
   }
 }
@@ -888,6 +894,11 @@ async function renderPage(pageNum: number) {
     trace(
       `rendered page ${pageNum}: canvas ${canvas.width}x${canvas.height} css ${canvas.style.width}x${canvas.style.height} ink=${nonWhite}/${sampled}`,
     );
+    if (translated.value) {
+      // The canvas is fully painted here: clipping earlier would read the
+      // blank (cleared) canvas and produce an empty image.
+      void renderPaneFigures();
+    }
     // A page that shrank (width fit → page fit, or a wider column) must start at
     // its top; a leftover scroll offset would hide the header for good.
     const wrap = canvasWrapRef.value;
@@ -1214,7 +1225,7 @@ onBeforeUnmount(() => {
               <p v-if="!entry.para.heading" class="mix-zh" :data-para="entry.para.i">{{ entry.para.zh || "…" }}</p>
             </div>
             <figure v-else class="mix-fig">
-              <img :src="entry.fig.src" alt="" />
+              <img :src="entry.fig.src" alt="" data-test="pane-fig-img" />
             </figure>
           </template>
         </div>

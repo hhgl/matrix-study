@@ -49,6 +49,13 @@ export const MIN_CHARS = 25;
 
 const TOP_LEVEL_WORDS = /^(Abstract|References|Appendix|Acknowledg?ements?|Conclusions?|Introduction)\b/i;
 
+/** A pixel counts as drawn ink only if it is opaque *and* not near-white.
+ * Transparent pixels (pdf.js leaves blank page areas at alpha 0, RGB 0) must
+ * not read as black ink. */
+export function isInk(r: number, g: number, b: number, a: number): boolean {
+  return a > 16 && (r < 232 || g < 232 || b < 232);
+}
+
 /**
  * Section-heading level for the reading pane: 1 = top-level ("2 Related Work",
  * "Abstract"), 2 = subsection or any unnumbered short line, 0 = body text.
