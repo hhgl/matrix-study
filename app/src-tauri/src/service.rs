@@ -1894,103 +1894,123 @@ impl AppState {
         for chunk in todo.chunks(TRANSLATE_BATCH) {
             let total_chars: usize = chunk.iter().map(|(_, t)| t.chars().count()).sum();
             let budget = ((total_chars as u32) * 3 + 1500).clamp(1500, 6000);
-            let body = crate::llm::build_request_body(
-                &endpoint.model,
-                BATCH_TRANSLATE_SYSTEM,
-                &ChatInput {
-                    question: batch_translation_prompt(chunk),
-                    ..Default::default()
-                },
-                endpoint.vision,
-            )?;
-            let started = match crate::llm::stream_chat_with_body(endpoint, body, budget).await {
-                Ok(stream) => stream,
-                Err(e) => {
-                    if first_error.is_none() {
-                        first_error = Some(e);
+            let chunk_base = chunk[0].0;
+            // One streaming attempt, retried once when it ends truncated,
+            // errored or short so a hiccup does not leave a paragraph
+            // untranslated forever. `chunk_error` also guards the cache: a
+            // broken attempt must not store half a paragraph.
+            let mut delivered: Vec<Option<String>> = Vec::new();
+            let mut chunk_error: Option<String> = None;
+            for attempt in 0..2 {
+                let body = crate::llm::build_request_body(
+                    &endpoint.model,
+                    BATCH_TRANSLATE_SYSTEM,
+                    &ChatInput {
+                        question: batch_translation_prompt(chunk),
+                        ..Default::default()
+                    },
+                    endpoint.vision,
+                )?;
+                let started = match crate::llm::stream_chat_with_body(endpoint, body, budget).await {
+                    Ok(stream) => stream,
+                    Err(e) => {
+                        chunk_error = Some(e);
+                        continue;
                     }
-                    continue;
-                }
-            };
-            let mut stream = std::pin::pin!(started);
-            // Partial "N|译文" accumulator: a line is reported once the next
-            // line starts or the stream ends, so a paragraph appears as soon
-            // as the model finished writing it. `order` remembers the arrival
-            // sequence because models occasionally skip or shift numbers —
-            // when the numbering is incomplete we align by order instead of
-            // trusting the absolute numbers.
-            let mut buffer = String::new();
-            let mut lines: std::collections::BTreeMap<usize, String> = std::collections::BTreeMap::new();
-            let mut order: Vec<usize> = Vec::new();
-            let mut positional: Vec<String> = Vec::new();
-            let mut truncated = false;
-            let mut stream_error: Option<String> = None;
-            while let Some(item) = stream.next().await {
-                match item {
-                    Ok(SseEvent::TextDelta(delta)) => {
-                        buffer.push_str(&delta);
-                        while let Some(newline) = buffer.find('\n') {
-                            let line: String = buffer[..newline].trim().to_string();
-                            buffer.drain(..=newline);
-                            if line.is_empty() {
-                                continue;
+                };
+                let mut stream = std::pin::pin!(started);
+                // Partial "N|译文" accumulator: a line is reported once the next
+                // line starts or the stream ends, so a paragraph appears as soon
+                // as the model finished writing it. `order` remembers the arrival
+                // sequence because models occasionally skip or shift numbers —
+                // when the numbering is incomplete we align by order instead of
+                // trusting the absolute numbers.
+                let mut buffer = String::new();
+                let mut lines: std::collections::BTreeMap<usize, String> = std::collections::BTreeMap::new();
+                let mut order: Vec<usize> = Vec::new();
+                let mut positional: Vec<String> = Vec::new();
+                let mut truncated = false;
+                let mut stream_error: Option<String> = None;
+                while let Some(item) = stream.next().await {
+                    match item {
+                        Ok(SseEvent::TextDelta(delta)) => {
+                            buffer.push_str(&delta);
+                            while let Some(newline) = buffer.find('\n') {
+                                let line: String = buffer[..newline].trim().to_string();
+                                buffer.drain(..=newline);
+                                if line.is_empty() {
+                                    continue;
+                                }
+                                absorb_translation_line(&line, &mut lines, &mut order, &mut positional);
                             }
-                            absorb_translation_line(&line, &mut lines, &mut order, &mut positional);
+                        }
+                        Ok(SseEvent::Truncated) => truncated = true,
+                        Ok(SseEvent::Error(msg)) => {
+                            stream_error = Some(msg);
+                            break;
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            stream_error = Some(e);
+                            break;
                         }
                     }
-                    Ok(SseEvent::Truncated) => truncated = true,
-                    Ok(SseEvent::Error(msg)) => {
-                        stream_error = Some(msg);
-                        break;
-                    }
-                    Ok(_) => {}
-                    Err(e) => {
-                        stream_error = Some(e);
-                        break;
-                    }
                 }
-            }
-            if !buffer.trim().is_empty() {
-                let line = buffer.trim().to_string();
-                absorb_translation_line(&line, &mut lines, &mut order, &mut positional);
-            }
-            if let Some(e) = stream_error {
-                if first_error.is_none() {
-                    first_error = Some(e);
+                if !buffer.trim().is_empty() {
+                    let line = buffer.trim().to_string();
+                    absorb_translation_line(&line, &mut lines, &mut order, &mut positional);
                 }
-            }
-            if truncated {
-                if first_error.is_none() {
-                    first_error = Some("模型在翻完这一批之前用完了输出额度（已保留翻完的行）".to_string());
+                if let Some(e) = stream_error {
+                    chunk_error = Some(e);
+                    continue;
                 }
-            }
-            let resolved: Vec<Option<String>> = if lines.is_empty() {
-                positional.into_iter().map(Some).collect()
-            } else {
-                let expected: std::collections::BTreeSet<usize> = (1..=chunk.len()).collect();
-                if expected.iter().all(|n| lines.contains_key(n)) {
-                    // the numbering is complete: trust it
-                    expected.iter().map(|n| lines.get(n).cloned()).collect()
+                if truncated {
+                    chunk_error = Some("模型在翻完这一批之前用完了输出额度（已保留翻完的行）".to_string());
+                }
+                let mut resolved: Vec<Option<String>> = if lines.is_empty() {
+                    positional.into_iter().map(Some).collect()
                 } else {
-                    // numbering incomplete (skipped / shifted / zero-based):
-                    // pair the lines by arrival order with the batch, leaving
-                    // the tail untranslated for a later retry
-                    (0..chunk.len())
-                        .map(|i| order.get(i).and_then(|n| lines.get(n).cloned()))
-                        .collect()
+                    let expected: std::collections::BTreeSet<usize> = (1..=chunk.len()).collect();
+                    if expected.iter().all(|n| lines.contains_key(n)) {
+                        // the numbering is complete: trust it
+                        expected.iter().map(|n| lines.get(n).cloned()).collect()
+                    } else {
+                        // numbering incomplete (skipped / shifted / zero-based):
+                        // pair the lines by arrival order with the batch, leaving
+                        // the tail untranslated for a later retry
+                        (0..chunk.len())
+                            .map(|i| order.get(i).and_then(|n| lines.get(n).cloned()))
+                            .collect()
+                    }
+                };
+                resolved.truncate(chunk.len());
+                resolved.resize(chunk.len(), None);
+                delivered = resolved;
+                if delivered.iter().all(|t| t.is_some()) {
+                    chunk_error = None;
+                    break;
                 }
-            };
-            for ((index, source), translated) in chunk.iter().zip(resolved) {
+                // incomplete: keep the lines as best effort and retry once
+            }
+            if let Some(e) = &chunk_error {
+                if first_error.is_none() {
+                    first_error = Some(e.clone());
+                }
+                eprintln!("translate chunk @{} failed: {}", chunk_base, e);
+            }
+            for ((index, source), translated) in chunk.iter().zip(delivered) {
                 let Some(translated) = translated else { continue };
                 if translated.is_empty() {
                     continue;
                 }
-                store.store_translation(
-                    &crate::derivation::fingerprint(source.as_bytes()),
-                    source,
-                    &translated,
-                    &endpoint.model,
-                )?;
+                if chunk_error.is_none() {
+                    store.store_translation(
+                        &crate::derivation::fingerprint(source.as_bytes()),
+                        source,
+                        &translated,
+                        &endpoint.model,
+                    )?;
+                }
                 out[*index] = Some(translated.clone());
                 on_line(*index, translated);
             }
@@ -3905,7 +3925,8 @@ mod tests {
             .translate_many_streaming_with(&endpoint, &texts, |_, _| {})
             .await
             .unwrap();
-        // one of two lines came back: it is kept (and cached), the other stays untranslated
+        // one of two lines came back: it is still shown, but a truncated
+        // attempt must not poison the cache with half a paragraph
         assert_eq!(out[0], Some("第一条".to_string()));
         assert_eq!(out[1], None);
         let cached = state
@@ -3913,7 +3934,7 @@ mod tests {
             .unwrap()
             .cached_translation(&crate::derivation::fingerprint(b"First passage"))
             .unwrap();
-        assert_eq!(cached, Some("第一条".to_string()));
+        assert_eq!(cached, None);
     }
 
     #[tokio::test]

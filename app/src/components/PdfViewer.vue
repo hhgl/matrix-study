@@ -318,6 +318,7 @@ async function translatePage() {
     }
   });
   if (!sources.length) return;
+  trace(`translatePage p${props.page} (run ${myToken}): wanted=[${wanted}] sources=${sources.length}`);
   stopTranslated?.();
   const unlisten = await onTranslatedLine((line) => {
     if (myToken !== translateRun) return;
@@ -334,6 +335,9 @@ async function translatePage() {
   try {
     const result = await translateDocument(sources);
     if (myToken !== translateRun) return;
+    trace(
+      `translatePage p${props.page} done (run ${myToken}): ${result.filter(Boolean).length}/${sources.length}`,
+    );
     result.forEach((text, i) => {
       if (text) setZh(wanted[i], text);
     });
