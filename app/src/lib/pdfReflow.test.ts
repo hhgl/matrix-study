@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { figureRegions, findGutter, groupLines, groupParagraphs, headingLevel, trimBandTop, type ReflowItem } from "./pdfReflow";
+import { figureRegions, findGutter, groupLines, groupParagraphs, headingLevel, isJunkLine, trimBandTop, type ReflowItem } from "./pdfReflow";
 
 /** Build a text item the way pdf.js does: `y` is the top of its box. */
 function item(str: string, x: number, y: number, w = str.length * 6, h = 10): ReflowItem {
@@ -10,7 +10,7 @@ describe("groupLines", () => {
   it("puts items that share a baseline on one line, left to right", () => {
     const lines = groupLines([item("world", 40, 100.5), item("Hello", 10, 100), item("!", 70, 101)]);
     expect(lines).toHaveLength(1);
-    expect(lines[0].text).toBe("Hello world !");
+    expect(lines[0].text).toBe("Hello world!");
     expect(lines[0].left).toBe(10);
     expect(lines[0].right).toBe(76);
   });
@@ -269,5 +269,54 @@ describe("headingLevel", () => {
     expect(headingLevel("4096 dim vectors feed the attention block.")).toBe(0);
     expect(headingLevel("2020 was a productive year for scaling laws.")).toBe(0);
     expect(headingLevel("")).toBe(0);
+  });
+});
+
+describe("isJunkLine", () => {
+  it("drops superscript marker rows and bare ellipses", () => {
+    expect(isJunkLine("1 , 2")).toBe(true);
+    expect(isJunkLine("2 , †")).toBe(true);
+    expect(isJunkLine("…")).toBe(true);
+    expect(isJunkLine("1,000 2,000")).toBe(true);
+  });
+
+  it("keeps every line that carries a letter", () => {
+    expect(isJunkLine("1 Introduction")).toBe(false);
+    expect(isJunkLine("Lianghui Zhu , Shijie Wang")).toBe(false);
+    expect(isJunkLine("Huazhong University of Science & Technology")).toBe(false);
+    expect(isJunkLine("")).toBe(true);
+  });
+});
+
+describe("groupLines mixed-script absorption", () => {
+  const sup = (str: string, x: number, y: number): ReflowItem => ({ str, x, y, w: str.length * 4, h: 8 });
+  const body = (str: string, x: number, y: number): ReflowItem => ({ str, x, y, w: str.length * 6, h: 12 });
+
+  it("keeps author superscripts attached to the author line", () => {
+    // Raised 4pt on a smaller font: within half the taller glyph.
+    const lines = groupLines([
+      body("Lianghui Zhu", 108, 210),
+      sup("1,2", 188, 206),
+      body(", Shijie Wang", 200, 210),
+    ]);
+    expect(lines).toHaveLength(1);
+    expect(lines[0].text).toBe("Lianghui Zhu 1,2, Shijie Wang");
+  });
+
+  it("attaches a leading superscript to the affiliation text that follows it", () => {
+    const lines = groupLines([
+      sup("1", 108, 330),
+      body("Huazhong University", 116, 334),
+    ]);
+    expect(lines).toHaveLength(1);
+    expect(lines[0].text).toBe("1 Huazhong University");
+  });
+
+  it("still breaks at a real next line", () => {
+    const lines = groupLines([
+      body("Abstract", 108, 100),
+      body("We introduce Mistral 7B.", 108, 118),
+    ]);
+    expect(lines).toHaveLength(2);
   });
 });

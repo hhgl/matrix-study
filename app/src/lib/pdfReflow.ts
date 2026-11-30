@@ -109,7 +109,19 @@ export function groupLines(items: ReflowItem[], tolerance = DEFAULTS.lineToleran
     // `last.right` is only up to date after the final pass below, so compute
     // the running right edge of the line being built here.
     const lastRight = last ? Math.max(...last.items.map((it) => it.x + it.w)) : 0;
-    const sameRun = last && Math.abs(item.y - last.items[0].y) <= tolerance && item.x - lastRight <= Math.max(40, item.h * 3);
+    const h0 = last?.items[0]?.h ?? 0;
+    const baselineGap = Math.abs(item.y - (last?.items[0]?.y ?? item.y));
+    // Superscripts (author marks, footnote daggers) render smaller *and* on a
+    // shifted baseline; either size may dominate. Absorb when the baselines
+    // still overlap within half the larger glyph, so signature blocks keep
+    // their marks attached instead of shredding into stray heading rows.
+    const mixedScript =
+      (item.h <= h0 * 0.75 || h0 <= item.h * 0.75) &&
+      baselineGap <= Math.max(tolerance, Math.max(item.h, h0) * 0.5);
+    const sameRun =
+      last &&
+      (baselineGap <= tolerance || mixedScript) &&
+      item.x - lastRight <= Math.max(40, item.h * 3);
     if (sameRun) {
       last.items.push(item);
     } else {
@@ -136,10 +148,20 @@ function joinItems(items: ReflowItem[]): string {
       continue;
     }
     const prev = out[out.length - 1];
-    const gap = /^[\s（(【[]$/.test(prev) || /^[\s）)】].,;:!?，。；：！？]/.test(it.str) ? "" : " ";
+    const gap = /^[\s（(【[]$/.test(prev) || /^[\s）)】、>,.;:!?，。；：！？…%]/.test(it.str) ? "" : " ";
     out += gap + it.str;
   }
   return out.replace(/\s+/g, " ").trim();
+}
+
+const JUNK_LINE = /^[\d\s,，、.。;；:：†‡§¶*·+()（）\-—–…]+$/;
+
+/** Signature-area marker rows ("1 , 2", "2 , †", a bare "…"): digits and
+ * symbols without a single letter carry nothing for the reading pane. */
+export function isJunkLine(text: string): boolean {
+  const t = text.trim();
+  if (!t) return true;
+  return JUNK_LINE.test(t);
 }
 
 /** Group lines into paragraphs: a vertical gap larger than `gap × line height` breaks. */

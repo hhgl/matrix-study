@@ -20,7 +20,7 @@ import MarginNote from "./MarginNote.vue";
 import { expandToSentence } from "../lib/sentence";
 import { fitScale } from "../lib/pdfFit";
 import { translateDocument, onTranslatedLine } from "../api";
-import { columnOf, figureRegions, findGutter, groupLines, groupParagraphs, headingLevel, isInk, MIN_CHARS, trimBandTop, type FigureRegion } from "../lib/pdfReflow";
+import { columnOf, figureRegions, findGutter, groupLines, groupParagraphs, headingLevel, isInk, isJunkLine, MIN_CHARS, trimBandTop, type FigureRegion } from "../lib/pdfReflow";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -148,7 +148,10 @@ function paragraphTexts(): Array<[number, string]> {
   const out: Array<[number, string]> = [];
   reflowParagraphs.forEach((p, i) => {
     if (insideFigure(p, figureRects.value)) return;
-    out.push([i, p.text.replace(/\s+/g, " ").trim()]);
+    const text = p.text.replace(/\s+/g, " ").trim();
+    // Superscript marker rows carry no words — nothing to translate.
+    if (isJunkLine(text)) return;
+    out.push([i, text]);
   });
   return out;
 }
@@ -176,10 +179,11 @@ function syncParagraphs() {
  * Paragraphs too short to translate (headings, page numbers) pass through.
  */
 const mixParagraphs = computed(() => {
-  // Figure-internal labels are excluded from the reading flow entirely.
+  // Figure-internal labels and superscript marker rows ("1 , 2") are excluded
+  // from the reading flow entirely.
   const src = translatedParagraphs.value
     .map((paragraph, i) => ({ paragraph, i }))
-    .filter(({ paragraph }) => !insideFigure(paragraph, figureRects.value));
+    .filter(({ paragraph }) => !insideFigure(paragraph, figureRects.value) && !isJunkLine(paragraph.text));
   // Two-column pages: the line loop walks the page top-down, so paragraphs
   // alternate between the columns. The pane reads one column fully first
   // (full-width blocks ride with the left one), each by vertical position.
