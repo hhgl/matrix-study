@@ -1527,6 +1527,7 @@ async function reloadLlm() {
               下一页 ›
             </button>
             <button
+              v-if="isPaper"
               type="button"
               data-action="toggle-pdf-translate"
               :class="{ active: pdfTranslated }"
@@ -1591,7 +1592,7 @@ async function reloadLlm() {
             :annotation="selectionAnnotation"
             :note="selectionNote"
             :annotation-text="activeSelection?.text ?? ''"
-            :translated="pdfTranslated"
+            :translated="isPaper && pdfTranslated"
             @note="onPdfNote"
           />
           <div v-else-if="!isSpec" class="placeholder">
