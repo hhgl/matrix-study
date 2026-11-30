@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { figureRegions, findGutter, groupLines, groupParagraphs, headingLevel, isJunkLine, trimBandTop, type ReflowItem } from "./pdfReflow";
+import { bodyFontOf, figureRegions, findGutter, groupLines, groupParagraphs, headingLevel, isJunkLine, trimBandTop, type ReflowItem } from "./pdfReflow";
 
 /** Build a text item the way pdf.js does: `y` is the top of its box. */
 function item(str: string, x: number, y: number, w = str.length * 6, h = 10): ReflowItem {
@@ -318,5 +318,31 @@ describe("groupLines mixed-script absorption", () => {
       body("We introduce Mistral 7B.", 108, 118),
     ]);
     expect(lines).toHaveLength(2);
+  });
+});
+
+describe("headingLevel by font size", () => {
+  it("promotes clearly larger text to document title (level 3)", () => {
+    expect(headingLevel("Mixture-of-Loops Transformer", 14.4, 10)).toBe(3);
+  });
+
+  it("keeps author lines at body size out of the heading tiers", () => {
+    expect(headingLevel("Lianghui Zhu 1 , Shijie Wang, Xinggang Wang", 10, 10)).toBe(0);
+    expect(headingLevel("Huazhong University of Science & Technology, ByteDance Seed", 10.9, 10)).toBe(0);
+  });
+
+  it("still reads section numbers at body size", () => {
+    expect(headingLevel("1 Introduction", 10, 10)).toBe(1);
+    expect(headingLevel("2.1 Related Work", 10, 10)).toBe(2);
+    expect(headingLevel("Abstract", 10, 10)).toBe(1);
+  });
+
+  it("aggregates the max font over a paragraph's lines", () => {
+    const mk = (str: string, y: number, h: number): ReflowItem => ({ str, x: 10, y, w: str.length * 5, h });
+    const lines = groupLines([mk("Big Title of the Paper", 100, 18), mk("a body paragraph long enough to count for sure", 130, 10)]);
+    const paras = groupParagraphs(lines);
+    expect(paras.map((p) => p.font)).toEqual([18, 10]);
+    expect(bodyFontOf(paras)).toBe(10);
+    expect(headingLevel("1 Introduction", 10, 12.1)).toBe(0); // oversized body: not a heading tier
   });
 });

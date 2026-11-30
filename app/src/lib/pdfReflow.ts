@@ -27,6 +27,8 @@ export interface ReflowLine {
   right: number;
   /** Index of the paragraph the line belongs to. */
   paragraph: number;
+  /** Max glyph height in the line (font-size proxy). */
+  font: number;
 }
 
 /** A paragraph: consecutive lines that are close together. */
@@ -37,6 +39,8 @@ export interface ReflowParagraph {
   left: number;
   right: number;
   text: string;
+  /** Max glyph height over the lines (font-size proxy). */
+  font: number;
 }
 
 const DEFAULTS = {
@@ -57,17 +61,35 @@ export function isInk(r: number, g: number, b: number, a: number): boolean {
 }
 
 /**
- * Section-heading level for the reading pane: 1 = top-level ("2 Related Work",
- * "Abstract"), 2 = subsection or any unnumbered short line, 0 = body text.
- * Large leading numbers ("4096 dim", years) are ordinary prose, not sections.
+ * Heading level for the reading pane, judged by glyph size first:
+ * 3 = document title (clearly larger than body text), 1 = top-level section
+ * ("2 Related Work", "Abstract"), 2 = subsection or unnumbered short line,
+ * 0 = body text. Number/keyword rules only fire at body size, so an author
+ * line starting with a superscript digit never reads as a heading.
  */
-export function headingLevel(text: string): 0 | 1 | 2 {
+export function headingLevel(text: string, font?: number, bodyFont?: number): 0 | 1 | 2 | 3 {
   const t = text.trim();
+  if (font !== undefined && bodyFont !== undefined && bodyFont > 0) {
+    if (font >= bodyFont * 1.3) return 3;
+    // Footnotes and captions render smaller than body: never headings.
+    if (font < bodyFont * 0.9) return 0;
+    const atBodySize = font <= bodyFont * 1.2;
+    if (!atBodySize) return 0;
+  }
   if (TOP_LEVEL_WORDS.test(t)) return 1;
   const m = /^(\d+(?:\.\d+)*)\.?\s+\S/.exec(t);
   if (!m) return 0;
   if (Number.parseInt(m[1].split(".")[0] ?? "0", 10) > 99) return 0;
   return m[1].includes(".") ? 2 : 1;
+}
+
+/** Body font estimate: median glyph height over the long paragraphs. */
+export function bodyFontOf(paragraphs: ReflowParagraph[]): number {
+  const fonts = paragraphs
+    .filter((p) => p.text.length >= MIN_CHARS)
+    .map((p) => p.font)
+    .sort((a, b) => a - b);
+  return fonts.length ? fonts[Math.floor(fonts.length / 2)] : 0;
 }
 
 /**
@@ -125,7 +147,7 @@ export function groupLines(items: ReflowItem[], tolerance = DEFAULTS.lineToleran
     if (sameRun) {
       last.items.push(item);
     } else {
-      lines.push({ items: [item], text: "", top: item.y, bottom: item.y + item.h, left: item.x, right: item.x + item.w, paragraph: -1 });
+      lines.push({ items: [item], text: "", top: item.y, bottom: item.y + item.h, left: item.x, right: item.x + item.w, paragraph: -1, font: item.h });
     }
   }
   for (const line of lines) {
@@ -135,6 +157,7 @@ export function groupLines(items: ReflowItem[], tolerance = DEFAULTS.lineToleran
     line.bottom = Math.max(...line.items.map((it) => it.y + it.h));
     line.left = Math.min(...line.items.map((it) => it.x));
     line.right = Math.max(...line.items.map((it) => it.x + it.w));
+    line.font = Math.max(...line.items.map((it) => it.h));
   }
   return lines;
 }
@@ -184,10 +207,11 @@ export function groupParagraphs(lines: ReflowLine[], gap = DEFAULTS.paragraphGap
       last.left = Math.min(last.left, line.left);
       last.right = Math.max(last.right, line.right);
       last.text = `${last.text} ${line.text}`.trim();
+      last.font = Math.max(last.font, line.font);
       continue;
     }
     line.paragraph = paragraphs.length;
-    const paragraph = { lines: [line], top: line.top, bottom: line.bottom, left: line.left, right: line.right, text: line.text };
+    const paragraph = { lines: [line], top: line.top, bottom: line.bottom, left: line.left, right: line.right, text: line.text, font: line.font };
     paragraphs.push(paragraph);
     if (column !== -1) lastOfColumn[column] = paragraph;
   }
