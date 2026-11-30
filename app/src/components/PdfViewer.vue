@@ -20,7 +20,7 @@ import MarginNote from "./MarginNote.vue";
 import { expandToSentence } from "../lib/sentence";
 import { fitScale } from "../lib/pdfFit";
 import { translateDocument, onTranslatedLine } from "../api";
-import { columnOf, figureRegions, findGutter, groupLines, groupParagraphs, headingLevel, MIN_CHARS, type FigureRegion } from "../lib/pdfReflow";
+import { columnOf, figureRegions, findGutter, groupLines, groupParagraphs, headingLevel, MIN_CHARS, trimBandTop, type FigureRegion } from "../lib/pdfReflow";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -142,12 +142,12 @@ let translateRun = 0;
 let stopTranslated: (() => void) | null = null;
 
 /** Paragraph texts of the current page, in document order (index = paragraph).
- * Paragraphs carved as figure/table regions are the figure's own labels, not
+ * Paragraphs inside a carved figure region are the figure's own labels, not
  * body text — they stay out of the reading flow and out of translation. */
 function paragraphTexts(): Array<[number, string]> {
   const out: Array<[number, string]> = [];
   reflowParagraphs.forEach((p, i) => {
-    if (insideFigure(p, paneRegions.value)) return;
+    if (insideFigure(p, figureRects.value)) return;
     out.push([i, p.text.replace(/\s+/g, " ").trim()]);
   });
   return out;
@@ -156,21 +156,18 @@ function paragraphTexts(): Array<[number, string]> {
 /** Reactive snapshot of the reflow paragraphs, refreshed when a page's text
  * layer is (re)grouped; the plain `let` above feeds this on each regroup. */
 const translatedParagraphs = ref<ReturnType<typeof groupParagraphs>>([]);
-/** Figure/table carve regions of the current page (same geometry the pane
- * clips images with). */
-const paneRegions = ref<FigureRegion[]>([]);
+/** Areas of the page that belong to a figure/table, in page points: the ink
+ * bounding box of each carve band (or the raw band when the canvas is not
+ * readable). Paragraphs centered inside one are figure labels. */
+const figureRects = ref<Array<{ left: number; right: number; top: number; bottom: number }>>([]);
 /** True when a paragraph's center falls inside a carved figure/table region. */
-function insideFigure(p: { left: number; right: number; top: number; bottom: number }, regions: FigureRegion[]): boolean {
+function insideFigure(p: { left: number; right: number; top: number; bottom: number }, regions: Array<{ left: number; right: number; top: number; bottom: number }>): boolean {
   const cx = (p.left + p.right) / 2;
   const cy = (p.top + p.bottom) / 2;
   return regions.some((r) => cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom);
 }
 function syncParagraphs() {
   translatedParagraphs.value = reflowParagraphs;
-  const natural = naturalSize.value;
-  paneRegions.value = natural.width
-    ? figureRegions(reflowParagraphs, { gutterX: findGutter(reflowLines)?.x ?? null, pageBottom: natural.height - 8 })
-    : [];
 }
 
 /**
@@ -182,7 +179,7 @@ const mixParagraphs = computed(() => {
   // Figure-internal labels are excluded from the reading flow entirely.
   const src = translatedParagraphs.value
     .map((paragraph, i) => ({ paragraph, i }))
-    .filter(({ paragraph }) => !insideFigure(paragraph, paneRegions.value));
+    .filter(({ paragraph }) => !insideFigure(paragraph, figureRects.value));
   // Two-column pages: the line loop walks the page top-down, so paragraphs
   // alternate between the columns. The pane reads one column fully first
   // (full-width blocks ride with the left one), each by vertical position.
@@ -212,14 +209,7 @@ const mixParagraphs = computed(() => {
     .sort((a, b) => (order[a.i] ?? 0) - (order[b.i] ?? 0));
 });
 
-/** A figure/table region clipped out of the rendered page canvas. */
-interface PaneFigure {
-  key: string;
-  src: string;
-  top: number;
-  column: number;
-}
-const paneFigures = ref<PaneFigure[]>([]);
+
 
 /**
  * The reading flow: paragraphs and figures interleaved by column and vertical
@@ -233,36 +223,51 @@ const paneItems = computed(() => {
 });
 
 /** Cut the figure/table bands out of the page canvas into inline images. */
+/** A figure/table region clipped out of the rendered page canvas. */
+interface PaneFigure {
+  key: string;
+  src: string;
+  top: number;
+  column: number;
+}
+const paneFigures = ref<PaneFigure[]>([]);
+
 async function renderPaneFigures() {
   const canvas = canvasRef.value;
   const natural = naturalSize.value;
-  if (!canvas || !canvas.width || !natural.width || !reflowParagraphs.length) {
-    paneFigures.value = [];
-    return;
-  }
-  const gutter = findGutter(reflowLines)?.x ?? null;
-  const regions = paneRegions.value;
-  const k = canvas.width / natural.width;
+  const rects: Array<{ left: number; right: number; top: number; bottom: number }> = [];
   const out: PaneFigure[] = [];
-  for (const region of regions) {
-    const src = clipCanvasRegion(canvas, region, k);
-    if (!src) continue;
-    const caption = reflowParagraphs[region.caption];
-    const column = columnOf(caption.lines[0], gutter);
-    out.push({
-      key: `${region.kind}-${region.caption}`,
-      src,
-      top: region.top,
-      column: column === -1 ? 0 : column,
-    });
+  if (canvas?.width && natural.width && reflowParagraphs.length) {
+    const gutter = findGutter(reflowLines)?.x ?? null;
+    const regions = figureRegions(reflowParagraphs, { gutterX: gutter, pageBottom: natural.height - 8 });
+    const k = canvas.width / natural.width;
+    for (const region of regions) {
+      const clip = clipCanvasRegion(canvas, region, k);
+      if (clip) {
+        rects.push(clip.rect);
+        const caption = reflowParagraphs[region.caption];
+        const column = columnOf(caption.lines[0], gutter);
+        out.push({
+          key: `${region.kind}-${region.caption}`,
+          src: clip.src,
+          top: clip.rect.top,
+          column: column === -1 ? 0 : column,
+        });
+      } else {
+        // No pixel access (or a blank band): fall back to the raw band for
+        // label exclusion, but show no image.
+        rects.push({ left: region.left, right: region.right, top: region.top, bottom: region.bottom });
+      }
+    }
   }
+  figureRects.value = rects;
   paneFigures.value = out;
-  trace(`pane figures page ${props.page}: ${out.length}/${regions.length} regions`);
+  trace(`pane figures page ${props.page}: ${out.length}/${rects.length} regions`);
 }
 
 /** Render one page-space rect as a PNG trimmed to its ink; a blank band
  * (e.g. a table caption with nothing below) returns null and is dropped. */
-function clipCanvasRegion(canvas: HTMLCanvasElement, region: FigureRegion, k: number): string | null {
+function clipCanvasRegion(canvas: HTMLCanvasElement, region: FigureRegion, k: number): { src: string; rect: { left: number; right: number; top: number; bottom: number } } | null {
   const sx = Math.max(0, Math.floor(region.left * k));
   const sy = Math.max(0, Math.floor(region.top * k));
   const sw = Math.min(canvas.width - sx, Math.round((region.right - region.left) * k));
@@ -281,27 +286,44 @@ function clipCanvasRegion(canvas: HTMLCanvasElement, region: FigureRegion, k: nu
   let minY = sh;
   let maxX = -1;
   let maxY = -1;
+  const rowInk: boolean[] = [];
   for (let y = 0; y < sh; y += 2) {
+    let inked = false;
     for (let x = 0; x < sw; x += 2) {
       const o = (y * sw + x) * 4;
       if (px[o] < 232 || px[o + 1] < 232 || px[o + 2] < 232) {
+        inked = true;
         if (x < minX) minX = x;
         if (x > maxX) maxX = x;
         if (y < minY) minY = y;
         if (y > maxY) maxY = y;
       }
     }
+    rowInk.push(inked);
   }
   if (maxX < 0) return null;
+  // The band is generous (page top down to the caption). Cut it to the drawn
+  // figure: white runs wider than ~28pt above the figure belong to body text.
+  if (region.kind === "figure") {
+    minY = trimBandTop(rowInk, Math.round(28 * k / 2)) * 2;
+  }
   minX = Math.max(0, minX - 8);
-  minY = Math.max(0, minY - 8);
+  minY = Math.max(0, Math.min(minY - 8, sh - 1));
   maxX = Math.min(sw - 1, maxX + 8);
   maxY = Math.min(sh - 1, maxY + 8);
   const crop = document.createElement("canvas");
   crop.width = maxX - minX + 1;
   crop.height = maxY - minY + 1;
   crop.getContext("2d")?.drawImage(band, minX, minY, crop.width, crop.height, 0, 0, crop.width, crop.height);
-  return crop.toDataURL("image/png");
+  return {
+    src: crop.toDataURL("image/png"),
+    rect: {
+      left: region.left + minX / k,
+      right: region.left + maxX / k,
+      top: region.top + minY / k,
+      bottom: region.top + maxY / k,
+    },
+  };
 }
 
 const actionsVisible = ref(false);
@@ -521,8 +543,9 @@ async function renderTextLayer(pdfPage: pdfjsLib.PDFPageProxy, scale: number) {
   reflowParagraphs = groupParagraphs(reflowLines);
   syncParagraphs();
   if (translated.value) {
-    void translatePage();
+    // Figures first: their rects drive the label exclusion translatePage uses.
     void renderPaneFigures();
+    void translatePage();
   }
 }
 
@@ -1059,8 +1082,8 @@ watch(translated, () => {
   stopTranslated?.();
   stopTranslated = null;
   if (translated.value && reflowParagraphs.length) {
-    void translatePage();
     void renderPaneFigures();
+    void translatePage();
   }
 });
 watch(

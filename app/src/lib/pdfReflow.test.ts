@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { figureRegions, findGutter, groupLines, groupParagraphs, headingLevel, type ReflowItem } from "./pdfReflow";
+import { figureRegions, findGutter, groupLines, groupParagraphs, headingLevel, trimBandTop, type ReflowItem } from "./pdfReflow";
 
 /** Build a text item the way pdf.js does: `y` is the top of its box. */
 function item(str: string, x: number, y: number, w = str.length * 6, h = 10): ReflowItem {
@@ -163,15 +163,16 @@ describe("figureRegions", () => {
     return groupParagraphs(lines, 1.4, 300);
   }
 
-  it("carves the band above a full-width figure caption, bounded by the text above", () => {
+  it("carves a generous band above a full-width figure caption", () => {
     const paras = page2();
     const cap = paras.findIndex((p) => p.text.startsWith("Figure 1"));
     const regions = figureRegions(paras, { gutterX: 300, pageBottom: 760 });
     const region = regions.find((r) => r.caption === cap);
     expect(region).toBeDefined();
     expect(region!.kind).toBe("figure");
-    // top = bottom of the heading above, bottom = caption top
-    expect(region!.top).toBeCloseTo(225, 0);
+    // generous: from the page top down to the caption — the canvas ink scan
+    // (trimBandTop) cuts body text above the figure out of the clip
+    expect(region!.top).toBe(8);
     expect(region!.bottom).toBeCloseTo(393, 0);
     // full-width caption spans the whole text block (out to the float table)
     expect(region!.left).toBeLessThanOrEqual(10);
@@ -195,9 +196,7 @@ describe("figureRegions", () => {
     const regions = figureRegions(withCaption, { gutterX: 300, pageBottom: 760 });
     const region = regions.find((r) => r.kind === "figure" && r.left > 300);
     expect(region).toBeDefined();
-    // the left-column paragraph beside it must not bound the band, and the
-    // narrow table rows above it (single-line, not headings) don't either —
-    // a text-bearing figure's labels must not collapse the carve band
+    // generous band: nothing bounds it, the ink scan trims the clip later
     expect(region!.top).toBe(8);
     expect(region!.left).toBeGreaterThanOrEqual(300);
   });
@@ -214,9 +213,24 @@ describe("figureRegions", () => {
     const regions = figureRegions(paras, { gutterX: 300, pageBottom: 760 });
     const region = regions.find((r) => r.kind === "figure");
     expect(region).toBeDefined();
-    // the multi-line body block bounds the band; the narrow label rows don't
-    expect(region!.top).toBeCloseTo(82, 0);
+    expect(region!.top).toBe(8);
     expect(region!.bottom).toBeCloseTo(328, 0);
+  });
+
+  it("trimBandTop cuts the band above a long white run but keeps small figure gaps", () => {
+    // rows: body line, big gap, legend, small gap, chart ink down to the end
+    const rows = [
+      true, true, false, false, false, false, false, false, false, false,
+      true, false, false, true, true, false, true, true, true, true,
+    ];
+    // 8 white rows between body and legend > gapLimit 4 → block starts at
+    // the legend's top ink row + one margin row
+    expect(trimBandTop(rows, 4)).toBe(11);
+    // a 2-row gap inside the figure (legend → chart) does not split it
+    const tight = [false, true, true, false, false, true, true, true];
+    expect(trimBandTop(tight, 4)).toBe(1);
+    // all white → last row (degenerate, caller rejects earlier)
+    expect(trimBandTop([false, false, false], 4)).toBe(2);
   });
 
   it("offers the band below a table caption", () => {

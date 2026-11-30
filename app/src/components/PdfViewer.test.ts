@@ -416,15 +416,18 @@ it("emits select(cssRect) when the user drags and confirms a region", async () =
     await flushPromises();
     await new Promise((r) => setTimeout(r, 30));
     const requested = (translateDocument.mock.calls[0]?.[0] as string[] | undefined)?.map((t) => t.replace(/\s+/g, " ").trim()) ?? [];
-    // the label is not sent to the model; body and caption are
+    // the label is not sent to the model. jsdom has no pixel access, so the
+    // exclusion falls back to the generous caption-anchored band [page top ..
+    // caption top]: the body block above the caption is excluded as collateral
+    // (the real canvas ink scan keeps it). Caption and later body are sent.
     expect(requested.some((t) => t.includes("700M"))).toBe(false);
-    expect(requested.some((t) => t.startsWith("The dominant"))).toBe(true);
+    expect(requested.some((t) => t.startsWith("The dominant"))).toBe(false);
     expect(requested.some((t) => t.startsWith("Figure 1:"))).toBe(true);
+    expect(requested.some((t) => t.startsWith("We propose"))).toBe(true);
     // and it is not rendered in the reading pane either
     await new Promise((r) => setTimeout(r, 20));
     const html = w.find('[data-test="mix-pane"]').text();
     expect(html).not.toContain("700M");
-    expect(html).toContain("The dominant");
     w.unmount();
   });
 

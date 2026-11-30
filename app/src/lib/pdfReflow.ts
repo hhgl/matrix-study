@@ -63,6 +63,31 @@ export function headingLevel(text: string): 0 | 1 | 2 {
   return m[1].includes(".") ? 2 : 1;
 }
 
+/**
+ * Start row of the ink block that ends at the last inked row: walking upward,
+ * white runs longer than `gapLimit` rows end the block. Figure internals
+ * (legend above a chart) have small white gaps; body text above the figure
+ * sits behind a big one.
+ */
+export function trimBandTop(rowInk: boolean[], gapLimit: number): number {
+  let top = rowInk.length - 1;
+  let whiteRun = 0;
+  let seen = false;
+  for (let y = rowInk.length - 1; y >= 0; y--) {
+    if (rowInk[y]) {
+      seen = true;
+      top = y;
+      whiteRun = 0;
+    } else if (seen) {
+      whiteRun++;
+      // Still white after gapLimit rows above the block top: everything
+      // further up is outside the figure.
+      if (whiteRun > gapLimit) return top + 1;
+    }
+  }
+  return Math.max(0, top);
+}
+
 /** Group items into visual lines (same baseline, within a tolerance), top of the page first. */
 export function groupLines(items: ReflowItem[], tolerance = DEFAULTS.lineTolerance): ReflowLine[] {
   const kept = items.filter((it) => it.str.trim() !== "" && it.w > 0).map((it) => ({ ...it, str: it.str }));
@@ -275,18 +300,11 @@ export function figureRegions(
     let top: number;
     let bottom: number;
     if (kind === "figure") {
+      // The band is generous; the canvas ink scan (trimBandTop in the viewer)
+      // cuts it down to the drawn figure. Text geometry cannot do this: the
+      // figure's own labels group into body-like paragraphs.
+      top = 8;
       bottom = cap.top - 2;
-      // Body text above the figure bounds the band: multi-line blocks and
-      // section headings. The figure's own labels (narrow one-liners, panel
-      // captions, table rows drawn as text) must not collapse the carve band.
-      top = paragraphs.reduce((acc, p, j) => {
-        if (j === i || p.bottom > cap.top) return acc;
-        if (!overlaps(p, l, r)) return acc;
-        // Stacked table rows also merge into multi-line paragraphs but carry
-        // little text; real body blocks are long.
-        const bodyLike = headingLevel(p.text) > 0 || (p.lines.length >= 2 && p.text.length >= 60);
-        return bodyLike ? Math.max(acc, p.bottom) : acc;
-      }, 8);
     } else {
       top = cap.bottom + 2;
       bottom =
