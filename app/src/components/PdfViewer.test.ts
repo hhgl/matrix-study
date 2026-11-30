@@ -403,3 +403,62 @@ it("emits select(cssRect) when the user drags and confirms a region", async () =
     expect(translateDocument).not.toHaveBeenCalled();
   });
 });
+
+describe("PdfViewer translation pane splitter", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  function mountTranslated() {
+    setDoc(makeFakeDoc(1));
+    return mount(PdfViewer, { props: { src: "asset://book.pdf", page: 1, translated: true } });
+  }
+
+  it("resizes the pane by dragging the splitter and persists the width", async () => {
+    const w = mountTranslated();
+    await settleFrames();
+    const split = w.find('[data-test="pane-split"]');
+    expect(split.exists()).toBe(true);
+    const pane = w.find('[data-test="mix-pane"]');
+    expect((pane.element as HTMLElement).style.width).toBe("");
+    // deterministic geometry: body box starts at x=100 and is 1000px wide
+    const body = w.find(".pdf-body").element as HTMLElement;
+    vi.spyOn(body, "getBoundingClientRect").mockReturnValue({ left: 100 } as DOMRect);
+    Object.defineProperty(body, "clientWidth", { value: 1000, configurable: true });
+
+    split.trigger("pointerdown", { clientX: 600 });
+    // dragging the handle to x=500 gives the pane 1000 - (500 - 100) - 10 = 590px
+    window.dispatchEvent(new MouseEvent("pointermove", { clientX: 500 }));
+    await settleFrames(1);
+    expect((pane.element as HTMLElement).style.width).toBe("590px");
+    window.dispatchEvent(new MouseEvent("pointerup", { clientX: 500 }));
+    await settleFrames(1);
+    expect(localStorage.getItem("matrixstudy.pdf-pane-width")).toBe("590");
+  });
+
+  it("clamps the pane to a sane minimum while dragging", async () => {
+    const w = mountTranslated();
+    await settleFrames();
+    const split = w.find('[data-test="pane-split"]');
+    const body = w.find(".pdf-body").element as HTMLElement;
+    vi.spyOn(body, "getBoundingClientRect").mockReturnValue({ left: 100 } as DOMRect);
+    Object.defineProperty(body, "clientWidth", { value: 1000, configurable: true });
+    split.trigger("pointerdown", { clientX: 900 });
+    // handle pushed far right -> pane hits the 300px minimum
+    window.dispatchEvent(new MouseEvent("pointermove", { clientX: 10000 }));
+    await settleFrames(1);
+    const pane = w.find('[data-test="mix-pane"]');
+    expect((pane.element as HTMLElement).style.width).toBe("300px");
+    window.dispatchEvent(new MouseEvent("pointerup", { clientX: 0 }));
+  });
+
+  it("restores the persisted width on mount and drops it on double click", async () => {
+    localStorage.setItem("matrixstudy.pdf-pane-width", "520");
+    const w = mountTranslated();
+    await settleFrames();
+    const pane = w.find('[data-test="mix-pane"]');
+    expect((pane.element as HTMLElement).style.width).toBe("520px");
+    await w.find('[data-test="pane-split"]').trigger("dblclick");
+    expect((pane.element as HTMLElement).style.width).toBe("");
+    expect(localStorage.getItem("matrixstudy.pdf-pane-width")).toBe(null);
+  });
+});

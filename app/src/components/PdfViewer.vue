@@ -204,6 +204,67 @@ let refitQueued = false;
 /** The scale the current canvas was rendered at, to detect a changed fit. */
 let lastBaseScale = 0;
 
+/** Width of the translation pane in px (null = the CSS default 40%). The
+ * splitter persists the value so the chosen split survives restarts. */
+const PANE_KEY = "matrixstudy.pdf-pane-width";
+const PANE_MIN = 300;
+const paneWidth = ref<number | null>(null);
+const paneDragging = ref(false);
+
+function applyPaneWidth(px: number | null) {
+  paneWidth.value = px;
+  try {
+    if (px === null) localStorage.removeItem(PANE_KEY);
+    else localStorage.setItem(PANE_KEY, String(Math.round(px)));
+  } catch {
+    // persistence is best-effort
+  }
+}
+
+function startPaneDrag(e: PointerEvent) {
+  e.preventDefault();
+  const body = bodyRef.value;
+  if (!body) return;
+  paneDragging.value = true;
+  const bodyLeft = body.getBoundingClientRect().left;
+  const bodyWidth = body.clientWidth;
+  const GAP = 10;
+  const maxPane = Math.max(PANE_MIN + 340, Math.floor(bodyWidth * 0.72));
+  const move = (ev: MouseEvent) => {
+    paneWidth.value = Math.round(Math.min(Math.max(PANE_MIN, bodyWidth - (ev.clientX - bodyLeft) - GAP), maxPane));
+  };
+  const up = () => {
+    paneDragging.value = false;
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    applyPaneWidth(paneWidth.value);
+    // the wrap settled while refits were suppressed — fit once now
+    measureWrap();
+    queueRefit();
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+  move(e);
+}
+
+function resetPaneWidth() {
+  applyPaneWidth(null);
+}
+
+/** Re-fit the page when the wrap width changed by ≥ 8px; observer and drag-end
+ * share this so resize bursts collapse into one trailing re-render. */
+function queueRefit() {
+  if (paneDragging.value || props.scale !== undefined || !naturalSize.value.width || !numPages.value || wrapSize.value.width < MIN_BOX_WIDTH) return;
+  const next = fitScale(wrapSize.value, naturalSize.value, props.fit ?? "width");
+  if (Math.abs(next - lastBaseScale) * naturalSize.value.width >= 8 && !refitQueued) {
+    refitQueued = true;
+    requestAnimationFrame(() => {
+      refitQueued = false;
+      void renderPage(props.page);
+    });
+  }
+}
+
 async function loadDoc() {
   loading.value = true;
   error.value = "";
@@ -817,6 +878,12 @@ function measureWrap() {
 
 onMounted(() => {
   void loadDoc();
+  try {
+    const saved = Number(localStorage.getItem(PANE_KEY));
+    if (Number.isFinite(saved) && saved >= PANE_MIN) paneWidth.value = Math.round(saved);
+  } catch {
+    // ignore
+  }
   wrapObserver = new ResizeObserver(() => {
     measureWrap();
     measurePage();
@@ -826,16 +893,7 @@ onMounted(() => {
     // change of ≥ 8px matters: a scrollbar appearing is not a new column width.
     // Bursts (window restore, pane mount, scrollbar toggling) coalesce into one
     // trailing re-render — eager refits here are what makes opening stutter.
-    if (props.scale === undefined && naturalSize.value.width && numPages.value && wrapSize.value.width >= MIN_BOX_WIDTH) {
-      const next = fitScale(wrapSize.value, naturalSize.value, props.fit ?? "width");
-      if (Math.abs(next - lastBaseScale) * naturalSize.value.width >= 8 && !refitQueued) {
-        refitQueued = true;
-        requestAnimationFrame(() => {
-          refitQueued = false;
-          void renderPage(props.page);
-        });
-      }
-    }
+    queueRefit();
   });
   if (canvasWrapRef.value) wrapObserver.observe(canvasWrapRef.value);
   if (bodyRef.value) wrapObserver.observe(bodyRef.value);
@@ -964,7 +1022,15 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </div>
-        <div v-if="translated" class="mix-pane" data-test="mix-pane">
+        <div
+          v-if="translated"
+          class="pane-split"
+          title="拖动调整宽度 · 双击恢复默认"
+          data-test="pane-split"
+          @pointerdown="startPaneDrag"
+          @dblclick="resetPaneWidth"
+        />
+        <div v-if="translated" class="mix-pane" data-test="mix-pane" :style="paneWidth ? { width: paneWidth + 'px' } : undefined">
           <div v-for="para in mixParagraphs" :key="para.i" class="mix-block">
             <p v-if="para.heading" class="mix-heading">{{ para.text }}</p>
             <p v-else class="mix-src">{{ para.text }}</p>
@@ -1120,7 +1186,9 @@ canvas {
    formulas; the pane carries the bilingual text flow. */
 .mix-pane {
   width: 40%;
+  flex: none;
   min-width: 300px;
+  max-width: 74%;
   overflow-y: auto;
   border-left: 1px solid var(--line);
   background: var(--bg);
@@ -1129,6 +1197,17 @@ canvas {
 }
 .mix-pane p {
   margin: 0;
+}
+.pane-split {
+  flex: none;
+  width: 9px;
+  margin-left: -2px;
+  cursor: col-resize;
+  background: transparent;
+  touch-action: none;
+}
+.pane-split:hover {
+  background: var(--bg-hover);
 }
 .mix-src {
   color: var(--fg);
