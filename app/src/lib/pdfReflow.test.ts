@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { figureRegions, findGutter, groupLines, groupParagraphs, type ReflowItem } from "./pdfReflow";
+import { figureRegions, findGutter, groupLines, groupParagraphs, headingLevel, type ReflowItem } from "./pdfReflow";
 
 /** Build a text item the way pdf.js does: `y` is the top of its box. */
 function item(str: string, x: number, y: number, w = str.length * 6, h = 10): ReflowItem {
@@ -214,5 +214,27 @@ describe("figureRegions", () => {
   it("ignores ordinary paragraphs", () => {
     const paras = page2().filter((p) => !/^(Figure|Table|Fig\.)/.test(p.text.trim()));
     expect(figureRegions(paras, { gutterX: 300, pageBottom: 760 })).toHaveLength(0);
+  });
+});
+
+describe("headingLevel", () => {
+  it("ranks numbered top-level sections as h1 and subsections as h2", () => {
+    expect(headingLevel("1 Introduction")).toBe(1);
+    expect(headingLevel("2 Related Work")).toBe(1);
+    expect(headingLevel("2.1 Grouped-Query Attention.")).toBe(2);
+    expect(headingLevel("4.2.1 Rolling buffer cache")).toBe(2);
+  });
+
+  it("ranks unnumbered section words as h1", () => {
+    expect(headingLevel("Abstract")).toBe(1);
+    expect(headingLevel("References")).toBe(1);
+    expect(headingLevel("Appendix A. Table details")).toBe(1);
+  });
+
+  it("keeps ordinary prose out of the heading styles", () => {
+    expect(headingLevel("We introduce Mistral 7B, a 7-billion-parameter language model.")).toBe(0);
+    expect(headingLevel("4096 dim vectors feed the attention block.")).toBe(0);
+    expect(headingLevel("2020 was a productive year for scaling laws.")).toBe(0);
+    expect(headingLevel("")).toBe(0);
   });
 });

@@ -47,6 +47,22 @@ const DEFAULTS = {
 /** Paragraphs shorter than this are not translated (captions, labels, page numbers). */
 export const MIN_CHARS = 25;
 
+const TOP_LEVEL_WORDS = /^(Abstract|References|Appendix|Acknowledg?ements?|Conclusions?|Introduction)\b/i;
+
+/**
+ * Section-heading level for the reading pane: 1 = top-level ("2 Related Work",
+ * "Abstract"), 2 = subsection or any unnumbered short line, 0 = body text.
+ * Large leading numbers ("4096 dim", years) are ordinary prose, not sections.
+ */
+export function headingLevel(text: string): 0 | 1 | 2 {
+  const t = text.trim();
+  if (TOP_LEVEL_WORDS.test(t)) return 1;
+  const m = /^(\d+(?:\.\d+)*)\.?\s+\S/.exec(t);
+  if (!m) return 0;
+  if (Number.parseInt(m[1].split(".")[0] ?? "0", 10) > 99) return 0;
+  return m[1].includes(".") ? 2 : 1;
+}
+
 /** Group items into visual lines (same baseline, within a tolerance), top of the page first. */
 export function groupLines(items: ReflowItem[], tolerance = DEFAULTS.lineTolerance): ReflowLine[] {
   const kept = items.filter((it) => it.str.trim() !== "" && it.w > 0).map((it) => ({ ...it, str: it.str }));

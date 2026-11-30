@@ -20,7 +20,7 @@ import MarginNote from "./MarginNote.vue";
 import { expandToSentence } from "../lib/sentence";
 import { fitScale } from "../lib/pdfFit";
 import { translateDocument, onTranslatedLine } from "../api";
-import { columnOf, figureRegions, findGutter, groupLines, groupParagraphs, MIN_CHARS, type FigureRegion } from "../lib/pdfReflow";
+import { columnOf, figureRegions, findGutter, groupLines, groupParagraphs, headingLevel, MIN_CHARS, type FigureRegion } from "../lib/pdfReflow";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -181,6 +181,7 @@ const mixParagraphs = computed(() => {
         text,
         zh: zhByParagraph.value.get(i) ?? "",
         heading: text.length < MIN_CHARS,
+        hlevel: headingLevel(text),
         column: column0 === -1 ? 0 : column0,
         top: paragraph.top,
       };
@@ -1160,7 +1161,8 @@ onBeforeUnmount(() => {
         <div v-if="translated" class="mix-pane" data-test="mix-pane" :style="paneWidth ? { width: paneWidth + 'px' } : undefined">
           <template v-for="entry in paneItems" :key="entry.kind === 'p' ? entry.para.i : entry.fig.key">
             <div v-if="entry.kind === 'p'" class="mix-block">
-              <p v-if="entry.para.heading" class="mix-heading">{{ entry.para.text }}</p>
+              <p v-if="entry.para.hlevel === 1" class="mix-h1">{{ entry.para.text }}</p>
+              <p v-else-if="entry.para.hlevel === 2 || entry.para.heading" class="mix-h2">{{ entry.para.text }}</p>
               <p v-else class="mix-src">{{ entry.para.text }}</p>
               <p v-if="!entry.para.heading" class="mix-zh" :data-para="entry.para.i">{{ entry.para.zh || "…" }}</p>
             </div>
@@ -1366,11 +1368,21 @@ canvas {
   border-radius: 4px;
   background: #fff;
 }
-.mix-heading {
+/* Headings mirror the SpecReader typography (13.5px body, weight 600,
+ * h1 17px / h2 14px, roomy top margins). */
+.mix-h1,
+.mix-h2 {
   color: var(--fg);
   font-weight: 600;
-  font-size: 13.5px;
-  margin: 14px 0 8px !important;
+  line-height: 1.3;
+}
+.mix-h1 {
+  font-size: 17px;
+  margin: 1.6em 0 0.5em !important;
+}
+.mix-h2 {
+  font-size: 14px;
+  margin: 1.4em 0 0.4em !important;
 }
 .textLayer ::selection {
   background: rgba(106, 166, 255, 0.45);
