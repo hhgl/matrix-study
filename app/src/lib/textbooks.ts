@@ -19,5 +19,10 @@ export function textbookList(index: Index | null | undefined): TextbookInfo[] {
 /** Short label for a volume picker; falls back to the file name. */
 export function textbookLabel(book: TextbookInfo, maxLength = 28): string {
   const raw = book.title?.trim() || book.pdfFile.replace(/\.pdf$/i, "");
-  return raw.length > maxLength ? `${raw.slice(0, maxLength - 1)}…` : raw;
+  if (raw.length <= maxLength) return raw;
+  // Long names keep both ends: sibling decks differ at the tail
+  // ("…-2026_S1" vs "…-2026_S2(1)"), so head-only cuts look identical.
+  const head = Math.max(1, Math.ceil((maxLength - 1) / 2));
+  const tail = Math.max(1, maxLength - 1 - head);
+  return `${raw.slice(0, head)}…${raw.slice(-tail)}`;
 }

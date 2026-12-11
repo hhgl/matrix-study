@@ -36,10 +36,15 @@ describe("textbookList", () => {
 });
 
 describe("textbookLabel", () => {
-  it("keeps short titles and trims long ones", () => {
+  it("keeps short titles and trims long ones from both ends", () => {
     const book = (title: string, pdfFile = "x.pdf") => ({ title, author: "", pdfFile, pageOffset: 0 });
     expect(textbookLabel(book("Lecture Notes"))).toBe("Lecture Notes");
-    expect(textbookLabel(book("A".repeat(40)), 10)).toBe("AAAAAAAAA…");
+    expect(textbookLabel(book("A".repeat(40)), 10)).toBe("AAAAA…AAAA");
+    // Sibling decks differ at the tail, so the cut must keep it.
+    const s1 = book("Ch8 Plane Electromagnetic Waves-2026_S1");
+    const s2 = book("Ch8 Plane Electromagnetic Waves-2026_S2(1)");
+    expect(textbookLabel(s1)).toContain("_S1");
+    expect(textbookLabel(s2)).toContain("_S2(1)");
     expect(textbookLabel(book("", "fallback.pdf"))).toBe("fallback");
   });
 });

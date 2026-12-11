@@ -390,7 +390,14 @@ pub fn write_placeholder_index(
 
     let index = Index {
         textbook: TextbookInfo {
-            title: title.to_string(),
+            // Label the primary volume by its file name (same rule as the
+            // extra volumes) so multi-PDF courses don't show the course name
+            // on the first picker item while every other item shows a file.
+            title: pdf
+                .as_deref()
+                .and_then(|f| Path::new(f).file_stem())
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| title.to_string()),
             author: instructor.to_string(),
             pdf_file: pdf.unwrap_or_default(),
             page_offset: 0,
@@ -767,7 +774,8 @@ pub(crate) mod tests {
 
         let raw = std::fs::read_to_string(dir.path().join("data/index.json")).unwrap();
         let index = crate::models::Index::from_json(&raw).unwrap();
-        assert_eq!(index.textbook.title, "高等数学");
+        // Volume labels come from the file name, not the course title.
+        assert_eq!(index.textbook.title, "book");
         assert_eq!(index.textbook.pdf_file, "book.pdf");
         assert_eq!(index.chapters.len(), 1);
         assert_eq!(index.chapters[0].title, "全部视频");
@@ -802,7 +810,8 @@ pub(crate) mod tests {
         std::fs::write(dir.path().join("book.pdf"), b"x").unwrap();
         assert!(write_placeholder_index(dir.path(), "只看书", "").unwrap());
         let raw = std::fs::read_to_string(dir.path().join("data/index.json")).unwrap();
-        assert!(raw.contains("只看书"));
+        // The course title survives in the course record; the volume label
+        // itself comes from the PDF file name.
         assert!(raw.contains("book.pdf"));
     }
     #[test]
@@ -837,6 +846,9 @@ pub(crate) mod tests {
         let index = crate::models::Index::from_json(&raw).unwrap();
         // Sorted names: the first becomes primary, the rest extra volumes.
         assert_eq!(index.textbook.pdf_file, "a_ch1.pdf");
+        // The primary volume is labeled by its file name too, so the picker
+        // never hides a real document behind the course title.
+        assert_eq!(index.textbook.title, "a_ch1");
         assert_eq!(
             index
                 .textbooks
