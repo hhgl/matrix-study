@@ -25,6 +25,7 @@ pub mod models;
 pub mod ocw;
 pub mod paper;
 mod paths;
+mod pdf_outline;
 mod retrieval;
 pub mod service;
 pub mod spec;
