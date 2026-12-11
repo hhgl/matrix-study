@@ -269,7 +269,8 @@ pub fn all_pdf_files(path: &Path) -> Vec<String> {
 /// chapter data: one chapter "全部视频", one section per video file, each
 /// episode a single segment covering the whole file. A directory with only a
 /// PDF gets a "教材" chapter whose sections come from the PDF bookmark
-/// outline, and every further PDF becomes an extra selectable volume. Never
+/// outline, and every further PDF becomes its own chapter. PDFs without a
+/// bookmark outline (scanned slide decks) list one section per page. Never
 /// overwrites an existing index — hand-authored chapter trees stay authoritative.
 pub fn write_placeholder_index(
     path: &Path,
@@ -305,27 +306,53 @@ pub fn write_placeholder_index(
 
     let mut sections = Vec::new();
     let mut episodes = Vec::new();
-    // A textbook-only course (PDF but no videos) gets its sections from the
-    // PDF bookmark outline, so the tree offers real chapters to click.
-    let chapter_title = if videos.is_empty() {
-        if let Some(file) = pdf.as_deref() {
+    // A textbook-only course (PDFs but no videos) gets one chapter per PDF.
+    // Sections come from the PDF bookmark outline; scanned decks have no
+    // outline and no text layer, so they fall back to one "第 N 页" section
+    // per slide page. Each section records its owning PDF in `pages` so the
+    // reader can switch volumes when the tree is clicked.
+    let mut chapters: Vec<Chapter> = Vec::new();
+    let mut running = 0usize;
+    if videos.is_empty() {
+        for (ci, file) in pdfs.iter().enumerate() {
+            let stem = Path::new(file)
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| file.clone());
+            let mut ch_sections = Vec::new();
             let outline = crate::pdf_outline::pdf_outline(&path.join(file), 200);
-            sections = outline
-                .iter()
-                .enumerate()
-                .map(|(i, (_, title, page))| Section {
-                    number: format!("s{:02}", i + 1),
-                    title: title.clone(),
-                    book_page: 0,
-                    pdf_page: i64::from(*page),
-                    pages: Default::default(),
-                })
-                .collect();
+            if outline.is_empty() {
+                let total = crate::pdf_outline::pdf_page_count(&path.join(file), 200);
+                for page in 1..=total {
+                    running += 1;
+                    ch_sections.push(Section {
+                        number: format!("s{running:02}"),
+                        title: format!("第 {page} 页"),
+                        book_page: 0,
+                        pdf_page: i64::from(page),
+                        pages: [(file.clone(), i64::from(page))].into_iter().collect(),
+                    });
+                }
+            } else {
+                for (_, title, page) in outline {
+                    running += 1;
+                    ch_sections.push(Section {
+                        number: format!("s{running:02}"),
+                        title,
+                        book_page: 0,
+                        pdf_page: i64::from(page),
+                        pages: [(file.clone(), i64::from(page))].into_iter().collect(),
+                    });
+                }
+            }
+            chapters.push(Chapter {
+                number: format!("c{:02}", ci + 1),
+                title: if pdfs.len() == 1 { "教材".to_string() } else { stem },
+                sections: ch_sections,
+            });
         }
-        "教材"
-    } else {
-        "全部视频"
-    };
+    }
+    let chapter_title = if videos.is_empty() { "教材" } else { "全部视频" };
     for (i, name) in videos.iter().enumerate() {
         let number = format!("v{:02}", i + 1);
         let id = format!("p{:02}", i + 1);
@@ -369,11 +396,15 @@ pub fn write_placeholder_index(
             page_offset: 0,
         },
         textbooks: extra_volumes,
-        chapters: vec![Chapter {
-            number: "0".to_string(),
-            title: chapter_title.to_string(),
-            sections,
-        }],
+        chapters: if videos.is_empty() {
+            chapters
+        } else {
+            vec![Chapter {
+                number: "0".to_string(),
+                title: chapter_title.to_string(),
+                sections,
+            }]
+        },
         episodes,
     };
     let json = serde_json::to_string_pretty(&index)
@@ -816,6 +847,56 @@ pub(crate) mod tests {
         );
         assert_eq!(index.chapters[0].sections.len(), 1);
         assert_eq!(index.chapters[0].sections[0].title, "第一章");
+    }
+    #[test]
+    fn placeholder_index_of_a_scanned_deck_lists_its_pages() {
+        let dir = tmp();
+        write_pdf_with_outline(&dir.path().join("deck.pdf"), &[]);
+        assert!(write_placeholder_index(dir.path(), "扫描讲义", "").unwrap());
+        let raw = std::fs::read_to_string(dir.path().join("data/index.json")).unwrap();
+        let index = crate::models::Index::from_json(&raw).unwrap();
+        assert_eq!(index.chapters.len(), 1);
+        assert_eq!(index.chapters[0].title, "教材");
+        let secs = &index.chapters[0].sections;
+        assert_eq!(secs.len(), 1);
+        assert_eq!(secs[0].title, "第 1 页");
+        assert_eq!(secs[0].pdf_page, 1);
+        assert_eq!(secs[0].pages.get("deck.pdf"), Some(&1));
+    }
+
+    #[test]
+    fn placeholder_index_of_mixed_decks_builds_one_chapter_per_pdf() {
+        let dir = tmp();
+        write_pdf_with_outline(&dir.path().join("a_outlined.pdf"), &[("第一章", 0)]);
+        write_pdf_with_outline(&dir.path().join("b_scanned.pdf"), &[]);
+        write_pdf_with_outline(&dir.path().join("c_scanned2.pdf"), &[]);
+        assert!(write_placeholder_index(dir.path(), "多册扫描", "").unwrap());
+        let raw = std::fs::read_to_string(dir.path().join("data/index.json")).unwrap();
+        let index = crate::models::Index::from_json(&raw).unwrap();
+        let titles = index
+            .chapters
+            .iter()
+            .map(|c| (c.title.as_str(), c.sections.len()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            titles,
+            vec![("a_outlined", 1), ("b_scanned", 1), ("c_scanned2", 1)]
+        );
+        // Section numbers run globally across chapters; each section carries
+        // its owning PDF so the reader can switch volumes on click.
+        let nums = index
+            .chapters
+            .iter()
+            .flat_map(|c| c.sections.iter().map(|s| s.number.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(nums, vec!["s01", "s02", "s03"]);
+        let ch3 = &index.chapters[2].sections[0];
+        assert_eq!(ch3.title, "第 1 页");
+        assert_eq!(ch3.pages.get("c_scanned2.pdf"), Some(&1));
+        // Primary keeps its outline section title and page anchor.
+        let ch1 = &index.chapters[0].sections[0];
+        assert_eq!(ch1.title, "第一章");
+        assert_eq!(ch1.pages.get("a_outlined.pdf"), Some(&1));
     }
 
     /// Writes a PDF with `items.len()` pages, each bookmarked: (title, 0-based

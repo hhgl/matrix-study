@@ -29,6 +29,14 @@ pub fn pdf_outline(path: &std::path::Path, max: usize) -> Vec<OutlineEntry> {
         .collect()
 }
 
+/// Number of pages in the PDF, capped at `cap`. 0 when unreadable.
+pub fn pdf_page_count(path: &std::path::Path, cap: usize) -> u32 {
+    let Ok(doc) = lopdf::Document::load(path) else {
+        return 0;
+    };
+    doc.get_pages().len().min(cap) as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,6 +75,16 @@ mod tests {
         let outline = pdf_outline(&path, 200);
         assert_eq!(outline.len(), 1);
         assert_eq!(outline[0].1, "第一章 引言");
+    }
+
+    #[test]
+    fn page_count_of_a_scanned_deck_is_its_page_total() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deck.pdf");
+        crate::courses::tests::write_pdf_with_outline(&path, &[]);
+        assert_eq!(pdf_page_count(&path, 200), 1);
+        assert_eq!(pdf_page_count(&path, 0), 0);
+        assert_eq!(pdf_page_count(std::path::Path::new("/nonexistent/x.pdf"), 5), 0);
     }
 
     #[test]
