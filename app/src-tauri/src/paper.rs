@@ -96,6 +96,31 @@ pub fn arxiv_id(input: &str) -> Option<String> {
     }
 }
 
+fn split_version(id: &str) -> (&str, Option<u32>) {
+    if let Some((base, version)) = id.rsplit_once('v') {
+        if let Ok(version) = version.parse() {
+            return (base, Some(version));
+        }
+    }
+    (id, None)
+}
+
+pub(crate) fn imported_course(
+    courses: &[crate::courses::Course],
+    id: &str,
+) -> Option<crate::courses::Course> {
+    let (base, requested_version) = split_version(id);
+    courses.iter().filter(|course| course.kind == "paper").filter_map(|course| {
+        let meta = read_meta(&course.data_dir())?;
+        let (other_base, actual_version) = split_version(&meta.arxiv_id);
+        (base.eq_ignore_ascii_case(other_base)
+            && (requested_version.is_none() || requested_version == actual_version)
+            && course.path.join(PDF_FILE).is_file()
+            && course.data_dir().join("index.json").is_file())
+            .then_some((actual_version, course))
+    }).max_by_key(|(version, _)| *version).map(|(_, course)| course.clone())
+}
+
 /// `2310.06825`, `2310.06825v2`, `cs/0601001`, `math.GT/0309136`.
 pub fn is_arxiv_id(id: &str) -> bool {
     let (base, version) = match id.rfind('v') {
@@ -1169,16 +1194,58 @@ pub fn feed_query(input: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    let lower = trimmed.to_ascii_lowercase();
-    for prefix in ["au:", "ti:", "abs:", "cat:", "all:", "id:", "co:"] {
-        if lower.starts_with(prefix) {
-            return trimmed.to_string();
-        }
+    if explicit_feed_query(trimmed) {
+        return trimmed.to_string();
+    }
+    if let Some(id) = arxiv_id(trimmed) {
+        return format!("id:{id}");
     }
     // A bare author name is ambiguous; arXiv's own search treats "Name Surname"
     // as a title/abstract keyword search, so we do the same and let the user
     // write `au:` when they really want the author.
     format!("all:{}", quote_query(trimmed))
+}
+
+fn explicit_feed_query(text: &str) -> bool {
+    let lower = text.trim_start().to_ascii_lowercase();
+    let lower = lower.trim_start_matches('(').trim_start();
+    ["au:", "ti:", "abs:", "cat:", "all:", "id:", "co:"]
+        .iter().any(|prefix| lower.starts_with(prefix))
+}
+
+fn radio_map_terms(text: &str) -> Option<Vec<String>> {
+    let topic = text.trim().trim_matches(|c| matches!(c, '。' | '？' | '?' | '！' | '!'));
+    let topic = topic.strip_prefix("请").unwrap_or(topic);
+    let topic = ["搜索", "查找", "找一下", "找"].into_iter()
+        .find_map(|prefix| topic.strip_prefix(prefix)).unwrap_or(topic).trim();
+    let topic = ["相关的论文", "相关论文", "的论文", "论文", "文献"].into_iter()
+        .find_map(|suffix| topic.strip_suffix(suffix)).unwrap_or(topic).trim();
+    match topic {
+        "无线电地图" | "无线电地图估计" | "无线电环境地图" | "频谱制图" => Some(
+            ["radio map", "spectrum cartography", "radio environment map"]
+                .into_iter().map(str::to_string).collect(),
+        ),
+        _ => None,
+    }
+}
+
+pub(crate) fn parse_topic_terms(reply: &str) -> Result<Vec<String>, String> {
+    let reply = reply.trim();
+    let json = reply.strip_prefix("```json").or_else(|| reply.strip_prefix("```"))
+        .and_then(|body| body.strip_suffix("```")).unwrap_or(reply).trim();
+    let terms: Vec<String> = serde_json::from_str(json)
+        .map_err(|_| "模型未能提取检索术语，请试试英文关键词。".to_string())?;
+    let mut seen = std::collections::HashSet::new();
+    let terms: Vec<String> = terms.into_iter().filter_map(|term| {
+        let term = collapse_spaces(term.trim());
+        let valid = term.len() <= 96 && term.chars().any(|c| c.is_ascii_alphabetic())
+            && term.chars().all(|c| c.is_ascii_alphanumeric() || " -_./+".contains(c));
+        if valid && seen.insert(term.to_ascii_lowercase()) { Some(term) } else { None }
+    }).take(4).collect();
+    if terms.is_empty() {
+        return Err("模型未能提取有效的英文检索术语，请试试英文关键词。".into());
+    }
+    Ok(terms)
 }
 
 /// Quotes a free-text query so multi-word phrases survive as one phrase.
@@ -1200,6 +1267,7 @@ fn quote_query(text: &str) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub enum FeedKind {
     Search(String),
+    Topic(Vec<String>),
     Latest(String),
     Author(String),
 }
@@ -1213,13 +1281,28 @@ impl FeedKind {
         if let Some(author) = trimmed.strip_prefix("au:") {
             return FeedKind::Author(author.trim().trim_matches('"').to_string());
         }
+        if let Some(terms) = radio_map_terms(trimmed) {
+            return FeedKind::Topic(terms);
+        }
         FeedKind::Search(trimmed.to_string())
+    }
+
+    pub(crate) fn needs_topic_translation(&self) -> bool {
+        matches!(self, FeedKind::Search(text) if !explicit_feed_query(text)
+            && text.chars().any(|c| matches!(c, '\u{3400}'..='\u{9fff}')))
     }
 
     /// The `search_query` parameter for the API.
     pub fn query(&self) -> String {
         match self {
             FeedKind::Search(text) => feed_query(text),
+            FeedKind::Topic(terms) => {
+                let clauses = terms.iter().flat_map(|term| {
+                    let term = quote_query(term);
+                    [format!("ti:{term}"), format!("abs:{term}")]
+                }).collect::<Vec<_>>();
+                format!("({})", clauses.join(" OR "))
+            }
             FeedKind::Latest(category) => {
                 if category.is_empty() {
                     "cat:cs.LG".to_string()
@@ -1443,16 +1526,22 @@ pub fn first_figure(figures: &[PaperFigure]) -> Option<&PaperFigure> {
 }
 
 /// Reads one page of the arXiv API. `max` is clamped to the API's 2,000 cap;
-/// results are newest first (the order a "探索" list wants).
+/// listings are newest-first and searches are ranked by relevance.
 pub async fn fetch_feed(
     client: &reqwest::Client,
     kind: &FeedKind,
     max: usize,
 ) -> Result<Feed, String> {
     let max = max.clamp(1, 2000);
+    let query = kind.query();
+    let sort = if matches!(kind, FeedKind::Latest(_) | FeedKind::Author(_)) {
+        "submittedDate"
+    } else {
+        "relevance"
+    };
     let url = format!(
-        "{API_URL}?search_query={}&sortBy=submittedDate&sortOrder=descending&max_results={max}",
-        urlencode(&kind.query())
+        "{API_URL}?search_query={}&sortBy={sort}&sortOrder=descending&max_results={max}",
+        urlencode(&query)
     );
     let resp = client
         .get(&url)
@@ -1466,7 +1555,7 @@ pub async fn fetch_feed(
     if xml.trim().is_empty() || !xml.contains("<feed") {
         return Err("arXiv 返回了空结果（可能触发了限流，请稍后再试）".to_string());
     }
-    Ok(parse_feed(&xml, &kind.query()))
+    Ok(parse_feed(&xml, &query))
 }
 
 /// Percent-encodes a query parameter value (the API wants `+` for spaces).
@@ -1487,6 +1576,46 @@ pub(crate) fn urlencode(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn radio_map_question_builds_an_arxiv_metadata_query() {
+        let query = FeedKind::from_input("无线电地图相关的论文", "").query();
+        assert!(query.contains("\"radio map\""), "{query}");
+        assert!(query.contains("\"spectrum cartography\""), "{query}");
+    }
+
+    #[test]
+    fn distinguishes_localized_topics_from_explicit_queries_and_validates_model_terms() {
+        assert!(FeedKind::from_input("非线性系统的稳定性分析", "").needs_topic_translation());
+        assert!(!FeedKind::from_input("ti:非线性", "").needs_topic_translation());
+        assert_eq!(feed_query("https://arxiv.org/abs/2202.03269"), "id:2202.03269");
+        let terms = parse_topic_terms(r#"["nonlinear stability","Lyapunov stability","lyapunov stability","x OR id:1","中文"]"#).unwrap();
+        assert_eq!(terms, ["nonlinear stability", "Lyapunov stability"]);
+        assert!(parse_topic_terms(r#"["中文"]"#).is_err());
+    }
+
+    #[test]
+    fn reuses_complete_imports_without_mixing_arxiv_versions() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut courses = Vec::new();
+        for id in ["2202.03269v2", "2202.03269v3"] {
+            let mut course = crate::courses::Course::new(id, id, folder.path().join(id));
+            course.kind = "paper".into();
+            std::fs::create_dir_all(course.data_dir()).unwrap();
+            write_meta(&course.data_dir(), &PaperMeta {
+                arxiv_id: id.into(), title: id.into(), authors: vec![], abstract_: String::new(),
+                year: None, venue: String::new(), source_url: String::new(), has_html: false,
+            }).unwrap();
+            std::fs::write(course.path.join(PDF_FILE), b"pdf").unwrap();
+            std::fs::write(course.data_dir().join("index.json"), b"{}").unwrap();
+            courses.push(course);
+        }
+        assert_eq!(imported_course(&courses, "2202.03269v2").unwrap().id, "2202.03269v2");
+        assert_eq!(imported_course(&courses, "2202.03269").unwrap().id, "2202.03269v3");
+        assert!(imported_course(&courses, "2202.03269v4").is_none());
+        std::fs::remove_file(courses[1].path.join(PDF_FILE)).unwrap();
+        assert!(imported_course(&courses, "2202.03269v3").is_none());
+    }
 
     const FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/">

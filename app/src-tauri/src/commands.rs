@@ -47,8 +47,14 @@ fn parse_kind(kind: &str) -> Result<AssetKind, String> {
 }
 
 #[tauri::command]
-pub fn load_index(state: State<'_, AppState>) -> Result<crate::models::Index, String> {
-    state.load_index()
+pub fn load_index(
+    state: State<'_, AppState>,
+    course_id: Option<String>,
+) -> Result<crate::models::Index, String> {
+    match course_id {
+        Some(id) => crate::courses::load_index(&state.course_by_id(&id)?),
+        None => state.load_index(),
+    }
 }
 
 #[tauri::command]
@@ -1599,14 +1605,30 @@ pub async fn probe_paper(input: String) -> Result<PaperPreview, String> {
 /// category listing (newest first) or an author feed, read from the arXiv API.
 #[tauri::command]
 pub async fn discover_papers(
+    state: State<'_, AppState>,
     input: Option<String>,
     category: Option<String>,
     max: Option<usize>,
 ) -> Result<crate::paper::Feed, String> {
-    let kind = crate::paper::FeedKind::from_input(
+    let mut kind = crate::paper::FeedKind::from_input(
         input.as_deref().unwrap_or(""),
         category.as_deref().unwrap_or(""),
     );
+    if kind.needs_topic_translation() {
+        let endpoint = state.chat_endpoint().map_err(|_| {
+            "此中文主题需要通过模型提取英文检索术语。请配置研究模型，或输入英文关键词。".to_string()
+        })?;
+        let system = "将用户的论文搜索主题改写成 1 到 4 个用于匹配 arXiv 英文标题或摘要的关键词短语。保留缩写、领域实体和限定条件。只输出 JSON 字符串数组；不要输出字段前缀、查询语法或论文标题。";
+        let input = input.as_deref().unwrap_or("").trim();
+        let prompt = serde_json::json!({ "topic": input.chars().take(500).collect::<String>() });
+        let reply = tokio::time::timeout(
+            std::time::Duration::from_secs(25),
+            llm::complete(&endpoint, system, &prompt.to_string(), 600),
+        ).await
+            .map_err(|_| "提取英文检索术语超时，请重试或直接输入英文关键词。".to_string())?
+            .map_err(|_| "无法提取英文检索术语，请检查模型连接或直接输入英文关键词。".to_string())?;
+        kind = crate::paper::FeedKind::Topic(crate::paper::parse_topic_terms(&reply)?);
+    }
     let client = crate::paper::client()?;
     crate::paper::fetch_feed(&client, &kind, max.unwrap_or(20)).await
 }
@@ -1620,7 +1642,33 @@ pub async fn import_paper(
     input: String,
     base_dir: Option<String>,
 ) -> Result<crate::courses::Course, String> {
-    let id = paper_id_or_error(&input)?;
+    import_arxiv_paper(&app, &state, &input, base_dir).await
+}
+
+pub(crate) async fn import_arxiv_paper(
+    app: &AppHandle,
+    state: &AppState,
+    input: &str,
+    base_dir: Option<String>,
+) -> Result<crate::courses::Course, String> {
+    static IMPORT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let id = paper_id_or_error(input)?;
+    let _permit = IMPORT_LOCK.lock().await;
+    let mut courses = state.library()?.courses;
+    if let Some(dir) = base_dir.as_deref() {
+        let requested = std::path::Path::new(dir);
+        courses.retain(|course| {
+            course.path.parent().is_some_and(|parent| {
+                parent == requested
+                    || parent.canonicalize().ok().zip(requested.canonicalize().ok())
+                        .is_some_and(|(left, right)| left == right)
+            })
+        });
+    }
+    if let Some(course) = crate::paper::imported_course(&courses, &id) {
+        allow_course_assets(app, &course.path);
+        return Ok(course);
+    }
     let progress = |stage: &str, detail: String| {
         let _ = app.emit(
             "paper-progress",
@@ -1642,7 +1690,7 @@ pub async fn import_paper(
                 .unwrap_or_else(|| std::path::PathBuf::from("."))
                 .join("MatrixStudy-Papers")
         });
-    let dir = base.join(crate::bilibili::sanitize_folder(&meta.title));
+    let dir = base.join(format!("arXiv-{}", id.replace('/', "-")));
     std::fs::create_dir_all(dir.join("data")).map_err(|e| format!("无法创建论文目录：{e}"))?;
 
     progress("pdf", "正在下载 PDF…".to_string());
@@ -1694,7 +1742,7 @@ pub async fn import_paper(
     } else {
         Some(meta.authors.join(", "))
     };
-    register_course(&app, &state, &dir, Some(meta.title.clone()), instructor, "paper")
+    register_course(app, state, &dir, Some(meta.title.clone()), instructor, "paper")
 }
 
 /// Reads the 3GPP archive listing for a spec so the UI can offer a Release
@@ -2032,6 +2080,7 @@ pub async fn dub_episode(
                 serde_json::json!({
                     "courseId": id,
                     "episodeId": episode,
+                    "state": "running",
                     "done": done,
                     "total": total,
                 }),
@@ -2178,20 +2227,17 @@ pub struct TranslatedLine {
 }
 
 /// Streaming translation for a whole document: the untranslated passages are
-/// sent in slices and every line the model finishes is emitted on
-/// `translate://line` (payload [`TranslatedLine`]) as soon as it is done, so
-/// the reader can show paragraphs progressively. The promise resolves with the
-/// complete result (cached lines included) once every slice is finished.
+/// sent in slices. Each finished line is sent to this request's channel so
+/// readers can show paragraphs progressively. The result includes cached lines.
 #[tauri::command]
 pub async fn translate_document(
-    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     texts: Vec<String>,
+    on_line: tauri::ipc::Channel<TranslatedLine>,
 ) -> Result<Vec<Option<String>>, String> {
-    let app = app.clone();
     state
         .translate_many_streaming(&texts, move |index, text| {
-            let _ = app.emit("translate://line", TranslatedLine { index, text });
+            let _ = on_line.send(TranslatedLine { index, text });
         })
         .await
 }

@@ -93,8 +93,9 @@ where
 
 fn batch_translation_prompt(items: &[(usize, String)]) -> String {
     let mut prompt = String::from("请翻译下面的片段，每行输出 \"序号|译文\"：\n");
-    for (index, text) in items {
-        prompt.push_str(&format!("{}|{}\n", index + 1, text));
+    for (index, (_, text)) in items.iter().enumerate() {
+        let passage = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        prompt.push_str(&format!("{}|{}\n", index + 1, passage));
     }
     prompt
 }
@@ -117,46 +118,50 @@ fn split_numbered_line(line: &str) -> (Option<usize>, Option<String>) {
     }
 }
 
-/// Accumulates one streamed output line for a batch translation: a numbered
-/// line lands in `lines` (first sight records the arrival `order`; a repeat of
-/// the same number is a wrapped continuation and is appended), an unnumbered
-/// line directly after a numbered one continues that translation, and any
-/// other unnumbered line is kept in `positional` for the no-number fallback.
-fn absorb_translation_line(
-    line: &str,
-    lines: &mut std::collections::BTreeMap<usize, String>,
-    order: &mut Vec<usize>,
-    positional: &mut Vec<String>,
-) {
-    let (number, text) = split_numbered_line(line);
-    match (number, text) {
-        (Some(n), Some(text)) => {
-            if lines.contains_key(&n) {
-                let joined = format!("{} {}", lines[&n], text);
-                lines.insert(n, joined);
-            } else {
-                order.push(n);
-                lines.insert(n, text);
-            }
-        }
-        (None, Some(text)) => {
-            // a wrapped continuation of the translation that just arrived
-            let mut continues = false;
-            if let Some(&last) = order.last() {
-                if let Some(existing) = lines.get_mut(&last) {
-                    if !existing.ends_with(|c: char| c == '。' || c == '！' || c == '？' || c == '"') {
-                        let joined = format!("{} {}", existing, text);
-                        *existing = joined;
-                        continues = true;
+/// A missing number leaves its slot open for a retry. An unnumbered line can
+/// only be treated as wrapped text if every source has a numbered response.
+fn document_translation_lines(output: &str, count: usize) -> Vec<Option<String>> {
+    let mut lines = vec![None; count];
+    let mut wrapped = vec![Vec::<String>::new(); count];
+    let mut current = None;
+    for line in output.lines() {
+        match split_numbered_line(line) {
+            (Some(number), Some(text)) => {
+                current = number.checked_sub(1).filter(|&index| index < count);
+                if let Some(index) = current.filter(|_| !text.is_empty()) {
+                    let line = lines[index].get_or_insert_with(String::new);
+                    if !line.is_empty() {
+                        line.push(' ');
                     }
+                    line.push_str(&text);
                 }
             }
-            if !continues {
-                positional.push(text);
+            (None, Some(text)) => {
+                if let Some(index) = current {
+                    wrapped[index].push(text);
+                }
+            }
+            _ => {}
+        }
+    }
+    if lines.iter().all(Option::is_some) {
+        for (line, continuation) in lines.iter_mut().flatten().zip(wrapped) {
+            for text in continuation {
+                if line.ends_with(['。', '！', '？', '"']) || text.is_empty() {
+                    break;
+                }
+                line.push(' ');
+                line.push_str(&text);
             }
         }
-        _ => {}
     }
+    lines
+}
+
+fn document_translation_key(text: &str) -> String {
+    // Older document entries may have been paired by response order. Keep
+    // them out of the reader's cache without deleting other translation data.
+    format!("document-v2:{}", crate::derivation::fingerprint(text.as_bytes()))
 }
 
 pub const SYSTEM_PROMPT_BASE: &str = "回答用中文，推导清晰；若问题超出课程范围或你不确定，明确说明，不要编造。\
@@ -1891,9 +1896,8 @@ impl AppState {
 
     /// Streaming variant of [`Self::translate_many`]: the untranslated
     /// passages go out as one request per `TRANSLATE_BATCH` slice (same
-    /// numbering contract as the batch prompt), and every line the model
-    /// finishes is reported through `on_line` as soon as its `N|译文` is
-    /// complete — before the slice is done. Lines are cached exactly like the
+    /// numbering contract as the batch prompt). Each completed batch reports
+    /// its translations through `on_line`. Lines are cached exactly like the
     /// non-streaming path, so a second open of the same document costs
     /// nothing. Returns the full result in input order.
     pub async fn translate_many_streaming<F>(
@@ -1928,14 +1932,14 @@ impl AppState {
         let mut out: Vec<Option<String>> = vec![None; texts.len()];
         let mut todo: Vec<(usize, String)> = Vec::new();
         for (index, text) in texts.iter().enumerate() {
-            let key = crate::derivation::fingerprint(text.trim().as_bytes());
-            if text.trim().chars().count() < 2 || crate::text_is_chinese(text.trim()) {
+            let text = text.trim();
+            if text.chars().count() < 2 || crate::text_is_chinese(text) {
                 continue;
             }
-            if let Some(cached) = store.cached_translation(&key)? {
+            if let Some(cached) = store.cached_translation(&document_translation_key(text))? {
                 out[index] = Some(cached);
             } else {
-                todo.push((index, text.trim().to_string()));
+                todo.push((index, text.to_string()));
             }
         }
         if todo.is_empty() {
@@ -1951,9 +1955,10 @@ impl AppState {
             // errored or short so a hiccup does not leave a paragraph
             // untranslated forever. `chunk_error` also guards the cache: a
             // broken attempt must not store half a paragraph.
-            let mut delivered: Vec<Option<String>> = Vec::new();
+            let mut delivered = vec![None; chunk.len()];
             let mut chunk_error: Option<String> = None;
-            for attempt in 0..2 {
+            let mut complete = false;
+            for _ in 0..2 {
                 let body = crate::llm::build_request_body(
                     &endpoint.model,
                     BATCH_TRANSLATE_SYSTEM,
@@ -1971,31 +1976,12 @@ impl AppState {
                     }
                 };
                 let mut stream = std::pin::pin!(started);
-                // Partial "N|译文" accumulator: a line is reported once the next
-                // line starts or the stream ends, so a paragraph appears as soon
-                // as the model finished writing it. `order` remembers the arrival
-                // sequence because models occasionally skip or shift numbers —
-                // when the numbering is incomplete we align by order instead of
-                // trusting the absolute numbers.
-                let mut buffer = String::new();
-                let mut lines: std::collections::BTreeMap<usize, String> = std::collections::BTreeMap::new();
-                let mut order: Vec<usize> = Vec::new();
-                let mut positional: Vec<String> = Vec::new();
+                let mut output = String::new();
                 let mut truncated = false;
                 let mut stream_error: Option<String> = None;
                 while let Some(item) = stream.next().await {
                     match item {
-                        Ok(SseEvent::TextDelta(delta)) => {
-                            buffer.push_str(&delta);
-                            while let Some(newline) = buffer.find('\n') {
-                                let line: String = buffer[..newline].trim().to_string();
-                                buffer.drain(..=newline);
-                                if line.is_empty() {
-                                    continue;
-                                }
-                                absorb_translation_line(&line, &mut lines, &mut order, &mut positional);
-                            }
-                        }
+                        Ok(SseEvent::TextDelta(delta)) => output.push_str(&delta),
                         Ok(SseEvent::Truncated) => truncated = true,
                         Ok(SseEvent::Error(msg)) => {
                             stream_error = Some(msg);
@@ -2008,10 +1994,6 @@ impl AppState {
                         }
                     }
                 }
-                if !buffer.trim().is_empty() {
-                    let line = buffer.trim().to_string();
-                    absorb_translation_line(&line, &mut lines, &mut order, &mut positional);
-                }
                 if let Some(e) = stream_error {
                     chunk_error = Some(e);
                     continue;
@@ -2019,28 +2001,15 @@ impl AppState {
                 if truncated {
                     chunk_error = Some("模型在翻完这一批之前用完了输出额度（已保留翻完的行）".to_string());
                 }
-                let mut resolved: Vec<Option<String>> = if lines.is_empty() {
-                    positional.into_iter().map(Some).collect()
-                } else {
-                    let expected: std::collections::BTreeSet<usize> = (1..=chunk.len()).collect();
-                    if expected.iter().all(|n| lines.contains_key(n)) {
-                        // the numbering is complete: trust it
-                        expected.iter().map(|n| lines.get(n).cloned()).collect()
-                    } else {
-                        // numbering incomplete (skipped / shifted / zero-based):
-                        // pair the lines by arrival order with the batch, leaving
-                        // the tail untranslated for a later retry
-                        (0..chunk.len())
-                            .map(|i| order.get(i).and_then(|n| lines.get(n).cloned()))
-                            .collect()
-                    }
-                };
-                resolved.truncate(chunk.len());
-                resolved.resize(chunk.len(), None);
-                delivered = resolved;
-                if delivered.iter().all(|t| t.is_some()) {
+                let resolved = document_translation_lines(&output, chunk.len());
+                if !truncated && resolved.iter().all(Option::is_some) {
+                    delivered = resolved;
+                    complete = true;
                     chunk_error = None;
                     break;
+                }
+                if resolved.iter().flatten().count() >= delivered.iter().flatten().count() {
+                    delivered = resolved;
                 }
                 // incomplete: keep the lines as best effort and retry once
             }
@@ -2055,9 +2024,9 @@ impl AppState {
                 if translated.is_empty() {
                     continue;
                 }
-                if chunk_error.is_none() {
+                if complete {
                     store.store_translation(
-                        &crate::derivation::fingerprint(source.as_bytes()),
+                        &document_translation_key(source),
                         source,
                         &translated,
                         &endpoint.model,
@@ -3369,36 +3338,41 @@ mod tests {
         let seen = std::sync::Arc::new(Mutex::new(String::new()));
         let sink = seen.clone();
         tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
-            let mut reader = tokio::io::BufReader::new(&mut socket);
-            let mut content_length = 0usize;
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
-                    break;
-                }
-                if line == "\r\n" || line == "\n" {
-                    break;
-                }
-                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    content_length = value.trim().parse().unwrap_or(0);
-                }
-            }
-            let mut payload = vec![0u8; content_length];
-            if content_length > 0 {
-                reader.read_exact(&mut payload).await.unwrap();
-            }
-            *sink.lock().unwrap() = String::from_utf8_lossy(&payload).to_string();
-            let response = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            socket.write_all(response.as_bytes()).await.unwrap();
-            let _ = socket.shutdown().await;
+            let (socket, _) = listener.accept().await.unwrap();
+            // Record before responding so receiving the response also means the request is available.
+            respond_to_mock(socket, &body, |request| *sink.lock().unwrap() = request).await;
         });
         (format!("http://{addr}"), seen)
+    }
+
+    async fn respond_to_mock(mut socket: tokio::net::TcpStream, body: &str, record: impl FnOnce(String)) {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+        let mut reader = tokio::io::BufReader::new(&mut socket);
+        let mut content_length = 0usize;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                break;
+            }
+            if line == "\r\n" || line == "\n" {
+                break;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                content_length = value.trim().parse().unwrap_or(0);
+            }
+        }
+        let mut payload = vec![0u8; content_length];
+        if content_length > 0 {
+            reader.read_exact(&mut payload).await.unwrap();
+        }
+        record(String::from_utf8_lossy(&payload).to_string());
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        socket.write_all(response.as_bytes()).await.unwrap();
+        let _ = socket.shutdown().await;
     }
 
     async fn spawn_mock_json_server(body: String) -> String {
@@ -3927,6 +3901,36 @@ mod tests {
         format!("http://{addr}")
     }
 
+    #[test]
+    fn translate_many_numbers_each_request_locally_despite_cached_or_skipped_passages() {
+        let prompt = batch_translation_prompt(&[(8, "Ninth passage".into()), (12, "Thirteenth passage".into())]);
+        assert!(prompt.ends_with("1|Ninth passage\n2|Thirteenth passage\n"), "{prompt}");
+    }
+
+    #[tokio::test]
+    async fn translate_many_streaming_refreshes_old_document_cache_entries() {
+        let (_dir, state) = paper_state();
+        let source = "We introduce a looped transformer.";
+        let store = state.open_store().unwrap();
+        let legacy_key = crate::derivation::fingerprint(source.as_bytes());
+        store.store_translation(&legacy_key, source, "这里是上一段的译文。", "old-model").unwrap();
+        let base_url = spawn_sse_server(vec![
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"1|我们提出了一种循环 Transformer。\\n\"}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+        ]).await;
+        let endpoint = ChatEndpoint {
+            base_url,
+            auth_token: "token".into(),
+            model: "glm-test".into(),
+            system: "system".into(),
+            vision: false,
+        };
+        let texts = [source.to_string()];
+        let out = state.translate_many_streaming_with(&endpoint, &texts, |_, _| {}).await.unwrap();
+        assert_eq!(out[0].as_deref(), Some("我们提出了一种循环 Transformer。"));
+        assert_eq!(store.cached_translation(&legacy_key).unwrap().as_deref(), Some("这里是上一段的译文。"));
+    }
+
     #[tokio::test]
     async fn translate_many_streaming_reports_each_line_as_soon_as_it_is_finished_and_caches_it() {
         let (_dir, state) = paper_state();
@@ -4011,23 +4015,21 @@ mod tests {
         let cached = state
             .open_store()
             .unwrap()
-            .cached_translation(&crate::derivation::fingerprint(b"First passage"))
+            .cached_translation(&document_translation_key("First passage"))
             .unwrap();
         assert_eq!(cached, None);
     }
 
     #[tokio::test]
-    async fn translate_many_streaming_realigns_when_the_model_skips_a_number() {
-        // The model skipped number 2 and numbered the rest 1, 3, 4: trusting
-        // the absolute numbers mispairs every line after the gap (this bug
-        // poisoned the translation cache with shifted pairs). When the
-        // numbering is incomplete the lines are aligned by arrival order
-        // instead, and the unmatched tail stays untranslated for a retry.
+    async fn translate_many_streaming_preserves_the_gap_when_a_number_is_missing() {
+        // The model omitted the second translation and returned the others
+        // out of order. Their explicit numbers still identify the sources.
         let (_dir, state) = paper_state();
         let frames = vec![
             "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"1|第一\\n\"}}\n\n",
-            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"3|第三\\n\"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"这一行是未标号的第二段\\n\"}}\n\n",
             "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"4|第四\\n\"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"3|第三\\n\"}}\n\n",
             "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
         ];
         let base_url = spawn_sse_server(frames).await;
@@ -4056,14 +4058,14 @@ mod tests {
             out,
             vec![
                 Some("第一".to_string()),
+                None,
                 Some("第三".to_string()),
                 Some("第四".to_string()),
-                None,
             ]
         );
         assert_eq!(
             seen.lock().unwrap().clone(),
-            vec![(0, "第一".to_string()), (1, "第三".to_string()), (2, "第四".to_string())]
+            vec![(0, "第一".to_string()), (2, "第三".to_string()), (3, "第四".to_string())]
         );
     }
 
@@ -4157,6 +4159,129 @@ mod tests {
             .await
             .unwrap_err();
         assert!(!err.is_empty());
+    }
+
+    #[tokio::test]
+    async fn research_grounds_answers_in_selected_papers_and_maps_citations() {
+        let (_dir, state) = paper_state();
+        let provider_fixture = setup();
+        for relative in [".claude/settings.json", ".cc-switch/settings.json", ".cc-switch/cc-switch.db"] {
+            let destination = state.home.join(relative);
+            fs::create_dir_all(destination.parent().unwrap()).unwrap();
+            fs::copy(provider_fixture.state.home.join(relative), destination).unwrap();
+        }
+        let body = serde_json::json!({"content": [{"type": "text", "text": "Sliding window attention [S1]. [S99]"}]});
+        let (base_url, seen) = spawn_recording_mock_server(body.to_string()).await;
+        state.save_manual_override(&ManualOverride {
+            enabled: true,
+            base_url,
+            model: "test-model".into(),
+            token: "test-token".into(),
+            vision: false,
+            provider_name: "test".into(),
+            failover: None,
+        }).unwrap();
+
+        let result = crate::research::answer(
+            &state, "What is sliding window attention?",
+            vec!["paper-demo".into(), "missing".into()], vec![], crate::research::ResearchMode::General, vec![],
+        ).await.unwrap();
+        let request: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()).unwrap();
+        let prompt: serde_json::Value = serde_json::from_str(request["messages"][0]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(prompt["excerpts"][0]["page"], 2);
+        assert_eq!(prompt["excerpts"][0]["sourceId"], "paper-demo");
+        let result = serde_json::to_value(result).unwrap();
+        assert_eq!(result["citations"].as_array().unwrap().len(), 1);
+        assert_eq!(result["citations"][0]["page"], 2);
+        assert_eq!(result["unavailable"][0], "missing");
+    }
+
+    #[tokio::test]
+    async fn spec_close_reading_uses_original_clauses_for_the_paper_overview_question() {
+        let mut fixture = setup();
+        fixture.state.library_path = fixture.tmp.path().join("library.json");
+        let directory = fixture.tmp.path().join("spec");
+        let mut spec = Course::new("38300", "3GPP TS 38.300", directory);
+        spec.kind = "spec".into();
+        fs::create_dir_all(spec.data_dir()).unwrap();
+        let chunks = serde_json::json!([
+            {"section":"1","title":"Scope","page":10,"text":"1 Scope\nThe document provides an overview of NR and NG-RAN."},
+            {"section":"2","title":"References","page":11,"text":"2 References\nArchitecture description methods and results."},
+            {"section":"4.1","title":"Overall Architecture","page":15,"text":"4.1 Overall Architecture\nThe NG-RAN consists of gNBs and ng-eNBs."}
+        ]);
+        fs::write(spec.data_dir().join(crate::spec::SPEC_TEXT), chunks.to_string()).unwrap();
+        fixture.state.add_course(spec).unwrap();
+        let reply = serde_json::json!({"content":[{"type":"text","text":"该规范概述 NR 和 NG-RAN [S1]，并描述 NG-RAN 的组成 [S2]。"}]});
+        let (base_url, request) = spawn_recording_mock_server(reply.to_string()).await;
+        fixture.state.save_manual_override(&ManualOverride {
+            enabled: true, base_url, model: "test-model".into(), token: "test-token".into(),
+            vision: false, provider_name: "test".into(), failover: None,
+        }).unwrap();
+        let result = crate::research::answer(
+            &fixture.state,
+            "这项研究解决了什么问题？请梳理方法、实验依据和主要局限。",
+            vec!["38300".into()], vec![], crate::research::ResearchMode::CloseReading, vec![],
+        ).await.unwrap();
+        let request: serde_json::Value = serde_json::from_str(&request.lock().unwrap()).unwrap();
+        let prompt: serde_json::Value = serde_json::from_str(request["messages"][0]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(prompt["standard_clauses"].as_array().unwrap().len(), 2);
+        assert_eq!(result.citations[0].section.as_deref(), Some("1"));
+        assert_eq!(result.citations[1].section.as_deref(), Some("4.1"));
+        assert_eq!(serde_json::to_value(result).unwrap()["coverage"][0]["directPassages"], 2);
+    }
+
+    #[tokio::test]
+    async fn research_comparison_sends_only_verified_quotes_to_synthesis() {
+        let (_dir, state) = paper_state();
+        let provider_fixture = setup();
+        for relative in [".claude/settings.json", ".cc-switch/settings.json", ".cc-switch/cc-switch.db"] {
+            let destination = state.home.join(relative);
+            fs::create_dir_all(destination.parent().unwrap()).unwrap();
+            fs::copy(provider_fixture.state.home.join(relative), destination).unwrap();
+        }
+        let mut second = state.course();
+        second.id = "second-paper".into();
+        second.title = "另一篇论文".into();
+        second.path = second.path.with_file_name("second-paper");
+        second.data_dir = None;
+        fs::create_dir_all(second.data_dir()).unwrap();
+        crate::paper::write_text(&second.data_dir(), &[crate::paper::SectionText {
+            number: "1".into(), title: "Methods".into(),
+            text: "Full attention was used on a different dataset.".into(), page: 4,
+        }]).unwrap();
+        state.add_course(second).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (sent, received) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let evidence = serde_json::json!({"evidence":[
+                {"label":"S1","quote":"Sliding window attention."},
+                {"label":"S3","quote":"invented result"},
+                {"label":"S99","quote":"Sliding window attention."}
+            ]});
+            let response = |text: String| serde_json::json!({"content":[{"type":"text","text":text}]}).to_string();
+            let (socket, _) = listener.accept().await.unwrap();
+            respond_to_mock(socket, &response(evidence.to_string()), |_| {}).await;
+            let (socket, _) = listener.accept().await.unwrap();
+            respond_to_mock(socket, &response("Sliding window attention [S1]. Unknown [S99].".into()),
+                |request| { sent.send(request).unwrap(); }).await;
+        });
+        state.save_manual_override(&ManualOverride {
+            enabled: true, base_url: format!("http://{addr}"), model: "test-model".into(),
+            token: "test-token".into(), vision: false, provider_name: "test".into(), failover: None,
+        }).unwrap();
+
+        let answer = crate::research::answer(
+            &state, "What is sliding window attention?",
+            vec!["paper-demo".into(), "second-paper".into()], vec![], crate::research::ResearchMode::Compare, vec![],
+        ).await.unwrap();
+        let request: serde_json::Value = serde_json::from_str(&received.await.unwrap()).unwrap();
+        let prompt: serde_json::Value = serde_json::from_str(request["messages"][0]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(prompt["verified_quotes"].as_array().unwrap().len(), 1);
+        assert_eq!(prompt["verified_quotes"][0]["excerpt"], "Sliding window attention.");
+        assert_eq!(prompt["source_coverage"][1]["verifiedQuotes"], 0);
+        assert_eq!(answer.citations.len(), 1);
+        assert_eq!(answer.citations[0].page, Some(2));
     }
 
     #[tokio::test]

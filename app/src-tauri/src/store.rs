@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 12;
+pub const SCHEMA_VERSION: i64 = 14;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -183,10 +183,35 @@ impl SessionStore {
             migrate_v12(&conn)?;
         } else if version == 11 {
             migrate_v12(&conn)?;
-        } else if version != SCHEMA_VERSION {
+        } else if !(12..=SCHEMA_VERSION).contains(&version) {
             return Err(format!(
                 "unsupported schema version {version} (expected {SCHEMA_VERSION})"
             ));
+        }
+        if version < 13 {
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 CREATE TABLE IF NOT EXISTS paper_notebooks (
+                    id TEXT PRIMARY KEY,
+                    payload TEXT NOT NULL
+                 );
+                 PRAGMA user_version = 13;
+                 COMMIT;",
+            )
+            .map_err(e)?;
+        }
+        if version < 14 {
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 CREATE TABLE IF NOT EXISTS research_conversations (
+                    id TEXT PRIMARY KEY,
+                    payload TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL
+                 );
+                 PRAGMA user_version = 14;
+                 COMMIT;",
+            )
+            .map_err(e)?;
         }
         Ok(Self { conn })
     }
@@ -194,6 +219,10 @@ impl SessionStore {
     /// Read-only connection access for the retrieval/index module.
     pub(crate) fn conn(&self) -> &Connection {
         &self.conn
+    }
+
+    pub(crate) fn conn_mut(&mut self) -> &mut Connection {
+        &mut self.conn
     }
 
     pub fn meta_get(&self, key: &str) -> Result<Option<String>, String> {

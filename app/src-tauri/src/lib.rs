@@ -26,6 +26,10 @@ pub mod ocw;
 pub mod paper;
 mod paths;
 mod pdf_outline;
+mod paper_notebooks;
+mod notebooklm;
+mod research;
+mod research_history;
 mod retrieval;
 pub mod service;
 pub mod spec;
@@ -146,8 +150,21 @@ pub fn run() {
             commands::import_spec,
             commands::spec_html,
             commands::attach_textbook,
+            research_history::ask_research,
+            notebooklm::list_notebooklm_notebooks,
+            notebooklm::login_notebooklm,
+            research_history::load_research_history,
+            research_history::save_research_note,
+            paper_notebooks::load_paper_notebooks,
+            paper_notebooks::queue_notebook_papers,
+            paper_notebooks::import_notebook_paper,
+            paper_notebooks::save_paper_notebook,
             commands::download_textbook
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
+
+
+
+

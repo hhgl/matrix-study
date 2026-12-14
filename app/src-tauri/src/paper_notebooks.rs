@@ -1,0 +1,487 @@
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, State};
+
+use crate::{commands, paper, research::ResearchSource, service::AppState};
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Evidence {
+    id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_id: Option<String>,
+    title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page: Option<u32>,
+    text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    citations: Vec<ResearchSource>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PaperNotebook {
+    id: String,
+    title: String,
+    question: String,
+    sources: Vec<String>,
+    notes: Vec<Evidence>,
+    #[serde(default)]
+    pending_papers: Vec<PendingPaper>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PendingPaper {
+    arxiv_id: String,
+    title: String,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+fn queue(
+    conn: &mut Connection,
+    notebook_id: String,
+    title: Option<String>,
+    papers: Vec<PendingPaper>,
+) -> Result<PaperNotebook, String> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|err| err.to_string())?;
+    let mut notebook = match read(&tx, &notebook_id)? {
+        Some(notebook) => notebook,
+        None => {
+            let title = title
+                .as_deref()
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+                .ok_or("专题不存在，或没有填写新专题名称。")?;
+            PaperNotebook {
+                id: notebook_id,
+                title: title.into(),
+                question: String::new(),
+                sources: Vec::new(),
+                notes: Vec::new(),
+                pending_papers: Vec::new(),
+            }
+        }
+    };
+    for mut paper in papers {
+        paper.arxiv_id = paper::arxiv_id(&paper.arxiv_id).ok_or("无效的 arXiv 编号。")?;
+        if !notebook
+            .pending_papers
+            .iter()
+            .any(|item| item.arxiv_id.eq_ignore_ascii_case(&paper.arxiv_id))
+        {
+            paper.error = None;
+            notebook.pending_papers.push(paper);
+        }
+    }
+    save(&tx, &notebook)?;
+    tx.commit().map_err(|err| err.to_string())?;
+    Ok(notebook)
+}
+
+fn finish(
+    conn: &mut Connection,
+    notebook_id: &str,
+    arxiv_id: &str,
+    result: Result<String, String>,
+) -> Result<PaperNotebook, String> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|err| err.to_string())?;
+    let mut notebook = read(&tx, notebook_id)?.ok_or("找不到专题文献库。")?;
+    if let Some(index) = notebook
+        .pending_papers
+        .iter()
+        .position(|item| item.arxiv_id.eq_ignore_ascii_case(arxiv_id))
+    {
+        match result {
+            Ok(source_id) => {
+                if !notebook.sources.contains(&source_id) {
+                    notebook.sources.push(source_id);
+                }
+                notebook.pending_papers.remove(index);
+            }
+            Err(error) => notebook.pending_papers[index].error = Some(error),
+        }
+        save(&tx, &notebook)?;
+    }
+    tx.commit().map_err(|err| err.to_string())?;
+    Ok(notebook)
+}
+
+#[tauri::command]
+pub(crate) fn queue_notebook_papers(
+    state: State<'_, AppState>,
+    notebook_id: String,
+    title: Option<String>,
+    papers: Vec<PendingPaper>,
+) -> Result<PaperNotebook, String> {
+    queue(state.open_store()?.conn_mut(), notebook_id, title, papers)
+}
+
+#[tauri::command]
+pub(crate) async fn import_notebook_paper(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    notebook_id: String,
+    arxiv_id: String,
+) -> Result<PaperNotebook, String> {
+    let arxiv_id = paper::arxiv_id(&arxiv_id).ok_or("无效的 arXiv 编号。")?;
+    let notebook = read(state.open_store()?.conn(), &notebook_id)?.ok_or("找不到专题文献库。")?;
+    if !notebook
+        .pending_papers
+        .iter()
+        .any(|item| item.arxiv_id.eq_ignore_ascii_case(&arxiv_id))
+    {
+        return Ok(notebook);
+    }
+    let result = commands::import_arxiv_paper(&app, &state, &arxiv_id, None)
+        .await
+        .map(|course| course.id);
+    finish(
+        state.open_store()?.conn_mut(),
+        &notebook_id,
+        &arxiv_id,
+        result,
+    )
+}
+
+fn load(conn: &Connection, legacy: &[PaperNotebook]) -> Result<Vec<PaperNotebook>, String> {
+    let transaction = conn
+        .unchecked_transaction()
+        .map_err(|err| err.to_string())?;
+    for notebook in legacy {
+        let payload = serde_json::to_string(notebook).map_err(|err| err.to_string())?;
+        transaction
+            .execute(
+                "INSERT INTO paper_notebooks (id, payload) VALUES (?1, ?2)
+             ON CONFLICT(id) DO NOTHING",
+                params![notebook.id, payload],
+            )
+            .map_err(|err| err.to_string())?;
+    }
+    let notebooks = {
+        let mut statement = transaction
+            .prepare("SELECT payload FROM paper_notebooks ORDER BY rowid")
+            .map_err(|err| err.to_string())?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|err| err.to_string())?;
+        rows.map(|row| {
+            let payload = row.map_err(|err| err.to_string())?;
+            serde_json::from_str(&payload).map_err(|err| err.to_string())
+        })
+        .collect::<Result<_, _>>()?
+    };
+    transaction.commit().map_err(|err| err.to_string())?;
+    Ok(notebooks)
+}
+
+fn save(conn: &Connection, notebook: &PaperNotebook) -> Result<(), String> {
+    let payload = serde_json::to_string(notebook).map_err(|err| err.to_string())?;
+    conn.execute(
+        "INSERT INTO paper_notebooks (id, payload) VALUES (?1, ?2)
+         ON CONFLICT(id) DO UPDATE SET payload = excluded.payload",
+        params![notebook.id, payload],
+    )
+    .map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+fn read(conn: &Connection, id: &str) -> Result<Option<PaperNotebook>, String> {
+    let payload: Option<String> = conn
+        .query_row(
+            "SELECT payload FROM paper_notebooks WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|err| err.to_string())?;
+    payload
+        .map(|json| serde_json::from_str(&json).map_err(|err| err.to_string()))
+        .transpose()
+}
+
+pub(crate) fn relevant_notes(
+    conn: &Connection,
+    notebook_id: &str,
+    question: &str,
+    source_ids: &[String],
+) -> Result<Vec<serde_json::Value>, String> {
+    let Some(notebook) = read(conn, notebook_id)? else {
+        return Ok(Vec::new());
+    };
+    let terms: std::collections::HashSet<_> =
+        crate::retrieval::query_terms(&question.to_ascii_lowercase())
+            .into_iter()
+            .collect();
+    let mut ranked = Vec::new();
+    for note in notebook.notes {
+        let allowed = note.source_id.iter().all(|id| source_ids.contains(id))
+            && note
+                .citations
+                .iter()
+                .all(|citation| source_ids.contains(&citation.source_id))
+            && (note.source_id.is_some() || !note.citations.is_empty());
+        if !allowed {
+            continue;
+        }
+        let text = format!("{} {}", note.title, note.text).to_ascii_lowercase();
+        let indexed: std::collections::HashSet<_> =
+            crate::retrieval::terms(&text).into_iter().collect();
+        let score = terms.intersection(&indexed).count();
+        if score > 0 {
+            ranked.push((
+                score,
+                serde_json::json!({
+                    "id": note.id, "title": note.title.chars().take(100).collect::<String>(),
+                    "text": note.text.chars().take(450).collect::<String>()
+                }),
+            ));
+        }
+    }
+    ranked.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    Ok(ranked.into_iter().take(3).map(|(_, note)| note).collect())
+}
+
+pub(crate) fn add_research_note(
+    conn: &mut Connection,
+    notebook_id: &str,
+    turn_id: &str,
+    title: String,
+    text: String,
+    citations: Vec<ResearchSource>,
+) -> Result<(), String> {
+    let title = title.trim();
+    let text = text.trim();
+    if title.is_empty() || text.is_empty() {
+        return Err("请填写笔记标题和正文。".into());
+    }
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|err| err.to_string())?;
+    let mut notebook = read(&tx, notebook_id)?.ok_or("找不到专题文献库。")?;
+    if !notebook
+        .notes
+        .iter()
+        .any(|note| note.turn_id.as_deref() == Some(turn_id))
+    {
+        notebook.notes.push(Evidence {
+            id: format!("research-{turn_id}"),
+            source_id: None,
+            title: title.into(),
+            page: None,
+            text: text.into(),
+            turn_id: Some(turn_id.into()),
+            citations,
+        });
+        save(&tx, &notebook)?;
+    }
+    tx.commit().map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub(crate) fn load_paper_notebooks(
+    state: State<'_, AppState>,
+    legacy: Vec<PaperNotebook>,
+) -> Result<Vec<PaperNotebook>, String> {
+    load(state.open_store()?.conn(), &legacy)
+}
+
+#[tauri::command]
+pub(crate) fn save_paper_notebook(
+    state: State<'_, AppState>,
+    mut notebook: PaperNotebook,
+) -> Result<(), String> {
+    let mut store = state.open_store()?;
+    let tx = store
+        .conn_mut()
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|err| err.to_string())?;
+    if let Some(current) = read(&tx, &notebook.id)? {
+        // Only the queue commands edit import state. Keep newly attached sources
+        // if a form was submitted with an older view of the queue.
+        if notebook.pending_papers.iter().any(|old| {
+            !current
+                .pending_papers
+                .iter()
+                .any(|item| item.arxiv_id == old.arxiv_id)
+        }) {
+            for id in current.sources {
+                if !notebook.sources.contains(&id) {
+                    notebook.sources.push(id);
+                }
+            }
+        }
+        notebook.pending_papers = current.pending_papers;
+        for note in current
+            .notes
+            .into_iter()
+            .filter(|note| note.turn_id.is_some())
+        {
+            if !notebook.notes.iter().any(|other| other.id == note.id) {
+                notebook.notes.push(note);
+            }
+        }
+    }
+    save(&tx, &notebook)?;
+    tx.commit().map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::SessionStore;
+
+    #[test]
+    fn note_lookup_requires_relevance_and_selected_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(dir.path().join("study.db")).unwrap();
+        let notebook = serde_json::from_str(
+            r#"{"id":"n","title":"topic","question":"","sources":["a","b"],"notes":[
+            {"id":"match","title":"MIMO","text":"MIMO baseline","sourceId":"a"},
+            {"id":"outside","title":"MIMO","text":"MIMO result","sourceId":"b"},
+            {"id":"other","title":"coding","text":"polar decoding","sourceId":"a"}
+        ]}"#,
+        )
+        .unwrap();
+        save(store.conn(), &notebook).unwrap();
+        let hits = relevant_notes(store.conn(), "n", "mimo", &["a".into()]).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["id"], "match");
+    }
+
+    #[test]
+    fn queues_versions_idempotently_and_resumes_a_failed_import_after_reopening() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("study.db");
+        let mut store = SessionStore::open(&path).unwrap();
+        let papers = || {
+            vec![PendingPaper {
+                arxiv_id: "https://arxiv.org/abs/2202.03269v2".into(),
+                title: "Radio Map Estimation".into(),
+                error: None,
+            }]
+        };
+        queue(
+            store.conn_mut(),
+            "n".into(),
+            Some("无线电地图".into()),
+            papers(),
+        )
+        .unwrap();
+        let topic = queue(store.conn_mut(), "n".into(), None, papers()).unwrap();
+        assert_eq!(topic.pending_papers.len(), 1);
+        finish(
+            store.conn_mut(),
+            "n",
+            "2202.03269v2",
+            Err("网络失败".into()),
+        )
+        .unwrap();
+        drop(store);
+        let mut store = SessionStore::open(&path).unwrap();
+        let topic = read(store.conn(), "n").unwrap().unwrap();
+        assert_eq!(topic.pending_papers[0].error.as_deref(), Some("网络失败"));
+        finish(
+            store.conn_mut(),
+            "n",
+            "2202.03269v2",
+            Ok("local-paper".into()),
+        )
+        .unwrap();
+        queue(store.conn_mut(), "n".into(), None, papers()).unwrap();
+        let topic = finish(
+            store.conn_mut(),
+            "n",
+            "2202.03269v2",
+            Ok("local-paper".into()),
+        )
+        .unwrap();
+        assert_eq!(topic.sources, ["local-paper"]);
+        assert!(topic.pending_papers.is_empty());
+    }
+
+    #[test]
+    fn research_notes_keep_their_pdf_and_spec_citations_on_duplicate_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("study.db");
+        let mut store = SessionStore::open(&path).unwrap();
+        let notebook = serde_json::from_str(
+            r#"{"id":"n","title":"专题","question":"","sources":[],"notes":[]}"#,
+        )
+        .unwrap();
+        save(store.conn(), &notebook).unwrap();
+        let citations = vec![
+            ResearchSource {
+                label: "S1".into(),
+                source_id: "paper".into(),
+                title: "论文".into(),
+                page: Some(3),
+                section: None,
+                excerpt: "原文".into(),
+            },
+            ResearchSource {
+                label: "S2".into(),
+                source_id: "spec".into(),
+                title: "协议".into(),
+                page: None,
+                section: Some("5.2".into()),
+                excerpt: "条款".into(),
+            },
+        ];
+        add_research_note(
+            store.conn_mut(),
+            "n",
+            "turn",
+            "标题".into(),
+            "正文".into(),
+            citations,
+        )
+        .unwrap();
+        add_research_note(
+            store.conn_mut(),
+            "n",
+            "turn",
+            "重复标题".into(),
+            "重复正文".into(),
+            vec![],
+        )
+        .unwrap();
+        drop(store);
+        let store = SessionStore::open(&path).unwrap();
+        let notebook = read(store.conn(), "n").unwrap().unwrap();
+        assert_eq!(notebook.notes.len(), 1);
+        assert_eq!(notebook.notes[0].text, "正文");
+        assert_eq!(notebook.notes[0].citations[0].page, Some(3));
+        assert_eq!(
+            notebook.notes[0].citations[1].section.as_deref(),
+            Some("5.2")
+        );
+    }
+
+    #[test]
+    fn imports_legacy_once_and_preserves_updated_notes_on_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("study.db");
+        let store = SessionStore::open(&path).unwrap();
+        let old = r#"{"id":"n","title":"专题","question":"","sources":["p"],"notes":[{"id":"e","sourceId":"p","title":"论文","page":4,"text":"原文"}]}"#;
+        let mut notebook = load(store.conn(), &[serde_json::from_str(old).unwrap()])
+            .unwrap()
+            .pop()
+            .unwrap();
+        notebook.notes[0].text = "更新后的证据".into();
+        save(store.conn(), &notebook).unwrap();
+        drop(store);
+        let store = SessionStore::open(&path).unwrap();
+        let notebooks = load(store.conn(), &[serde_json::from_str(old).unwrap()]).unwrap();
+        assert_eq!(notebooks.len(), 1);
+        assert_eq!(notebooks[0].notes[0].page, Some(4));
+        assert_eq!(notebooks[0].notes[0].text, "更新后的证据");
+    }
+}
