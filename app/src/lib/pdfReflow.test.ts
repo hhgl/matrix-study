@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bodyFontOf, figureRegions, findGutter, groupLines, groupParagraphs, headingLevel, isJunkLine, signatureBlock, trimBandTop, type ReflowItem, type ReflowLine, type ReflowParagraph } from "./pdfReflow";
+import { bodyFontOf, figureRegions, findGutter, groupLines, groupParagraphs, headingLevel, isJunkLine, ruledTableRows, signatureBlock, trimBandTop, type ReflowItem, type ReflowLine, type ReflowParagraph } from "./pdfReflow";
 
 /** Build a text item the way pdf.js does: `y` is the top of its box. */
 function item(str: string, x: number, y: number, w = str.length * 6, h = 10): ReflowItem {
@@ -233,20 +233,46 @@ describe("figureRegions", () => {
     expect(trimBandTop([false, false, false], 4)).toBe(2);
   });
 
-  it("offers the band below a table caption", () => {
-    const paras = page2();
-    const cap = paras.findIndex((p) => p.text.startsWith("Table 1"));
-    const regions = figureRegions(paras, { gutterX: 300, pageBottom: 760 });
-    const region = regions.find((r) => r.caption === cap);
-    expect(region).toBeDefined();
-    expect(region!.kind).toBe("table");
-    expect(region!.top).toBeCloseTo(604, 0);
-    expect(region!.bottom).toBeCloseTo(622, 0);
+  it("includes table header and data rows in the search band below the caption", () => {
+    const paragraphs = groupParagraphs(groupLines([
+      item("Table 1: Architecture comparison.", 10, 120, 250),
+      item("Method", 10, 145, 50),
+      item("Loops", 200, 145, 50),
+      item("Baseline", 10, 165, 60),
+      item("1", 200, 165, 10),
+      item("Proposed", 10, 180, 60),
+      item("2", 200, 180, 10),
+      item("Table 2: Training cost.", 10, 230, 220),
+    ]), 1.4, null);
+    const [region] = figureRegions(paragraphs, { gutterX: null, pageBottom: 300 });
+    expect(region.kind).toBe("table");
+    expect(region.top).toBeLessThan(140);
+    expect(region.bottom).toBeGreaterThan(185);
+    expect(region.bottom).toBeLessThan(230);
   });
 
   it("ignores ordinary paragraphs", () => {
     const paras = page2().filter((p) => !/^(Figure|Table|Fig\.)/.test(p.text.trim()));
     expect(figureRegions(paras, { gutterX: 300, pageBottom: 760 })).toHaveLength(0);
+  });
+});
+
+describe("ruledTableRows", () => {
+  it("retains every row up to the last rule and leaves later prose outside", () => {
+    const image = new ImageData(120, 190);
+    image.data.fill(255);
+    const ink = (row: number, start: number, count: number) => {
+      for (let x = start; x < start + count; x++) {
+        const i = (row * image.width + x) * 4;
+        image.data.fill(224, i, i + 3);
+      }
+    };
+    // Caption continuation split by text extraction.
+    [4, 17, 30].forEach((row) => ink(row, 8, 25));
+    [50, 70, 112].forEach((row) => ink(row, 8, 105));
+    [55, 62, 79, 90, 103, 145, 156].forEach((row) => ink(row, 8, 18));
+    ink(170, 8, 105);
+    expect(ruledTableRows(image, 1)).toEqual({ top: 50, bottom: 112 });
   });
 });
 

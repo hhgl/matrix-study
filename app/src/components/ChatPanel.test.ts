@@ -3,6 +3,7 @@ import { mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
 import ChatPanel from "./ChatPanel.vue";
 import { useChatStore } from "../stores/chat";
+import { useIndexStore } from "../stores/index";
 
 // Mock the api module so the store's default backend doesn't hit Tauri.
 vi.mock("../api", () => ({
@@ -213,5 +214,47 @@ describe("citation chips", () => {
     const button = wrapper.find("[data-action='toggle-chat-fullscreen']");
     expect(button.text()).toContain("退出全屏");
     expect(button.attributes("aria-pressed")).toBe("true");
+  });
+});
+
+describe("ChatPanel hint", () => {
+  beforeEach(() => {
+    pinia = createPinia();
+    setActivePinia(pinia);
+  });
+
+  function patchEpisodes(count: number) {
+    const indexStore = useIndexStore();
+    const eps = Array.from({ length: count }, (_, i) => ({
+      id: `p${String(i + 1).padStart(2, "0")}`,
+      title: `第${i + 1}讲`,
+      videoFile: `p${String(i + 1).padStart(2, "0")}.mp4`,
+      transcriptFile: "",
+      durationSec: 60,
+      kind: "",
+      segments: [],
+    }));
+    indexStore.$patch({
+      index: { episodes: eps, chapters: [], textbook: { title: "t", author: "", pdfFile: "b.pdf", pageOffset: 0 } },
+      courseId: "c",
+      loaded: true,
+    } as never);
+  }
+
+  it("keeps the video hint while the index is loading", () => {
+    const wrapper = mountPanel();
+    expect(wrapper.find(".chat-hint").text()).toContain("暂停视频后在这里提问");
+  });
+
+  it("keeps the video hint when the course has episodes", () => {
+    patchEpisodes(2);
+    const wrapper = mountPanel();
+    expect(wrapper.find(".chat-hint").text()).toContain("暂停视频后在这里提问");
+  });
+
+  it("explains the textbook-only course when there are no episodes", () => {
+    patchEpisodes(0);
+    const wrapper = mountPanel();
+    expect(wrapper.find(".chat-hint").text()).toContain("没有视频");
   });
 });

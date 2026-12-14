@@ -4,9 +4,8 @@
  *
  * A PDF is a drawing: the text has no flow. What we can do is group the page's
  * text items into lines (same baseline) and the lines into paragraphs
- * (vertical gaps larger than the line pitch). The viewer then overlays each
- * paragraph's Chinese translation on top of the paragraph's box as an HTML
- * band — the canvas itself is never repainted.
+ * (vertical gaps larger than the line pitch). The viewer shows those paragraphs
+ * and their translations in a reading pane beside the original PDF page.
  *
  * Everything here is pure (numbers in, numbers out) so it can be unit tested
  * without a canvas.
@@ -43,6 +42,42 @@ export interface ReflowParagraph {
   font: number;
 }
 
+/** The printed heading can use small caps or lettered subsections such as
+ * "A." while the index calls the same heading "II-A". */
+export function findPaperHeading(paragraphs: ReflowParagraph[], section: { number: string; title: string }) {
+  const normalize = (text: string) => text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  const indexed = `${section.number} ${section.title}`.trim();
+  const lettered = /^[IVXLCDM]+[-–]([A-Z])\.?\s+(.+)$/i.exec(indexed);
+  const labels = [normalize(indexed), ...(lettered ? [normalize(`${lettered[1]} ${lettered[2]}`)] : [])].filter(Boolean);
+  const candidates = paragraphs.flatMap((paragraph, index) => paragraph.lines.map((line) => ({ index, line })));
+  const exact = candidates.find(({ line }) => labels.includes(normalize(line.text)));
+  if (exact) return exact;
+
+  for (const { index, line } of candidates) {
+    // The line grouper can join a heading to text across the column gutter.
+    // Match complete runs of PDF spans to recover the heading's own bounds.
+    const parts = line.items.map((item) => normalize(item.str));
+    for (let start = 0; start < parts.length; start++) {
+      if (!parts[start] || !labels.some((label) => label.startsWith(parts[start]))) continue;
+      let text = "";
+      for (let end = start; end < parts.length; end++) {
+        text += parts[end];
+        if (labels.includes(text)) {
+          return { index, line: { ...line, left: line.items[start].x, right: line.items[end].x + line.items[end].w } };
+        }
+        if (!labels.some((label) => label.startsWith(text))) break;
+      }
+    }
+  }
+  const wholeTitle = normalize(section.title);
+  const wrapped = paragraphs.findIndex((paragraph) => labels.includes(normalize(paragraph.text))
+    || (paragraph.lines.length > 1 && normalize(paragraph.text) === wholeTitle));
+  if (wrapped >= 0) return { index: wrapped, line: paragraphs[wrapped].lines[0] };
+  return candidates.find(({ line }) =>
+    normalize(line.text) === wholeTitle || (wholeTitle === "abstract" && /^abstract\s*[:：–—-]/iu.test(line.text)),
+  ) ?? null;
+}
+
 const DEFAULTS = {
   lineTolerance: 3,
   paragraphGap: 1.4,
@@ -58,6 +93,44 @@ const TOP_LEVEL_WORDS = /^(Abstract|References|Appendix|Acknowledg?ements?|Concl
  * not read as black ink. */
 export function isInk(r: number, g: number, b: number, a: number): boolean {
   return a > 16 && (r < 232 || g < 232 || b < 232);
+}
+
+/** Find a ruled table directly below its caption in the rendered page band. */
+export function ruledTableRows(image: ImageData, scale: number): { top: number; bottom: number } | null {
+  const { data, width, height } = image;
+  const ruleWidth = Math.max(24 * scale, width * 0.55);
+  // A multi-line caption can be split into several paragraphs by PDF.js.
+  const firstRuleLimit = 64 * scale;
+  const gapLimit = 17 * scale;
+  let top = -1;
+  let bottom = -1;
+  let lastInk = -1;
+  let hasData = false;
+  for (let y = 0; y < height; y++) {
+    if (top < 0 ? y > firstRuleLimit : y - lastInk > gapLimit) break;
+    let run = 0;
+    let longest = 0;
+    let hasInk = false;
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      // Thin rules can soften to light gray at small render scales.
+      if (Math.min(data[i], data[i + 1], data[i + 2]) < 246 && data[i + 3] > 16) {
+        hasInk = true;
+        longest = Math.max(longest, ++run);
+      } else {
+        run = 0;
+      }
+    }
+    if (!hasInk) continue;
+    lastInk = y;
+    if (longest >= ruleWidth) {
+      if (top < 0) top = y;
+      bottom = y;
+    } else if (top >= 0) {
+      hasData = true;
+    }
+  }
+  return hasData && bottom - top >= 10 * scale ? { top, bottom } : null;
 }
 
 /**
@@ -345,12 +418,9 @@ const CAPTION_FIGURE = /^(Figure|Fig\.|Scheme|Plate|Chart|插图|图)\s*\d+/i;
 const CAPTION_TABLE = /^(Table|表)\s*\d+/i;
 
 /**
- * Locate figure/table areas from caption paragraphs alone, so the reading
- * pane can show the drawing above a "Figure N:" caption (or below a "Table
- * N:" one). A figure band runs from the caption's top up to the nearest text
- * that horizontally overlaps the band; a table band mirrors that downward.
- * The caller renders the band from the page canvas and drops it when it
- * turns out to be blank.
+ * Locate candidate areas for figures above their captions and tables below
+ * theirs. Text under a table caption can be a header or a cell, so only
+ * another caption ends the search early. The canvas crop finds the actual edge.
  */
 export function figureRegions(
   paragraphs: ReflowParagraph[],
@@ -361,18 +431,19 @@ export function figureRegions(
   const right = Math.max(...paragraphs.map((p) => p.right));
   const columnExtent = (cap: ReflowParagraph): [number, number] => {
     const col = columnOf(cap.lines[0], opts.gutterX);
-    if (col === 0) return [left, (opts.gutterX ?? right) - 2];
+    if (col === 0) return [left, opts.gutterX === null ? right : opts.gutterX - 2];
     if (col === 1) return [(opts.gutterX ?? left) + 2, right];
     return [left, right];
   };
-  // Two boxes interact when their x-extents share more than a sliver: text
-  // beside a figure (other column) must not bound the figure's band.
+  // Captions in the other column must not bound this search band.
   const overlaps = (p: ReflowParagraph, l: number, r: number) => p.right > l + 4 && p.left < r - 4;
+  const captions = paragraphs.flatMap((paragraph, index) => {
+    const text = paragraph.text.replace(/\s+/g, " ").trim();
+    const kind = CAPTION_FIGURE.test(text) ? "figure" : CAPTION_TABLE.test(text) ? "table" : null;
+    return kind ? [{ paragraph, index, kind }] as const : [];
+  });
   const regions: FigureRegion[] = [];
-  for (const [i, cap] of paragraphs.entries()) {
-    const text = cap.text.replace(/\s+/g, " ").trim();
-    const kind = CAPTION_FIGURE.test(text) ? ("figure" as const) : CAPTION_TABLE.test(text) ? ("table" as const) : null;
-    if (!kind) continue;
+  for (const { paragraph: cap, index, kind } of captions) {
     const [l, r] = columnExtent(cap);
     let top: number;
     let bottom: number;
@@ -383,15 +454,15 @@ export function figureRegions(
       top = 8;
       bottom = cap.top - 2;
     } else {
-      top = cap.bottom + 2;
-      bottom =
-        paragraphs.reduce((acc, p, j) => {
-          if (j === i || p.top < cap.bottom) return acc;
-          return overlaps(p, l, r) ? Math.min(acc, p.top) : acc;
-        }, opts.pageBottom) - 2;
+      // Grouped text positions start at the glyph baseline. Using the
+      // paragraph bottom would include a full font height below that baseline.
+      top = cap.lines[cap.lines.length - 1].top + 1;
+      bottom = captions.reduce((end, { paragraph: next }) =>
+        next.top > top && overlaps(next, l, r) ? Math.min(end, next.top - next.font) : end,
+      opts.pageBottom);
     }
     if (bottom - top >= 8) {
-      regions.push({ caption: i, kind, left: l, right: r, top, bottom });
+      regions.push({ caption: index, kind, left: l, right: r, top, bottom });
     }
   }
   return regions;

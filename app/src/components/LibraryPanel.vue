@@ -20,7 +20,6 @@ const emit = defineEmits<{
   (event: "add-paper"): void;
   (event: "discover"): void;
   (event: "add-spec"): void;
-  (event: "discover-spec"): void;
   (event: "discover-bili"): void;
 }>();
 
@@ -32,7 +31,9 @@ const query = ref("");
 
 function matches(course: Course): boolean {
   const q = query.value.trim().toLowerCase();
-  return !q || course.title.toLowerCase().includes(q) || (course.instructor ?? "").toLowerCase().includes(q);
+  if (!q || course.title.toLowerCase().includes(q) || (course.instructor ?? "").toLowerCase().includes(q)) return true;
+  const number = /^(?:ts\s*)?(\d{2})\.?\s*(\d{3})$/i.exec(q);
+  return course.kind === "spec" && !!number && course.title.includes(`${number[1]}.${number[2]}`);
 }
 const kindOf = (course: Course) => course.kind ?? "";
 const isPaper = (course: Course) => kindOf(course) === "paper";
@@ -144,15 +145,12 @@ defineExpose({ courses, papers, specs, statuses, query, pick, remove, focus });
         📄 添加论文
       </button>
       <button v-else type="button" class="primary" data-action="library-add-spec" @click="emit('add-spec')">
-        📐 添加协议
+        查找并导入协议
       </button>
-      <button v-if="focus === 'spec'" type="button" class="ghost" data-action="library-discover" @click="emit('discover-spec')">
-        ⌕ 探索 3GPP
-      </button>
-      <button v-else-if="focus === 'course'" type="button" class="ghost" data-action="library-discover" @click="emit('discover-bili')">
+      <button v-if="focus === 'course'" type="button" class="ghost" data-action="library-discover" @click="emit('discover-bili')">
         ⌕ 探索课程
       </button>
-      <button v-else type="button" class="ghost" data-action="library-discover" @click="emit('discover')">
+      <button v-else-if="focus === 'paper'" type="button" class="ghost" data-action="library-discover" @click="emit('discover')">
         ⌕ 探索 arXiv
       </button>
     </div>
@@ -257,7 +255,7 @@ defineExpose({ courses, papers, specs, statuses, query, pick, remove, focus });
       </template>
       <p v-if="empty" class="empty" data-role="library-empty">
         <template v-if="query.trim()">{{ isPaperFocus ? "没有匹配的论文。" : isSpecFocus ? "没有匹配的协议。" : "没有匹配的课程。" }}</template>
-        <template v-else>{{ isPaperFocus ? "还没有论文。点「📄 添加论文」或「⌕ 探索 arXiv」。" : isSpecFocus ? "还没有协议。点「📐 添加协议」从 3GPP 下载（默认 5G）。" : "还没有课程。点「＋ 添加课程」开始。" }}</template>
+        <template v-else>{{ isPaperFocus ? "还没有论文。点「📄 添加论文」或「⌕ 探索 arXiv」。" : isSpecFocus ? "还没有协议。点「查找并导入协议」从 3GPP 下载（默认 5G）。" : "还没有课程。点「＋ 添加课程」开始。" }}</template>
       </p>
     </nav>
   </aside>

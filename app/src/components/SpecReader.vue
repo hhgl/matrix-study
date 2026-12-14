@@ -5,7 +5,7 @@
 // starts with that number — no extra mapping file needed. The spec's own
 // printed page numbers are shown in the toolbar because a docx has no pages.
 import { nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { onTranslatedLine, specHtml, translateDocument } from "../api";
+import { specHtml, translateDocument } from "../api";
 import { trace } from "../lib/frontendLog";
 import { resolveSpecMedia } from "../lib/specMedia";
 import { stripDocumentChrome } from "../lib/sanitizeHtml";
@@ -19,7 +19,10 @@ const props = defineProps<{
   /** The section's printed page, when the tree knows it. */
   page: number | null;
 }>();
-const emit = defineEmits<{ (event: "loaded", headings: number): void }>();
+const emit = defineEmits<{
+  (event: "loaded", headings: number): void;
+  (event: "navigate", heading: string): void;
+}>();
 
 const root = ref<HTMLElement | null>(null);
 const html = ref("");
@@ -40,7 +43,6 @@ const translating = ref(false);
 const translatedCount = ref(0);
 /** Chinese per prose index, written straight into the DOM so `html` stays the pandoc source. */
 const shown = new Map<number, string>();
-let stopLines: (() => void) | null = null;
 let translateRun = 0;
 
 function setTranslate(next: boolean) {
@@ -50,8 +52,6 @@ function setTranslate(next: boolean) {
     void translateVisible();
   } else {
     translateRun++;
-    stopLines?.();
-    stopLines = null;
     translating.value = false;
     root.value?.querySelectorAll<HTMLElement>("[data-prose] .zh-line").forEach((el) => el.remove());
   }
@@ -67,6 +67,7 @@ function showLine(index: number, text: string) {
     line = document.createElement("span");
     line.className = "zh-line";
     line.dataset.role = "zh-line";
+    line.lang = "zh-CN";
     host.appendChild(line);
   }
   line.textContent = text;
@@ -144,24 +145,15 @@ async function translateVisible() {
         // the stream reports `index` into THIS request: the slice knows which prose block each line belongs to
         const indices = slice.map((item) => item.index);
         const texts = slice.map((item) => item.source);
-        stopLines?.();
-        const unlisten = await onTranslatedLine((line) => {
+        const result = await translateDocument(texts, (line) => {
           const prose = indices[line.index];
-          if (prose !== undefined) showLine(prose, line.text);
+          if (run === translateRun && prose !== undefined) showLine(prose, line.text);
         });
-        stopLines = unlisten;
-        try {
-          const result = await translateDocument(texts);
-          if (run !== translateRun) return;
-          // lines that were served from the cache arrive only in the result
-          result.forEach((text, i) => {
-            if (text && !shown.has(indices[i])) showLine(indices[i], text);
-          });
-          translatedCount.value = root.value?.querySelectorAll('[data-role="zh-line"]').length ?? shown.size;
-        } finally {
-          unlisten();
-          if (stopLines === unlisten) stopLines = null;
-        }
+        if (run !== translateRun) return;
+        result.forEach((text, i) => {
+          if (text && !shown.has(indices[i])) showLine(indices[i], text);
+        });
+        translatedCount.value = root.value?.querySelectorAll('[data-role="zh-line"]').length ?? shown.size;
       }
       // stop after this screen: the backend already served the cached lines and streamed the new ones.
       // A paragraph that still has no line was refused by the model (or cut off): do not ask again this pass.
@@ -176,6 +168,8 @@ async function translateVisible() {
 
 async function load() {
   if (!props.courseId) return;
+  translateRun++;
+  translating.value = false;
   loading.value = true;
   error.value = "";
   html.value = "";
@@ -194,14 +188,6 @@ async function load() {
   root.value?.querySelectorAll("img").forEach((img) => {
     img.addEventListener("click", () => img.classList.toggle("zoomed"));
   });
-  root.value?.querySelector<HTMLElement>(".toc")?.addEventListener("click", (event) => {
-    const toc = event.currentTarget as HTMLElement;
-    // clicking anywhere on the collapsed strip expands it; a line then navigates
-    if (!toc.classList.contains("expanded")) {
-      toc.classList.add("expanded");
-      event.preventDefault();
-    }
-  });
   emit("loaded", root.value?.querySelectorAll(".clause-heading").length ?? 0);
   if (props.anchor) await scrollTo(props.anchor);
   shown.clear();
@@ -216,7 +202,11 @@ async function load() {
   }
 }
 
-/** Finds the heading element for a clause number or exact title. */
+function headingText(el: HTMLElement): string {
+  return (el.textContent ?? "").replace(/\s+/g, " ").trim();
+}
+
+/** Finds the heading element for a clause number or full section title. */
 function headingFor(anchor: string): HTMLElement | null {
   const doc = root.value;
   if (!doc) return null;
@@ -225,27 +215,26 @@ function headingFor(anchor: string): HTMLElement | null {
   const headings = Array.from(
     doc.querySelectorAll<HTMLElement>(".clause-heading,.front-heading,h1,h2,h3,h4,h5,h6,p.heading"),
   );
-  const norm = (s: string) => s.replace(/\s+/g, " ").trim();
-  // The structured heading splits "Annex A (informative): Guidelines" into
-  // number + title spans, so the colon disappears from textContent: compare
-  // on letters and digits only for the exact-title fallback.
-  const loose = (s: string) => norm(s).toLowerCase().replace(/[^a-z0-9\u00c0-\uffff]+/g, " ");
-  const text = (el: HTMLElement) => norm(el.textContent ?? "");
-  // 1. clause number prefix: "5.2.2" matches "5.2.2 System information…"
-  const byPrefix = headings.find((h) => {
-    const t = text(h);
-    return t === wanted || t.startsWith(`${wanted} `) || t.startsWith(wanted);
-  });
-  if (byPrefix) return byPrefix;
-  // 2. exact title (Annex / 前言 sections), ignoring punctuation
-  const lower = loose(wanted);
-  return headings.find((h) => loose(text(h)) === lower) ?? null;
+  const byClause = headings.find((h) =>
+    h.classList.contains("clause-heading") && h.parentElement?.dataset.clause === wanted,
+  );
+  if (byClause) return byClause;
+  const exact = headings.find((h) => headingText(h) === wanted);
+  if (exact) return exact;
+  // Imported indexes sometimes split numeric suffixes ("5.2a" → "5.2 a")
+  // or preserve punctuation that the formatted headings drop.
+  const compact = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  const key = compact(wanted);
+  return headings.find((h) => compact(headingText(h)) === key) ?? null;
 }
 
 async function scrollTo(anchor: string) {
   await nextTick();
   const el = headingFor(anchor);
-  if (!el || !root.value) return;
+  if (el) revealHeading(el);
+}
+
+function revealHeading(el: HTMLElement) {
   el.scrollIntoView({ block: "start", behavior: "smooth" });
   el.classList.remove("flash");
   // restart the flash animation
@@ -253,9 +242,26 @@ async function scrollTo(anchor: string) {
   el.classList.add("flash");
 }
 
+function onContentsClick(event: MouseEvent) {
+  const target = event.target;
+  if (!(target instanceof Element) || !root.value) return;
+  const toc = target.closest(".toc");
+  if (!toc) return;
+  const fragment = target.closest<HTMLAnchorElement>("a[href^='#']")?.hash.slice(1);
+  if (fragment) {
+    const heading = root.value.querySelector<HTMLElement>(`#${CSS.escape(fragment)}`);
+    if (heading) {
+      event.preventDefault();
+      revealHeading(heading);
+      emit("navigate", headingText(heading));
+      return;
+    }
+  }
+  toc.classList.add("expanded");
+}
+
 onBeforeUnmount(() => {
   translateRun++;
-  stopLines?.();
 });
 watch(() => props.courseId, load, { immediate: true });
 watch(
@@ -273,7 +279,7 @@ defineExpose({ load, scrollTo, headingFor, translate, translating, translatedCou
     <p v-if="loading" class="state" data-role="spec-loading">正在打开规范…</p>
     <p v-else-if="error" class="state error" data-role="spec-error">{{ error }}</p>
     <!-- eslint-disable-next-line vue/no-v-html -- the HTML is produced locally by pandoc from the spec docx -->
-    <article v-else class="doc" data-role="spec-doc" v-html="html" />
+    <article v-else class="doc" data-role="spec-doc" @click="onContentsClick" v-html="html" />
     <button
       v-if="!loading && !error"
       type="button"
@@ -378,7 +384,7 @@ defineExpose({ load, scrollTo, headingFor, translate, translating, translatedCou
   padding: 32px 40px 22px;
   border: 1px solid var(--line);
   border-radius: 14px;
-  background: var(--bg-elev);
+  background: var(--panel);
 }
 .doc :deep(.titlepage > header) {
   margin: 0 0 12px;
@@ -488,7 +494,7 @@ defineExpose({ load, scrollTo, headingFor, translate, translating, translatedCou
   text-align: center;
   color: var(--accent);
   font-size: 12px;
-  background: linear-gradient(transparent, var(--bg-elev) 60%);
+  background: linear-gradient(transparent, var(--panel) 60%);
   cursor: pointer;
 }
 .doc :deep(.toc.expanded) {

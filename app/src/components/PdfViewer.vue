@@ -15,12 +15,14 @@ import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { reportError, trace } from "../lib/frontendLog";
 import { createBoxSelectState } from "./PdfViewer.select";
 import type { Rect } from "../lib/pdfCoords";
+import type { Section } from "../lib/segmentQuery";
 import type { Highlight } from "../api";
 import MarginNote from "./MarginNote.vue";
 import { expandToSentence } from "../lib/sentence";
 import { fitScale } from "../lib/pdfFit";
-import { translateDocument, onTranslatedLine } from "../api";
-import { bodyFontOf, columnOf, figureRegions, findGutter, groupLines, groupParagraphs, headingLevel, isInk, isJunkLine, MIN_CHARS, signatureBlock, trimBandTop, type FigureRegion } from "../lib/pdfReflow";
+import { translateDocument } from "../api";
+import { looksChinese } from "../lib/textDetect";
+import { bodyFontOf, columnOf, figureRegions, findGutter, findPaperHeading, groupLines, groupParagraphs, headingLevel, isInk, isJunkLine, MIN_CHARS, ruledTableRows, signatureBlock, trimBandTop, type FigureRegion, type ReflowParagraph } from "../lib/pdfReflow";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -44,14 +46,13 @@ const props = defineProps<{
   note?: string;
   /** The selected passage text, shown as the first (collapsed) section. */
   annotationText?: string;
-  /**
-   * Print the Chinese translation under every paragraph of the page, on the
-   * canvas itself (the page is re-laid out to make room). Off by default.
-   */
+  /** Show a bilingual reading pane beside the original PDF page. */
   translated?: boolean;
+  sectionTarget?: Section | null;
 }>();
 const emit = defineEmits<{
   (e: "update:page", page: number): void;
+  (e: "section-page", page: number): void;
   (e: "select", rect: Rect): void;
   (e: "selectCancel"): void;
   (e: "textAction", payload: { action: "explain" | "translate" | "ask"; text: string }): void;
@@ -128,95 +129,46 @@ const canvasRef = ref<HTMLCanvasElement | null>(null);
 const textLayerRef = ref<HTMLDivElement | null>(null);
 const pageStyle = ref<Record<string, string>>({ width: "0px", height: "0px" });
 
-// ── paragraph translation as HTML overlay bands ──────────────────────────────
-// The canvas always shows the pristine page; each paragraph's Chinese is an
-// absolutely positioned HTML band that covers the paragraph's box. Nothing on
-// the page is repainted or moved, so the page height, the scroll box and the
-// text layer keep their original geometry.
 const translated = computed(() => props.translated === true);
 let reflowLines: ReturnType<typeof groupLines> = [];
-let reflowParagraphs: ReturnType<typeof groupParagraphs> = [];
-/** Chinese translation per paragraph index. */
-const zhByParagraph = ref<Map<number, string>>(new Map());
+const reflowParagraphs = ref<ReturnType<typeof groupParagraphs>>([]);
+const zhByParagraph = ref(new Map<number, string>());
+const translationStatus = ref<"idle" | "loading" | "done">("idle");
 let translateRun = 0;
-let stopTranslated: (() => void) | null = null;
 
-/** Paragraph texts of the current page, in document order (index = paragraph).
- * Paragraphs inside a carved figure region are the figure's own labels, not
- * body text — they stay out of the reading flow and out of translation. */
-function paragraphTexts(): Array<[number, string]> {
-  const out: Array<[number, string]> = [];
-  reflowParagraphs.forEach((p, i) => {
-    if (insideFigure(p, figureRects.value)) return;
-    const text = p.text.replace(/\s+/g, " ").trim();
-    // Superscript marker rows carry no words — nothing to translate.
-    if (isJunkLine(text)) return;
-    out.push([i, text]);
-  });
-  return out;
-}
-
-/** Reactive snapshot of the reflow paragraphs, refreshed when a page's text
- * layer is (re)grouped; the plain `let` above feeds this on each regroup. */
-const translatedParagraphs = ref<ReturnType<typeof groupParagraphs>>([]);
-/** Areas of the page that belong to a figure/table, in page points: the ink
- * bounding box of each carve band (or the raw band when the canvas is not
- * readable). Paragraphs centered inside one are figure labels. */
-const figureRects = ref<Array<{ left: number; right: number; top: number; bottom: number }>>([]);
+/** Ink bounds of figures and tables in page points. */
+type InkBounds = Pick<FigureRegion, "left" | "right" | "top" | "bottom">;
+type MediaBounds = InkBounds & Pick<FigureRegion, "kind" | "caption">;
+const figureRects = ref<MediaBounds[]>([]);
 /** True when a paragraph's center falls inside a carved figure/table region. */
-function insideFigure(p: { left: number; right: number; top: number; bottom: number }, regions: Array<{ left: number; right: number; top: number; bottom: number }>): boolean {
+function insideFigure(p: ReflowParagraph, i: number, regions: MediaBounds[]): boolean {
   const cx = (p.left + p.right) / 2;
   const cy = (p.top + p.bottom) / 2;
-  return regions.some((r) => cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom);
+  return regions.some((r) => r.caption !== i && cx >= r.left && cx <= r.right && (
+    r.kind === "table" ? p.lines.every((line) => line.top >= r.top && line.top <= r.bottom) : cy >= r.top && cy <= r.bottom
+  ));
 }
-function syncParagraphs() {
-  translatedParagraphs.value = reflowParagraphs;
-}
-
-/**
- * The mixed reading flow shown beside the page while translation is on: each
- * paragraph renders its English source followed by its Chinese translation.
- * Paragraphs too short to translate (headings, page numbers) pass through.
- */
 const mixParagraphs = computed(() => {
-  // Figure-internal labels and superscript marker rows ("1 , 2") are excluded
-  // from the reading flow entirely.
-  const src = translatedParagraphs.value
-    .map((paragraph, i) => ({ paragraph, i }))
-    .filter(({ paragraph }) => !insideFigure(paragraph, figureRects.value) && !isJunkLine(paragraph.text));
-  // Two-column pages: the line loop walks the page top-down, so paragraphs
-  // alternate between the columns. The pane reads one column fully first
-  // (full-width blocks ride with the left one), each by vertical position.
+  const paragraphs = reflowParagraphs.value;
   const gutter = findGutter(reflowLines)?.x ?? null;
-  const order = src
-    .map(({ paragraph, i }) => {
-      const column = columnOf(paragraph.lines[0], gutter);
-      return { i, column: column === -1 ? 0 : column, top: paragraph.top };
-    })
-    .sort((a, b) => a.column - b.column || a.top - b.top)
-    .map((entry, position) => ({ [entry.i]: position }))
-    .reduce((acc, map) => Object.assign(acc, map), {} as Record<number, number>);
-  const bodyFont = bodyFontOf(translatedParagraphs.value);
-  const subs = signatureBlock(translatedParagraphs.value);
-  return src
+  const bodyFont = bodyFontOf(paragraphs);
+  const subs = signatureBlock(paragraphs);
+  return paragraphs
+    .map((paragraph, i) => ({ paragraph, i }))
+    .filter(({ paragraph, i }) => !insideFigure(paragraph, i, figureRects.value) && !isJunkLine(paragraph.text))
     .map(({ paragraph, i }) => {
       const text = paragraph.text.replace(/\s+/g, " ").trim();
-      const column0 = columnOf(paragraph.lines[0], gutter);
       return {
         i,
         text,
-        zh: zhByParagraph.value.get(i) ?? "",
-        heading: text.length < MIN_CHARS,
+        translatable: text.length >= MIN_CHARS && !looksChinese(text),
         hlevel: headingLevel(text, paragraph.font, bodyFont),
         sub: subs.has(i),
-        column: column0 === -1 ? 0 : column0,
+        column: Math.max(0, columnOf(paragraph.lines[0], gutter)),
         top: paragraph.top,
       };
-    })
-    .sort((a, b) => (order[a.i] ?? 0) - (order[b.i] ?? 0));
+    });
 });
-
-
 
 /**
  * The reading flow: paragraphs and figures interleaved by column and vertical
@@ -228,57 +180,69 @@ const paneItems = computed(() => {
   const figs = paneFigures.value.map((fig) => ({ kind: "fig" as const, column: fig.column, top: fig.top, fig }));
   return [...paras, ...figs].sort((a, b) => a.column - b.column || a.top - b.top);
 });
+const pendingParagraphs = computed(() => paneItems.value.flatMap((entry) =>
+  entry.kind === "p" && entry.para.translatable && !zhByParagraph.value.has(entry.para.i) ? [entry.para] : [],
+));
 
-/** Cut the figure/table bands out of the page canvas into inline images. */
 /** A figure/table region clipped out of the rendered page canvas. */
 interface PaneFigure {
   key: string;
+  kind: FigureRegion["kind"];
   src: string;
   top: number;
   column: number;
 }
 const paneFigures = ref<PaneFigure[]>([]);
 
-async function renderPaneFigures() {
+function renderPaneFigures() {
   const canvas = canvasRef.value;
   const natural = naturalSize.value;
-  const rects: Array<{ left: number; right: number; top: number; bottom: number }> = [];
+  const paragraphs = reflowParagraphs.value;
+  const rects: MediaBounds[] = [];
   const out: PaneFigure[] = [];
-  if (canvas?.width && natural.width && reflowParagraphs.length) {
+  if (canvas?.width && natural.width && paragraphs.length) {
     const gutter = findGutter(reflowLines)?.x ?? null;
-    const regions = figureRegions(reflowParagraphs, { gutterX: gutter, pageBottom: natural.height - 8 });
+    const regions = figureRegions(paragraphs, { gutterX: gutter, pageBottom: natural.height - 8 })
+      .sort((a, b) => Number(b.kind === "table") - Number(a.kind === "table"));
     const k = canvas.width / natural.width;
     for (const region of regions) {
-      const clip = clipCanvasRegion(canvas, region, k);
+      // A generous figure band must stop before a table already extracted
+      // from the same column, even when they are close together.
+      const top = region.kind === "figure" ? rects.reduce((y, table) =>
+        table.kind === "table" && table.bottom < region.bottom
+          && table.left < region.right && table.right > region.left ? Math.max(y, table.bottom) : y,
+      region.top) : region.top;
+      let clip = null;
+      try {
+        clip = clipCanvasRegion(canvas, { ...region, top }, k);
+      } catch (e) {
+        trace(`figure crop failed: ${String(e)}`);
+      }
       if (clip) {
-        rects.push(clip.rect);
-        const caption = reflowParagraphs[region.caption];
+        rects.push({ ...clip.rect, kind: region.kind, caption: region.caption });
+        const caption = paragraphs[region.caption];
         const column = columnOf(caption.lines[0], gutter);
         out.push({
           key: `${region.kind}-${region.caption}`,
+          kind: region.kind,
           src: clip.src,
           top: clip.rect.top,
           column: column === -1 ? 0 : column,
         });
-      } else {
-        // No pixel access (or a blank band): fall back to the raw band for
-        // label exclusion, but show no image.
-        rects.push({ left: region.left, right: region.right, top: region.top, bottom: region.bottom });
       }
     }
   }
   figureRects.value = rects;
   paneFigures.value = out;
-  const dims = out.map((f) => `${f.src.length}B`).join(",") || "-";
-  trace(`pane figures page ${props.page}: ${out.length}/${rects.length} regions [${dims}]`);
 }
 
 /** Render one page-space rect as a PNG trimmed to its ink; a blank band
  * (e.g. a table caption with nothing below) returns null and is dropped. */
-function clipCanvasRegion(canvas: HTMLCanvasElement, region: FigureRegion, k: number): { src: string; rect: { left: number; right: number; top: number; bottom: number } } | null {
-  const sx = Math.max(0, Math.floor(region.left * k));
+function clipCanvasRegion(canvas: HTMLCanvasElement, region: FigureRegion, k: number): { src: string; rect: InkBounds } | null {
+  const horizontalPadding = region.kind === "table" ? 2 : 0;
+  const sx = Math.max(0, Math.floor((region.left - horizontalPadding) * k));
   const sy = Math.max(0, Math.floor(region.top * k));
-  const sw = Math.min(canvas.width - sx, Math.round((region.right - region.left) * k));
+  const sw = Math.min(canvas.width - sx, Math.ceil((region.right + horizontalPadding) * k) - sx);
   const sh = Math.min(canvas.height - sy, Math.round((region.bottom - region.top) * k));
   if (sw < 8 || sh < 8) return null;
   const band = document.createElement("canvas");
@@ -293,15 +257,18 @@ function clipCanvasRegion(canvas: HTMLCanvasElement, region: FigureRegion, k: nu
   bctx.fillRect(0, 0, sw, sh);
   bctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);
   const image = bctx.getImageData(0, 0, sw, sh);
+  const tableRows = region.kind === "table" ? ruledTableRows(image, k) : null;
+  if (region.kind === "table" && !tableRows) return null;
   const px = image.data;
   let minX = sw;
   let minY = sh;
   let maxX = -1;
   let maxY = -1;
   const rowInk: boolean[] = [];
-  for (let y = 0; y < sh; y += 2) {
+  const step = tableRows ? 1 : 2;
+  for (let y = tableRows?.top ?? 0; y <= (tableRows?.bottom ?? sh - 1); y += step) {
     let inked = false;
-    for (let x = 0; x < sw; x += 2) {
+    for (let x = 0; x < sw; x += step) {
       const o = (y * sw + x) * 4;
       if (isInk(px[o], px[o + 1], px[o + 2], px[o + 3])) {
         inked = true;
@@ -319,10 +286,15 @@ function clipCanvasRegion(canvas: HTMLCanvasElement, region: FigureRegion, k: nu
   if (region.kind === "figure") {
     minY = trimBandTop(rowInk, Math.round(28 * k / 2)) * 2;
   }
+  if (tableRows) {
+    minY = tableRows.top;
+    maxY = tableRows.bottom;
+  }
+  const verticalPadding = tableRows ? 3 : 8;
   minX = Math.max(0, minX - 8);
-  minY = Math.max(0, Math.min(minY - 8, sh - 1));
+  minY = Math.max(0, minY - verticalPadding);
   maxX = Math.min(sw - 1, maxX + 8);
-  maxY = Math.min(sh - 1, maxY + 8);
+  maxY = Math.min(sh - 1, maxY + verticalPadding);
   const crop = document.createElement("canvas");
   crop.width = maxX - minX + 1;
   crop.height = maxY - minY + 1;
@@ -330,10 +302,10 @@ function clipCanvasRegion(canvas: HTMLCanvasElement, region: FigureRegion, k: nu
   return {
     src: crop.toDataURL("image/png"),
     rect: {
-      left: region.left + minX / k,
-      right: region.left + maxX / k,
-      top: region.top + minY / k,
-      bottom: region.top + maxY / k,
+      left: (sx + minX) / k,
+      right: (sx + maxX) / k,
+      top: (sy + minY) / k,
+      bottom: (sy + maxY) / k,
     },
   };
 }
@@ -345,7 +317,8 @@ const pageText = ref("");
 /** Text items with page-local positions (CSS px), kept for `textNear`. */
 type PositionedText = { str: string; x: number; y: number; w: number; h: number };
 let positionedText: PositionedText[] = [];
-let activeRenderTask: { cancel(): void; promise: Promise<unknown> } | null = null;
+let activeRenderTask: pdfjsLib.RenderTask | null = null;
+let activeTextLayer: pdfjsLib.TextLayer | null = null;
 const wrapScrollTop = ref(0);
 const textSel = ref<{
   text: string;
@@ -357,6 +330,7 @@ const textSel = ref<{
   box: { left: number; top: number; width: number; height: number };
 } | null>(null);
 const canvasWrapRef = ref<HTMLDivElement | null>(null);
+const mixPaneRef = ref<HTMLDivElement | null>(null);
 const wrapSize = ref({ width: 0, height: 0 });
 /** Viewport of the page at scale 1 (CSS px), remembered to recompute the fit. */
 const naturalSize = ref({ width: 0, height: 0 });
@@ -364,19 +338,42 @@ const naturalSize = ref({ width: 0, height: 0 });
 const numPages = ref(0);
 const loading = ref(true);
 const error = ref("");
+const pageReady = ref(false);
 
 let doc: pdfjsLib.PDFDocumentProxy | null = null;
+let loadingTask: ReturnType<typeof pdfjsLib.getDocument> | null = null;
 let renderToken = 0;
 let refitQueued = false;
+let canvasPainted = false;
 /** The scale the current canvas was rendered at, to detect a changed fit. */
 let lastBaseScale = 0;
+let resolvedSection: Section | null = null;
+
+const selectedHeading = computed(() =>
+  pageReady.value && props.sectionTarget ? findPaperHeading(reflowParagraphs.value, props.sectionTarget) : null,
+);
+const headingMark = computed(() => {
+  const line = selectedHeading.value?.line;
+  const { width, height } = naturalSize.value;
+  if (!line || !width || !height) return;
+  return {
+    left: `${line.left / width * 100}%`,
+    top: `${Math.max(0, line.top - line.font) / height * 100}%`,
+    width: `${(line.right - line.left) / width * 100}%`,
+    height: `${(line.font + 2) / height * 100}%`,
+  };
+});
 
 /** Width of the translation pane in px (null = the CSS default 40%). The
  * splitter persists the value so the chosen split survives restarts. */
 const PANE_KEY = "matrixstudy.pdf-pane-width";
 const PANE_MIN = 300;
+const SOURCE_MIN = 64;
 const paneWidth = ref<number | null>(null);
 const paneDragging = ref(false);
+const sourceCollapsed = ref(false);
+const sourceHidden = computed(() => translated.value && sourceCollapsed.value);
+let cancelPaneDrag: (() => void) | null = null;
 
 function applyPaneWidth(px: number | null) {
   paneWidth.value = px;
@@ -389,145 +386,167 @@ function applyPaneWidth(px: number | null) {
 }
 
 function startPaneDrag(e: PointerEvent) {
-  e.preventDefault();
   const body = bodyRef.value;
-  if (!body) return;
+  if (!body || e.button !== 0 || paneDragging.value) return;
+  e.preventDefault();
   paneDragging.value = true;
+  const initialWidth = paneWidth.value;
+  const initiallyCollapsed = sourceCollapsed.value;
   const bodyLeft = body.getBoundingClientRect().left;
   const bodyWidth = body.clientWidth;
   const GAP = 10;
-  const maxPane = Math.max(PANE_MIN + 340, Math.floor(bodyWidth * 0.72));
-  const move = (ev: MouseEvent) => {
-    paneWidth.value = Math.round(Math.min(Math.max(PANE_MIN, bodyWidth - (ev.clientX - bodyLeft) - GAP), maxPane));
+  const minPane = Math.min(PANE_MIN, bodyWidth * 0.65);
+  const move = (ev: PointerEvent) => {
+    if (ev.pointerId !== e.pointerId) return;
+    const sourceWidth = ev.clientX - bodyLeft;
+    sourceCollapsed.value = sourceWidth <= SOURCE_MIN;
+    if (!sourceCollapsed.value) {
+      paneWidth.value = Math.round(Math.max(minPane, bodyWidth - sourceWidth - GAP));
+    }
   };
-  const up = () => {
+  const finish = async () => {
     paneDragging.value = false;
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);
-    applyPaneWidth(paneWidth.value);
-    // the wrap settled while refits were suppressed — fit once now
+    window.removeEventListener("pointercancel", onCancel);
+    cancelPaneDrag = null;
+    await nextTick();
+    if (!bodyRef.value) return;
     measureWrap();
     queueRefit();
   };
+  const up = (ev: PointerEvent) => {
+    if (ev.pointerId !== e.pointerId) return;
+    if (sourceCollapsed.value) paneWidth.value = initialWidth;
+    else applyPaneWidth(paneWidth.value);
+    void finish();
+  };
+  const cancel = () => {
+    sourceCollapsed.value = initiallyCollapsed;
+    paneWidth.value = initialWidth;
+    void finish();
+  };
+  const onCancel = (ev: PointerEvent) => {
+    if (ev.pointerId === e.pointerId) cancel();
+  };
+  cancelPaneDrag = cancel;
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
-  move(e);
+  window.addEventListener("pointercancel", onCancel);
 }
 
 function resetPaneWidth() {
+  sourceCollapsed.value = false;
   applyPaneWidth(null);
 }
 
 /** Re-fit the page when the wrap width changed by ≥ 8px; observer and drag-end
  * share this so resize bursts collapse into one trailing re-render. */
 function queueRefit() {
-  if (paneDragging.value || props.scale !== undefined || !naturalSize.value.width || !numPages.value || wrapSize.value.width < MIN_BOX_WIDTH) return;
+  if (paneDragging.value || sourceHidden.value || props.scale !== undefined || !naturalSize.value.width || !numPages.value || wrapSize.value.width < MIN_BOX_WIDTH) return;
   const next = fitScale(wrapSize.value, naturalSize.value, props.fit ?? "width");
   if (Math.abs(next - lastBaseScale) * naturalSize.value.width >= 8 && !refitQueued) {
     refitQueued = true;
+    const token = renderToken;
     requestAnimationFrame(() => {
       refitQueued = false;
-      void renderPage(props.page);
+      if (token === renderToken && pageReady.value && !sourceHidden.value) void renderPage(props.page);
     });
   }
+}
+
+function releaseDocument() {
+  const task = loadingTask;
+  loadingTask = null;
+  doc = null;
+  void task?.destroy?.().catch((e) => trace(`PDF cleanup failed: ${String(e)}`));
 }
 
 async function loadDoc() {
   loading.value = true;
   error.value = "";
+  const initialRender = renderToken;
+  let task: typeof loadingTask = null;
   try {
-    const task = pdfjsLib.getDocument({ url: props.src, wasmUrl: WASM_URL });
-    doc = await task.promise;
-    numPages.value = doc.numPages;
+    task = loadingTask = pdfjsLib.getDocument({ url: props.src, wasmUrl: WASM_URL });
+    const loaded = await task.promise;
+    if (task !== loadingTask) return;
+    doc = loaded;
+    numPages.value = loaded.numPages;
     // The first paint must wait for a stable layout: the mix pane, tabs and
     // fonts all settle right after mount, and rendering before that bakes in
     // a wrong wrap width (a second render then fixes it seconds later).
     await nextTick();
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-    await renderPage(props.page);
+    if (task === loadingTask && initialRender === renderToken) await renderPage(props.page);
   } catch (e) {
+    if (task !== loadingTask) return;
     error.value = e instanceof Error ? e.message : String(e);
     reportError("pdf", `loadDoc failed: ${error.value}`, e instanceof Error ? e.stack : undefined);
-  } finally {
     loading.value = false;
   }
 }
 
 async function translatePage() {
-  if (!translated.value || !reflowParagraphs.length) return;
+  if (!translated.value || !pageReady.value || translationStatus.value === "loading") return;
+  const pending = pendingParagraphs.value;
+  if (!pending.length) return;
   const myToken = ++translateRun;
-  const texts = paragraphTexts();
-  trace(
-    `paragraphs page ${props.page}: ${reflowParagraphs
-      .map((p, i) => `${i}@${Math.round(p.top)},${Math.round(p.left)}w${Math.round(p.right - p.left)}:[${p.text.replace(/\s+/g, " ").slice(0, 160)}]`)
-      .join("\n  ")}`,
-  );
-  const wanted: number[] = [];
-  const sources: string[] = [];
-  for (const [i, text] of texts) {
-    if (text.length >= MIN_CHARS && !zhByParagraph.value.has(i)) {
-      wanted.push(i);
-      sources.push(text);
+  translationStatus.value = "loading";
+  const showLine = (index: number, text: string) => {
+    const paragraph = pending[index];
+    if (myToken === translateRun && paragraph && text.trim()) {
+      zhByParagraph.value.set(paragraph.i, text);
     }
-  }
-  if (!sources.length) return;
-  trace(`translatePage p${props.page} (run ${myToken}): wanted=[${wanted}] sources=${sources.length}`);
-  stopTranslated?.();
-  const unlisten = await onTranslatedLine((line) => {
-    if (myToken !== translateRun) return;
-    const p = wanted[line.index];
-    trace(`translate line ${line.index} -> p${p}: ${(line.text ?? "").slice(0, 40)}`);
-    if (p === undefined || !line.text) return;
-    setZh(p, line.text);
-  });
-  if (myToken !== translateRun) {
-    unlisten();
-    return;
-  }
-  stopTranslated = unlisten;
+  };
   try {
-    const result = await translateDocument(sources);
-    if (myToken !== translateRun) return;
-    trace(
-      `translatePage p${props.page} done (run ${myToken}): ${result.filter(Boolean).length}/${sources.length}`,
-    );
+    const result = await translateDocument(pending.map((paragraph) => paragraph.text), ({ index, text }) => showLine(index, text));
     result.forEach((text, i) => {
-      if (text) setZh(wanted[i], text);
+      if (text) showLine(i, text);
     });
   } catch (e) {
     trace(`pdf translate failed: ${e instanceof Error ? e.message : String(e)}`);
   } finally {
-    unlisten();
-    if (stopTranslated === unlisten) stopTranslated = null;
+    if (myToken === translateRun) translationStatus.value = "done";
   }
-}
-
-/** Record one paragraph's translation; the overlay band appears reactively. */
-function setZh(paragraph: number, text: string) {
-  if (!text) return;
-  const next = new Map(zhByParagraph.value);
-  next.set(paragraph, text);
-  zhByParagraph.value = next;
 }
 
 // A transparent text layer sits on top of the canvas so the user can select
 // sentences with the mouse; pdf.js positions absolutely-placed spans.
-async function renderTextLayer(pdfPage: pdfjsLib.PDFPageProxy, scale: number) {
+async function renderTextLayer(pdfPage: pdfjsLib.PDFPageProxy, scale: number, token: number) {
   const el = textLayerRef.value;
   if (!el) return;
   const viewport = pdfPage.getViewport({ scale });
   const textContent = await pdfPage.getTextContent();
+  if (token !== renderToken) return;
   el.innerHTML = "";
   const layer = new pdfjsLib.TextLayer({
     textContentSource: textContent,
     container: el,
     viewport,
   });
-  await layer.render();
-  const rawItems = (textContent as {
-    items?: Array<{ str?: string; hasEOL?: boolean; transform?: number[]; width?: number; height?: number }>;
-  }).items ?? [];
-  positionedText = rawItems
+  activeTextLayer = layer;
+  try {
+    await layer.render();
+  } finally {
+    if (activeTextLayer === layer) activeTextLayer = null;
+  }
+  if (token !== renderToken || pageReady.value) return;
+  const rawItems = textContent.items as PageTextItem[];
+  positionedText = positionPageText(rawItems, naturalSize.value.height);
+  pageText.value = rawItems
+    .map((item) => `${item.str ?? ""}${item.hasEOL ? "\n" : " "}`)
+    .join("")
+    .replace(/\s+/g, " ");
+  trace(`text layer page ${pdfPage.pageNumber}: ${rawItems.length} spans, ${el.childElementCount} nodes`);
+  reflowLines = groupLines(positionedText);
+  reflowParagraphs.value = groupParagraphs(reflowLines);
+}
+
+type PageTextItem = { str?: string; hasEOL?: boolean; transform?: number[]; width?: number };
+
+function positionPageText(items: PageTextItem[], pageHeight: number) {
+  return items
     .filter((item) => (item.str ?? "").trim() !== "" && Array.isArray(item.transform) && item.transform.length >= 6)
     .map((item): PositionedText | null => {
       const tx = item.transform ?? [1, 0, 0, 1, 0, 0];
@@ -542,25 +561,52 @@ async function renderTextLayer(pdfPage: pdfjsLib.PDFPageProxy, scale: number) {
       // (grouping, paragraph text, translation order). Without this the mix
       // pane shreds paragraphs bottom-up and pairs translations with the
       // wrong fragments.
-      const pageH = naturalSize.value.height || viewport.height / (viewport.scale || 1);
-      return { str: item.str ?? "", x: tx[4], y: pageH - tx[5], w: item.width ?? 0, h: size };
+      return { str: item.str ?? "", x: tx[4], y: pageHeight - tx[5], w: item.width ?? 0, h: size };
     })
     .filter((item): item is PositionedText => item !== null);
-  pageText.value = rawItems
-    .map((item) => `${item.str ?? ""}${item.hasEOL ? "\n" : " "}`)
-    .join("")
-    .replace(/\s+/g, " ");
-  trace(`text layer page ${pdfPage.pageNumber}: ${rawItems.length} spans, ${el.childElementCount} nodes`);
-  reflowLines = groupLines(positionedText);
-  reflowParagraphs = groupParagraphs(reflowLines);
-  syncParagraphs();
-  if (translated.value) {
-    // Translation only needs the paragraph text — start it while the canvas
-    // is still painting. Figure carving must wait for the painted canvas
-    // (renderPage calls it after the render task resolves).
-    void translatePage();
-  }
 }
+
+watch(
+  () => [props.sectionTarget, props.page, pageReady.value] as const,
+  async ([target, pageNumber, ready], _, onCleanup) => {
+    if (!target || !ready || !doc) return;
+    const found = selectedHeading.value;
+    if (found) {
+      const wrap = canvasWrapRef.value;
+      if (wrap && !sourceHidden.value) {
+        const y = Math.max(0, found.line.top - found.line.font);
+        wrap.scrollTop = Math.max(0, (pageRef.value?.offsetTop ?? 0) + y * lastBaseScale - 12);
+        measurePage();
+      }
+      const mix = mixPaneRef.value;
+      const block = mix?.querySelector(`[data-heading-paragraph="${found.index}"]`);
+      if (mix && block) mix.scrollTop += block.getBoundingClientRect().top - mix.getBoundingClientRect().top - 24;
+      return;
+    }
+
+    // Older imported papers can have a section indexed on the adjacent page.
+    // Check nearby text without painting extra pages or translating their text.
+    if (target.pdfPage !== pageNumber || resolvedSection === target || target.title.endsWith("…")) return;
+    const pdf = doc;
+    let cancelled = false;
+    onCleanup(() => { cancelled = true; });
+    const nearby = [pageNumber + 1, pageNumber - 1].filter((n) => n >= 1 && n <= pdf.numPages);
+    const matches = await Promise.allSettled(nearby.map(async (n) => {
+      const pdfPage = await pdf.getPage(n);
+      const { items } = await pdfPage.getTextContent();
+      const { height } = pdfPage.getViewport({ scale: 1 });
+      const paragraphs = groupParagraphs(groupLines(positionPageText(items as PageTextItem[], height)));
+      return findPaperHeading(paragraphs, target) ? n : null;
+    }));
+    if (cancelled || doc !== pdf || props.sectionTarget !== target) return;
+    const match = matches.find((result) => result.status === "fulfilled" && result.value !== null);
+    if (match?.status === "fulfilled" && match.value !== null) {
+      resolvedSection = target;
+      emit("section-page", match.value);
+    }
+  },
+  { flush: "post" },
+);
 
 function onTextMouseUp() {
   const el = textLayerRef.value;
@@ -827,12 +873,19 @@ async function renderPage(pageNum: number) {
   if (pageNum < 1 || pageNum > numPages.value) return;
 
   const myToken = ++renderToken;
-  loading.value = true;
+  loading.value = !pageReady.value;
   error.value = "";
+  const previousRender = activeRenderTask;
+  previousRender?.cancel();
+  activeTextLayer?.cancel();
   try {
     const pdfPage = await doc.getPage(pageNum);
+    // PDF.js retains ownership of its canvas until the cancelled task settles.
+    await previousRender?.promise.catch(() => undefined);
     if (myToken !== renderToken) return;
 
+    const wrap = canvasWrapRef.value;
+    const scrollInPage = pageReady.value && lastBaseScale ? (wrap?.scrollTop ?? 0) / lastBaseScale : 0;
     const dpr = window.devicePixelRatio || 1;
     const unscaled = pdfPage.getViewport({ scale: 1 });
     naturalSize.value = { width: unscaled.width, height: unscaled.height };
@@ -847,6 +900,7 @@ async function renderPage(pageNum: number) {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
+    canvasPainted = false;
     canvas.width = Math.floor(viewport.width);
     canvas.height = Math.floor(viewport.height);
     canvas.style.width = `${Math.floor(viewport.width / dpr)}px`;
@@ -862,19 +916,13 @@ async function renderPage(pageNum: number) {
       "--scale-round-x": "1px",
       "--scale-round-y": "1px",
     };
-    await renderTextLayer(pdfPage, baseScale);
-    measurePage();
+    await nextTick();
     if (myToken !== renderToken) return;
-    pageStyle.value.height = `${Math.floor(viewport.height / dpr)}px`;
-    // A re-render on the same canvas must cancel the in-flight one first, or
-    // pdf.js rejects with "Cannot use the same canvas during multiple render()
-    // operations" (rapid page flips, refits).
-    activeRenderTask?.cancel();
-    try {
-      await activeRenderTask?.promise;
-    } catch {
-      /* cancelled — expected */
-    }
+    if (wrap) wrap.scrollTop = scrollInPage * baseScale;
+    await renderTextLayer(pdfPage, baseScale, myToken);
+    if (myToken !== renderToken) return;
+    measurePage();
+
     const renderTask = pdfPage.render({ canvasContext: ctx, viewport, canvas });
     activeRenderTask = renderTask;
     try {
@@ -886,33 +934,15 @@ async function renderPage(pageNum: number) {
       if (activeRenderTask === renderTask) activeRenderTask = null;
     }
 
-    let nonWhite = 0;
-    let sampled = 0;
-    try {
-      const stride = 8;
-      const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-      for (let i = 0; i < data.length; i += 4 * stride) {
-        sampled++;
-        if (data[i] < 240 || data[i + 1] < 240 || data[i + 2] < 240) nonWhite++;
-      }
-    } catch (pe) {
-      trace(`pixel sample failed: ${pe instanceof Error ? pe.message : String(pe)}`);
-    }
-    trace(
-      `rendered page ${pageNum}: canvas ${canvas.width}x${canvas.height} css ${canvas.style.width}x${canvas.style.height} ink=${nonWhite}/${sampled}`,
-    );
+    if (myToken !== renderToken) return;
+    canvasPainted = true;
+    pageReady.value = true;
     if (translated.value) {
-      // The canvas is fully painted here: clipping earlier would read the
-      // blank (cleared) canvas and produce an empty image.
-      void renderPaneFigures();
+      // The finished canvas distinguishes figure labels from body text.
+      renderPaneFigures();
+      if (translationStatus.value === "idle") void translatePage();
     }
-    // A page that shrank (width fit → page fit, or a wider column) must start at
-    // its top; a leftover scroll offset would hide the header for good.
-    const wrap = canvasWrapRef.value;
-    if (wrap && wrap.scrollTop > 0) {
-      wrap.scrollTop = 0;
-      measurePage();
-    }
+    queueRefit();
   } catch (e) {
     if (myToken !== renderToken) return;
     error.value = e instanceof Error ? e.message : String(e);
@@ -1027,8 +1057,15 @@ function cancelSelection() {
 // When selectionMode is turned off, drop any in-progress drag so the next
 // activation starts fresh.
 watch(selectionMode, (on) => {
-  if (!on) select.cancel();
+  if (on) sourceCollapsed.value = false;
+  else select.cancel();
 });
+
+watch(sourceHidden, (hidden) => {
+  if (hidden) select.cancel();
+  measureWrap();
+  queueRefit();
+}, { flush: "post" });
 
 watch(
   () => props.page,
@@ -1088,58 +1125,72 @@ onMounted(() => {
   measureWrap();
   measurePage();
 });
-watch(() => props.src, () => {
-  zhByParagraph.value = new Map();
-  translateRun += 1;
-  void loadDoc();
-});
-watch(translated, () => {
-  zhByParagraph.value = new Map();
-  paneFigures.value = [];
-  translateRun += 1;
-  stopTranslated?.();
-  stopTranslated = null;
-  if (translated.value && reflowParagraphs.length) {
-    void renderPaneFigures();
-    void translatePage();
+watch(
+  () => [props.src, props.page] as const,
+  ([src, page], [previousSrc]) => {
+    pageReady.value = false;
+    canvasPainted = false;
+    positionedText = [];
+    pageText.value = "";
+    reflowLines = [];
+    reflowParagraphs.value = [];
+    figureRects.value = [];
+    paneFigures.value = [];
+    zhByParagraph.value.clear();
+    translationStatus.value = "idle";
+    translateRun += 1;
+    if (mixPaneRef.value) mixPaneRef.value.scrollTop = 0;
+    if (canvasWrapRef.value) canvasWrapRef.value.scrollTop = 0;
+
+    if (src === previousSrc) {
+      void renderPage(page);
+      return;
+    }
+
+    renderToken += 1;
+    activeRenderTask?.cancel();
+    activeTextLayer?.cancel();
+    pinned.value = null;
+    textSel.value = null;
+    textSelPage.value = null;
+    actionsVisible.value = false;
+    numPages.value = 0;
+    releaseDocument();
+    void loadDoc();
+  },
+);
+watch(translated, (on) => {
+  if (!on) cancelPaneDrag?.();
+  if (on && canvasPainted) {
+    renderPaneFigures();
+    if (translationStatus.value === "idle") void translatePage();
   }
 });
 watch(
-  () => props.page,
-  () => {
-    zhByParagraph.value = new Map();
-    paneFigures.value = [];
-    translateRun += 1;
-  },
-);
-watch(
-  () => props.fit,
+  () => [props.fit, props.scale],
   () => {
     if (numPages.value) void renderPage(props.page);
   },
 );
-watch(
-  () => props.page,
-  (p) => renderPage(p),
-);
-
 onBeforeUnmount(() => {
   wrapObserver?.disconnect();
+  cancelPaneDrag?.();
   translateRun++;
-  stopTranslated?.();
-  stopTranslated = null;
-  const d = doc as unknown as { destroy?: () => void } | null;
-  d?.destroy?.();
+  renderToken++;
+  activeRenderTask?.cancel();
+  activeTextLayer?.cancel();
+  releaseDocument();
 });
 </script>
 
 <template>
   <div class="pdf-viewer">
-    <div ref="bodyRef" class="pdf-body">
+    <div ref="bodyRef" class="pdf-body" :class="{ 'with-translation': translated, 'source-hidden': sourceHidden }">
       
-      <div ref="canvasWrapRef" class="canvas-wrap" @scroll="measurePage">
+      <div v-show="!sourceHidden" ref="canvasWrapRef" class="canvas-wrap" @scroll="measurePage">
         <div ref="pageRef" class="page" :style="pageStyle">
           <canvas ref="canvasRef" />
+          <div v-if="headingMark" class="paper-heading-mark" :style="headingMark" aria-hidden="true" />
           <div
             v-for="h in highlights ?? []"
             :key="h.id"
@@ -1218,30 +1269,60 @@ onBeforeUnmount(() => {
         <div
           v-if="translated"
           class="pane-split"
-          title="拖动调整宽度 · 双击恢复默认"
+          :title="sourceHidden ? '向右拖动显示原文' : '拖至左边缘收起原文 · 双击恢复默认宽度'"
           data-test="pane-split"
           @pointerdown="startPaneDrag"
           @dblclick="resetPaneWidth"
         />
-        <div v-if="translated" class="mix-pane" data-test="mix-pane" :style="paneWidth ? { width: paneWidth + 'px' } : undefined">
+        <div
+          v-if="translated"
+          ref="mixPaneRef"
+          class="mix-pane"
+          data-test="mix-pane"
+          :style="paneWidth ? { width: paneWidth + 'px' } : undefined"
+        >
+          <button v-if="sourceHidden" type="button" class="source-restore" @click="sourceCollapsed = false">
+            显示原文
+          </button>
+          <div v-if="pageReady && !paneItems.length" class="mix-status" role="status">
+            这一页没有可提取的文字。
+          </div>
+          <div v-else-if="pendingParagraphs.length && translationStatus !== 'idle'" class="mix-status">
+            <span role="status">
+              {{ translationStatus === "loading" ? "正在逐段翻译…" : `有 ${pendingParagraphs.length} 段尚未译出。` }}
+            </span>
+            <button
+              v-if="translationStatus === 'done'"
+              type="button"
+              data-action="retry-pdf-translation"
+              @click="translatePage"
+            >重试</button>
+          </div>
           <template v-for="entry in paneItems" :key="entry.kind === 'p' ? entry.para.i : entry.fig.key">
-            <div v-if="entry.kind === 'p'" class="mix-block">
+            <div
+              v-if="entry.kind === 'p'"
+              class="mix-block"
+              :class="{ 'selected-heading': selectedHeading?.index === entry.para.i }"
+              :data-heading-paragraph="entry.para.i"
+            >
               <p v-if="entry.para.hlevel === 3" class="mix-h0">{{ entry.para.text }}</p>
               <p v-else-if="entry.para.sub" class="mix-sub">{{ entry.para.text }}</p>
               <p v-else-if="entry.para.hlevel === 1" class="mix-h1">{{ entry.para.text }}</p>
               <p v-else-if="entry.para.hlevel === 2" class="mix-h2">{{ entry.para.text }}</p>
               <p v-else class="mix-src">{{ entry.para.text }}</p>
-              <p v-if="!entry.para.heading" class="mix-zh" :data-para="entry.para.i">{{ entry.para.zh || "…" }}</p>
+              <p v-if="zhByParagraph.has(entry.para.i)" class="mix-zh" lang="zh-CN" :data-para="entry.para.i">
+                {{ zhByParagraph.get(entry.para.i) }}
+              </p>
             </div>
             <figure v-else class="mix-fig">
-              <img :src="entry.fig.src" alt="" data-test="pane-fig-img" />
+              <img :src="entry.fig.src" :alt="entry.fig.kind === 'table' ? '原文表格' : ''" data-test="pane-fig-img" />
             </figure>
           </template>
         </div>
         <div v-if="loading" class="overlay">加载中…</div>
         <div v-if="error" class="overlay error">{{ error }}</div>
       <div
-        v-if="noteVisible"
+        v-if="noteVisible && !sourceHidden"
         class="annotation-layer"
         data-role="annotation-layer"
         :style="{ width: `${layerWidth}px`, height: `${contentSize.height}px` }"
@@ -1301,19 +1382,19 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   height: 100%;
-  background: #525659;
+  background: var(--bg-elev);
 }
 .toolbar {
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 6px 10px;
-  background: #3d4147;
-  color: #eee;
+  background: var(--panel);
+  color: var(--fg);
 }
 .toolbar button {
-  background: #4f555c;
-  color: #eee;
+  background: var(--bg-elev);
+  color: var(--fg);
   border: none;
   border-radius: 4px;
   padding: 4px 10px;
@@ -1328,7 +1409,7 @@ onBeforeUnmount(() => {
 }
 .selection-hint {
   font-size: 12px;
-  color: #ffd76a;
+  color: var(--warning);
 }
 .page-indicator {
   font-variant-numeric: tabular-nums;
@@ -1350,6 +1431,9 @@ onBeforeUnmount(() => {
   padding: 12px;
   box-sizing: border-box;
 }
+.with-translation .canvas-wrap {
+  min-width: 64px;
+}
 canvas {
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.4);
   background: white;
@@ -1357,6 +1441,14 @@ canvas {
 .page {
   position: relative;
   margin: 0 auto;
+}
+.paper-heading-mark {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  border-radius: 3px;
+  background: rgba(106, 166, 255, 0.32);
+  mix-blend-mode: multiply;
 }
 .hl {
   position: absolute;
@@ -1387,17 +1479,56 @@ canvas {
    formulas; the pane carries the bilingual text flow. */
 .mix-pane {
   width: 40%;
-  flex: none;
-  min-width: 300px;
-  max-width: 74%;
+  flex: 0 1 auto;
+  min-width: min(300px, 65%);
   overflow-y: auto;
   border-left: 1px solid var(--line);
-  background: var(--bg);
+  background: var(--panel);
+  color: var(--fg);
   padding: 14px 18px 24px;
   font-family: "PingFang SC", "Hiragino Sans GB", "Songti SC", "Noto Serif CJK SC", serif;
 }
+.source-hidden .mix-pane {
+  flex: 1;
+}
 .mix-pane p {
   margin: 0;
+}
+.mix-block.selected-heading {
+  border-inline-start: 2px solid #6aa6ff;
+  margin-inline-start: -8px;
+  padding-inline-start: 6px;
+}
+.mix-status {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin-bottom: 14px;
+  color: var(--fg-dim);
+  font: 12px/1.5 system-ui, sans-serif;
+}
+.mix-status button,
+.source-restore {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg-elev);
+  color: var(--fg);
+  cursor: pointer;
+}
+.mix-status button:hover,
+.source-restore:hover {
+  background: var(--bg-hover);
+}
+.source-restore {
+  display: block;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 0 0 12px;
+  padding: 4px 10px;
+  font-size: 12px;
 }
 .pane-split {
   flex: none;
@@ -1411,15 +1542,17 @@ canvas {
   background: var(--bg-hover);
 }
 .mix-src {
-  color: var(--fg);
+  color: var(--fg-dim);
   font-family: ui-serif, Georgia, "Times New Roman", serif;
   font-size: 13.5px;
   line-height: 1.7;
-  margin: 0 0 3px !important;
+  margin: 0 0 14px !important;
   text-align: justify;
 }
+.mix-src:has(+ .mix-zh) {
+  margin-bottom: 3px !important;
+}
 .mix-zh {
-  color: var(--fg);
   font-size: 13.5px;
   line-height: 1.7;
   margin: 0 0 14px !important;
@@ -1449,7 +1582,6 @@ canvas {
 }
 .mix-h1,
 .mix-h2 {
-  color: var(--fg);
   font-weight: 600;
   line-height: 1.3;
 }
@@ -1507,15 +1639,15 @@ canvas {
   z-index: 8;
   display: flex;
   gap: 2px;
-  background: #2a2a30;
-  border: 1px solid #3a3a42;
+  background: var(--panel);
+  border: 1px solid var(--line);
   border-radius: 6px;
   padding: 2px;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
 }
 .text-actions button {
   background: transparent;
-  color: #e6e6e6;
+  color: var(--fg);
   border: none;
   border-radius: 4px;
   padding: 3px 8px;
@@ -1523,7 +1655,7 @@ canvas {
   cursor: pointer;
 }
 .text-actions button:hover {
-  background: #3b3b44;
+  background: var(--bg-hover);
 }
 .select-layer {
   position: absolute;
@@ -1544,8 +1676,8 @@ canvas {
   z-index: 6;
 }
 .select-confirm-bar button {
-  background: #4f555c;
-  color: #eee;
+  background: var(--bg-elev);
+  color: var(--fg);
   border: 1px solid #6a6f78;
   border-radius: 4px;
   padding: 3px 10px;
@@ -1553,9 +1685,9 @@ canvas {
   font-size: 12px;
 }
 .select-confirm-bar button.primary {
-  background: #6aa6ff;
-  color: #0d1b2a;
-  border-color: #6aa6ff;
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
 }
 .overlay {
   position: absolute;

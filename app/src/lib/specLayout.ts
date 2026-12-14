@@ -25,6 +25,11 @@ const NOTE = /^NOTE(?:\s\d+)?:\s*(.*)$/;
  */
 const FRONT_MATTER_TITLES = new Set(["contents", "foreword", "copyright notification"]);
 
+/** Older spec indexes can give several entries the same clause number. */
+export function specSectionAnchor(section: { number: string; title: string }): string {
+  return `${section.number} ${section.title}`.trim();
+}
+
 /** Collapses whitespace and strips tags; `&gt;` is kept so STEP can see it. */
 /** Prose block counter: gives every translatable block a stable index within the document. */
 let proseCounter = 0;

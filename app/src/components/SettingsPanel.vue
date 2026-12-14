@@ -9,9 +9,11 @@ import {
   type LlmConfig,
   type ManualOverride,
 } from "../api";
+import { colorThemes, type ColorTheme } from "../lib/colorTheme";
 import { useLlmConfig } from "../composables/useLlmConfig";
 
 defineProps<{ current: LlmConfig | null; visible: boolean }>();
+const theme = defineModel<ColorTheme>("theme", { default: "light" });
 const emit = defineEmits<{ (e: "close"): void }>();
 const llm = useLlmConfig();
 
@@ -85,12 +87,24 @@ async function test() {
 
 <template>
   <div v-if="visible" class="overlay" data-role="settings-overlay">
-    <div class="panel" role="dialog" aria-label="模型设置">
+    <div class="panel" role="dialog" aria-labelledby="settings-title">
       <header class="head">
-        <h2>模型设置</h2>
-        <button class="close" data-action="close-settings" @click="emit('close')">✕</button>
+        <h2 id="settings-title">设置</h2>
+        <button type="button" aria-label="关闭设置" class="close" data-action="close-settings" @click="emit('close')">✕</button>
       </header>
 
+      <fieldset class="appearance">
+        <legend>应用配色</legend>
+        <div class="theme-options">
+          <label v-for="option in colorThemes" :key="option.id" class="theme-option">
+            <input v-model="theme" type="radio" name="color-theme" :value="option.id" />
+            <span class="theme-swatch" :data-theme="option.id" aria-hidden="true"></span>
+            <span>{{ option.label }}</span>
+          </label>
+        </div>
+      </fieldset>
+
+      <h3 class="section-title">模型设置</h3>
       <p class="current" data-role="current-model">
         当前使用：<b>{{ current?.providerName || "未知" }}</b>
         <span v-if="current"> · {{ current.model }} · {{ current.baseUrl }}</span>
@@ -136,6 +150,8 @@ async function test() {
 .panel {
   width: min(560px, 92vw);
   padding: 16px 18px;
+  max-height: 92vh;
+  overflow-y: auto;
   border: 1px solid var(--border, #3a3f4b);
   border-radius: 10px;
   background: var(--panel, #23262e);
@@ -158,6 +174,19 @@ async function test() {
   cursor: pointer;
   font-size: 14px;
 }
+.appearance { border: 1px solid var(--line); border-radius: 8px; margin: 14px 0; padding: 8px 10px 10px; }
+.appearance legend, .section-title { font-size: 13px; font-weight: 600; }
+.section-title { margin: 12px 0 8px; }
+.theme-options { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.theme-option { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; font-size: 13px; }
+.theme-swatch {
+  width: 22px;
+  height: 18px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: linear-gradient(90deg, var(--bg) 68%, var(--accent) 68%);
+}
+.theme-swatch[data-theme="light"] { --bg: #fff; --accent: #245a90; --border: #d5dce4; }
 .current {
   margin: 4px 0 12px;
   font-size: 12px;
@@ -187,7 +216,7 @@ async function test() {
   padding: 6px 8px;
   border: 1px solid var(--border, #3a3f4b);
   border-radius: 6px;
-  background: rgba(0, 0, 0, 0.2);
+  background: var(--bg-elev);
   color: inherit;
   font: inherit;
 }
@@ -197,11 +226,11 @@ async function test() {
   gap: 6px;
 }
 .error {
-  color: #fca5a5;
+  color: var(--danger);
   font-size: 12px;
 }
 .ok {
-  color: #86efac;
+  color: var(--success);
   font-size: 12px;
 }
 .actions {
@@ -219,8 +248,8 @@ async function test() {
   cursor: pointer;
 }
 .actions .primary {
-  background: #2563eb;
-  border-color: #2563eb;
-  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
 }
 </style>

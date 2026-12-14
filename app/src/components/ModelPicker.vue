@@ -202,7 +202,7 @@ onBeforeUnmount(() => {
 }
 .check {
   width: 12px;
-  color: #7dd3fc;
+  color: var(--accent);
 }
 .option-name {
   flex: 1;

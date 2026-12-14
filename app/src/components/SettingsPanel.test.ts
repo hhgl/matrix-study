@@ -36,6 +36,13 @@ beforeEach(() => {
 });
 
 describe("SettingsPanel", () => {
+  it("applies the selected appearance separately from model settings", async () => {
+    const w = mountPanel();
+    await w.get('input[name="color-theme"][value="warm"]').setValue(true);
+    expect(w.emitted("update:theme")).toEqual([["warm"]]);
+    expect(saveMock).not.toHaveBeenCalled();
+  });
+
   it("shows the currently resolved provider", () => {
     const w = mountPanel();
     expect(w.find("[data-role='current-model']").text()).toContain("MiniMax");

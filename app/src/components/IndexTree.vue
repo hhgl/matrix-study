@@ -3,11 +3,20 @@
 // parent resolves episode/time via indexStore.sectionLocations().
 import { computed } from "vue";
 import { useIndexStore } from "../stores/index";
-import type { Episode } from "../lib/segmentQuery";
+import type { Chapter, Episode, Section } from "../lib/segmentQuery";
+import { specSectionAnchor } from "../lib/specLayout";
 
-const props = defineProps<{ activeSection?: string; plainNumbers?: boolean }>();
-defineEmits<{
+const props = defineProps<{
+  activeSection?: string;
+  plainNumbers?: boolean;
+  spec?: boolean;
+  paper?: boolean;
+  paperSection?: Section | null;
+}>();
+const emit = defineEmits<{
   (e: "select", sectionNumber: string): void;
+  (e: "select-spec", anchor: string): void;
+  (e: "select-paper", section: Section): void;
   // 习题课/复习课 have no section mapping; they are listed by episode instead.
   (e: "select-episode", episodeId: string): void;
 }>();
@@ -17,12 +26,29 @@ const reviewEpisodes = computed(() =>
   indexStore.episodes.filter((ep) => ep.kind === "review"),
 );
 
+function navigationKey(section: Pick<Section, "number" | "title"> & { pdfPage?: number }): string {
+  if (props.paper) return `${section.pdfPage ?? ""}:${specSectionAnchor(section)}`;
+  return props.spec ? specSectionAnchor(section) : section.number;
+}
+
+function isActive(section: Section) {
+  return navigationKey(section) === (props.paper && props.paperSection
+    ? navigationKey(props.paperSection) : props.activeSection);
+}
+
+function selectSection(section: Section) {
+  if (props.paper) emit("select-paper", section);
+  else if (props.spec) emit("select-spec", specSectionAnchor(section));
+  else emit("select", section.number);
+}
+
+function paperChapterTarget(chapter: Chapter): Section {
+  const first = chapter.sections[0];
+  return { ...first, title: chapter.title, number: chapter.number };
+}
+
 /** A chapter whose only section repeats its title is rendered as one row. */
-function soloSection(ch: {
-  number: string;
-  title: string;
-  sections: { number: string; title: string; bookPage: number }[];
-}) {
+function soloSection(ch: Chapter) {
   if (ch.sections.length !== 1) return null;
   const only = ch.sections[0];
   return only.title === ch.title && only.number === ch.number ? only : null;
@@ -36,22 +62,34 @@ function reviewLabel(ep: Episode): string {
 
 <template>
   <nav v-if="indexStore.loaded" class="index-tree">
-    <section v-for="ch in indexStore.chapters" :key="ch.number" class="chapter">
+    <section v-for="(ch, chapterIndex) in indexStore.chapters" :key="chapterIndex" class="chapter">
       <h2
         v-if="!soloSection(ch)"
         class="chapter-title"
       >
-        <span v-if="ch.number" class="chapter-number">
-          {{ props.plainNumbers ? ch.number : `第${ch.number}章` }}
-        </span>
-        <span class="chapter-name">{{ ch.title }}</span>
+        <button
+          v-if="paper && ch.sections.length"
+          type="button"
+          class="chapter-link"
+          :aria-current="isActive(paperChapterTarget(ch)) ? 'location' : undefined"
+          @click="selectSection(paperChapterTarget(ch))"
+        >{{ specSectionAnchor(ch) }}</button>
+        <template v-else>
+          <span v-if="ch.number" class="chapter-number">
+            {{ props.plainNumbers ? ch.number : `第${ch.number}章` }}
+          </span>
+          <span class="chapter-name">{{ ch.title }}</span>
+        </template>
       </h2>
       <ul v-if="soloSection(ch)" class="section-list">
         <li
           class="section-item"
-          :class="{ active: soloSection(ch)!.number === activeSection }"
+          :class="{ active: isActive(soloSection(ch)!) }"
+          :aria-current="(spec || paper) && isActive(soloSection(ch)!) ? 'location' : undefined"
           :data-section="soloSection(ch)!.number"
-          @click="$emit('select', soloSection(ch)!.number)"
+          :tabindex="spec || paper ? 0 : undefined"
+          @click="selectSection(soloSection(ch)!)"
+          @keydown.enter="selectSection(soloSection(ch)!)"
         >
           <span class="section-number">
             {{ props.plainNumbers ? "" : soloSection(ch)!.number }}
@@ -62,13 +100,15 @@ function reviewLabel(ep: Episode): string {
       </ul>
       <ul v-else class="section-list">
         <li
-          v-for="s in ch.sections"
-          :key="s.number"
+          v-for="(s, sectionIndex) in ch.sections"
+          :key="sectionIndex"
           class="section-item"
-          :class="{ active: s.number === activeSection }"
-          :aria-current="s.number === activeSection ? 'true' : undefined"
+          :class="{ active: isActive(s) }"
+          :aria-current="isActive(s) ? (spec || paper ? 'location' : 'true') : undefined"
           :data-section="s.number"
-          @click="$emit('select', s.number)"
+          :tabindex="spec || paper ? 0 : undefined"
+          @click="selectSection(s)"
+          @keydown.enter="selectSection(s)"
         >
           <span class="section-number">{{ s.number }}</span>
           <span class="section-title">{{ s.title }}</span>
@@ -112,6 +152,22 @@ function reviewLabel(ep: Episode): string {
   color: var(--muted, #888);
   display: flex;
   gap: 6px;
+}
+.chapter-link {
+  width: 100%;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.chapter-link:hover,
+.chapter-link[aria-current] {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 .section-list {
   list-style: none;

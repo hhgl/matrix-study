@@ -22,6 +22,13 @@ describe("VideoPlayer", () => {
     });
     const video = wrapper.find("video").element as HTMLVideoElement;
     expect(video.getAttribute("src")).toBe("asset://p03.mp4");
+    expect(video.getAttribute("crossorigin")).toBe("anonymous");
+  });
+
+  it("loads an online video without requiring the publisher to allow canvas access", () => {
+    const src = "https://see.stanford.edu/videos/courses/see/EE261/EE261-lecture01.mp4";
+    const wrapper = mount(VideoPlayer, { props: { src, currentTime: 0, playing: false } });
+    expect(wrapper.get("video").attributes("crossorigin")).toBeUndefined();
   });
 
   it("seeks the video when the currentTime prop changes externally", async () => {

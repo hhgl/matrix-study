@@ -92,6 +92,52 @@ describe("IndexTree", () => {
     expect(active.text()).toContain("1.4");
   });
 
+  it("uses the title to distinguish spec entries that share a clause number", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useIndexStore();
+    store.index = {
+      ...SAMPLE,
+      chapters: [{
+        number: "5",
+        title: "Procedures",
+        sections: [
+          { number: "5.2", title: "System information", bookPage: 20, pdfPage: 20 },
+          { number: "5.2", title: "a On-demand information", bookPage: 21, pdfPage: 21 },
+        ],
+      }],
+    };
+    store.loaded = true;
+    const wrapper = mount(IndexTree, {
+      props: { spec: true, plainNumbers: true, activeSection: "5.2 a On-demand information" },
+    });
+    expect(wrapper.findAll(".section-item.active")).toHaveLength(1);
+    const selected = wrapper.get('[aria-current="location"]');
+    await selected.trigger("keydown", { key: "Enter" });
+    expect(wrapper.emitted("select-spec")).toEqual([["5.2 a On-demand information"]]);
+  });
+
+  it("uses the clicked paper entry's page when all section numbers are empty", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useIndexStore();
+    const sections = [
+      { number: "", title: "Abstract", bookPage: 1, pdfPage: 1 },
+      { number: "", title: "II Method", bookPage: 2, pdfPage: 2 },
+      { number: "", title: "III Results", bookPage: 4, pdfPage: 4 },
+    ];
+    store.index = {
+      ...SAMPLE,
+      chapters: sections.map((section) => ({ ...section, sections: [section] })),
+      episodes: [],
+    };
+    store.loaded = true;
+    const wrapper = mount(IndexTree, { props: { paper: true, paperSection: sections[2] } });
+    await wrapper.findAll("[data-section]")[2].trigger("click");
+    expect(wrapper.emitted("select-paper")?.[0]).toEqual([sections[2]]);
+    expect(wrapper.get('[aria-current="location"]').text()).toContain("III Results");
+  });
+
   it("renders nothing (and does not throw) before the index is loaded", () => {
     setActivePinia(createPinia());
     const wrapper = mount(IndexTree);

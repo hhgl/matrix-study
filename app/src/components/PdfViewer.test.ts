@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
+import type { TranslatedLine } from "../api";
 
 /** The viewer waits two animation frames before its first render (layout
  * stability); walk jsdom's frame timers so tests observe the same sequence. */
@@ -36,13 +37,11 @@ function makeFakeDoc(numPages: number, items: unknown[] = []) {
 
 const mockGetDocument = vi.fn();
 const translateDocument = vi.fn();
-const onTranslatedLine = vi.fn();
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return {
     ...actual,
     translateDocument: (...a: unknown[]) => translateDocument(...a),
-    onTranslatedLine: (...a: unknown[]) => onTranslatedLine(...a),
   };
 });
 vi.mock("pdfjs-dist", () => ({
@@ -79,7 +78,6 @@ function setDoc(doc: ReturnType<typeof makeFakeDoc>) {
 beforeEach(() => {
   mockGetDocument.mockReset();
   translateDocument.mockReset();
-  onTranslatedLine.mockReset().mockResolvedValue(() => undefined);
   // happy-dom returns null for getContext("2d"); provide a minimal stub so the
   // component's render path runs.
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
@@ -164,6 +162,49 @@ describe("PdfViewer", () => {
     await wrapper.setProps({ page: 3 });
     wrapper.vm.goNext();
     expect(wrapper.emitted("update:page")).toBeUndefined();
+  });
+
+  it("scrolls to different section headings on the same page and highlights both reading views", async () => {
+    const doc = makeFakeDoc(1, [
+      { str: "II. M ETHOD", transform: [12, 0, 0, 12, 10, 156], width: 85 },
+      { str: "A. Noise model", transform: [12, 0, 0, 12, 10, 80], width: 85 },
+    ]);
+    setDoc(doc);
+    const w = mount(PdfViewer, { props: {
+      src: "asset://paper.pdf", page: 1, scale: 1, translated: true,
+      sectionTarget: { number: "", title: "II Method", bookPage: 1, pdfPage: 1 },
+    } });
+    await settleFrames();
+    const wrap = w.get<HTMLElement>(".canvas-wrap").element;
+    expect(wrap.scrollTop).toBe(20);
+    expect(w.get(".mix-block.selected-heading").text()).toContain("II. M ETHOD");
+    await w.setProps({ sectionTarget: { number: "", title: "II-A Noise model", bookPage: 1, pdfPage: 1 } });
+    await flushPromises();
+    expect(wrap.scrollTop).toBe(96);
+    expect(w.find(".paper-heading-mark").exists()).toBe(true);
+    expect(w.get(".mix-block.selected-heading").text()).toContain("A. Noise model");
+    expect(doc._renders).toHaveLength(1);
+    w.unmount();
+  });
+
+  it("asks for the real heading page when an imported section is indexed one page early", async () => {
+    const doc = makeFakeDoc(2);
+    doc._pages[1].getTextContent = async () => ({
+      items: [{ str: "C. Training", transform: [12, 0, 0, 12, 10, 280], width: 70 }],
+      styles: {},
+    });
+    setDoc(doc);
+    const w = mount(PdfViewer, { props: {
+      src: "asset://paper.pdf", page: 1,
+      sectionTarget: { number: "", title: "II-C Training", bookPage: 1, pdfPage: 1 },
+    } });
+    await settleFrames();
+    expect(w.emitted("section-page")).toEqual([[2]]);
+    await w.setProps({ page: 2 });
+    await flushPromises();
+    expect(w.find(".paper-heading-mark").exists()).toBe(true);
+    expect(w.emitted("section-page")).toHaveLength(1);
+    w.unmount();
   });
 });
 
@@ -405,29 +446,158 @@ it("emits select(cssRect) when the user drags and confirms a region", async () =
     const doc = makeFakeDoc(1, [
       { str: "The dominant sequence transduction models", transform: [12, 0, 0, 12, 10, 182], width: 300, hasEOL: true },
       { str: "are based on complex recurrent architectures", transform: [12, 0, 0, 12, 10, 168], width: 300, hasEOL: true },
-      { str: "700M OLMo3 700M U-MoLT", transform: [12, 0, 0, 12, 40, 130], width: 160, hasEOL: true },
+      { str: "700M OLMo3 700M U-MoLT figure labels", transform: [12, 0, 0, 12, 40, 130], width: 160, hasEOL: true },
       { str: "Figure 1: Results across benchmarks.", transform: [12, 0, 0, 12, 10, 100], width: 220, hasEOL: true },
       { str: "We propose a new simple architecture,", transform: [12, 0, 0, 12, 10, 60], width: 280, hasEOL: true },
       { str: "the Transformer, based solely on attention.", transform: [12, 0, 0, 12, 10, 46], width: 300, hasEOL: true },
     ]);
+    doc._pages[0].getViewport = ({ scale = 1 } = {}) => ({ width: 360 * scale, height: 200 * scale });
+    const context = HTMLCanvasElement.prototype.getContext("2d");
+    Object.assign(context!, {
+      getImageData: (_x: number, _y: number, width: number, height: number) => {
+        const data = new Uint8ClampedArray(width * height * 4).fill(255);
+        // Ink around the labels, separated from the body above by white space.
+        for (let y = 65; y < Math.min(101, height); y++) {
+          data.fill(0, (y * width + 20) * 4, (y * width + 270) * 4);
+          for (let x = 20; x < 270; x++) data[(y * width + x) * 4 + 3] = 255;
+        }
+        return { data };
+      },
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,fixture");
     setDoc(doc);
     translateDocument.mockImplementation(async (texts: string[]) => texts.map((t) => `译:${t.slice(0, 8)}`));
     const w = mount(PdfViewer, { props: { src: "asset://paper.pdf", page: 1, translated: true }, attachTo: document.body });
-    await flushPromises();
-    await new Promise((r) => setTimeout(r, 30));
+    await settleFrames();
     const requested = (translateDocument.mock.calls[0]?.[0] as string[] | undefined)?.map((t) => t.replace(/\s+/g, " ").trim()) ?? [];
-    // Translation starts as soon as the text layer exists — before the canvas
-    // clip lands — so the request contains body and caption. Short figure
-    // labels never pass the length rule, and once the (fallback, in jsdom)
-    // figure band arrives the reading pane hides figure-internal paragraphs.
     expect(requested.some((t) => t.includes("700M"))).toBe(false);
     expect(requested.some((t) => t.startsWith("The dominant"))).toBe(true);
     expect(requested.some((t) => t.startsWith("Figure 1:"))).toBe(true);
     expect(requested.some((t) => t.startsWith("We propose"))).toBe(true);
     // and it is not rendered in the reading pane either
-    await new Promise((r) => setTimeout(r, 20));
     const html = w.find('[data-test="mix-pane"]').text();
     expect(html).not.toContain("700M");
+    expect(w.find('[data-test="pane-fig-img"]').exists()).toBe(true);
+    w.unmount();
+  });
+
+  it("ignores earlier page arrivals and resets both scrollers on page changes", async () => {
+    setDoc(makeFakeDoc(2, PARAGRAPHS));
+    const streams: Array<(line: TranslatedLine) => void> = [];
+    translateDocument.mockImplementation((_texts: string[], onLine: (line: TranslatedLine) => void) =>
+      new Promise<string[]>((resolve) => streams.push((line) => {
+        onLine(line);
+        resolve([line.text]);
+      })),
+    );
+    const w = mount(PdfViewer, { props: { src: "asset://paper.pdf", page: 1, translated: true } });
+    await settleFrames();
+    const pane = w.get<HTMLElement>(".mix-pane").element;
+    const canvasWrap = w.get<HTMLElement>(".canvas-wrap").element;
+    pane.scrollTop = 120;
+    canvasWrap.scrollTop = 160;
+    await w.setProps({ page: 2 });
+    await flushPromises();
+    expect(streams).toHaveLength(2);
+    expect(pane.scrollTop).toBe(0);
+    expect(canvasWrap.scrollTop).toBe(0);
+    streams[0]({ index: 0, text: "旧页译文" });
+    streams[1]({ index: 0, text: "当前页译文" });
+    await flushPromises();
+    expect(pane.textContent).not.toContain("旧页译文");
+    expect(w.get(".mix-zh").text()).toBe("当前页译文");
+    w.unmount();
+  });
+
+  it("keeps the current document when an earlier document finishes loading last", async () => {
+    const oldDoc = makeFakeDoc(4);
+    const currentDoc = makeFakeDoc(2);
+    let finishOld!: (doc: typeof oldDoc) => void;
+    const oldTask = {
+      promise: new Promise<typeof oldDoc>((resolve) => { finishOld = resolve; }),
+      destroy: vi.fn().mockResolvedValue(undefined),
+    };
+    mockGetDocument.mockReturnValueOnce(oldTask);
+    const w = mount(PdfViewer, { props: { src: "asset://old.pdf", page: 1 } });
+    setDoc(currentDoc);
+    await w.setProps({ src: "asset://new.pdf" });
+    await settleFrames();
+    finishOld(oldDoc);
+    await settleFrames();
+    expect(oldTask.destroy).toHaveBeenCalledOnce();
+    expect(oldDoc.getPage).not.toHaveBeenCalled();
+    expect(w.vm.getNumPages()).toBe(2);
+    w.unmount();
+  });
+
+  it("does not paint an earlier page after its text extraction finishes late", async () => {
+    const doc = makeFakeDoc(2, PARAGRAPHS);
+    let finishText!: (content: { items: object[]; styles: object }) => void;
+    const extraction = new Promise<{ items: object[]; styles: object }>((resolve) => { finishText = resolve; });
+    const getText = vi.spyOn(doc._pages[0], "getTextContent").mockReturnValue(extraction);
+    setDoc(doc);
+    translateDocument.mockResolvedValue(["当前页", "当前页第二段"]);
+    const w = mount(PdfViewer, { props: { src: "asset://paper.pdf", page: 1, translated: true } });
+    await settleFrames();
+    expect(getText).toHaveBeenCalledOnce();
+    await w.setProps({ page: 2 });
+    await flushPromises();
+    finishText({ items: [], styles: {} });
+    await flushPromises();
+    expect(doc._renders.map(({ pageNum }) => pageNum)).toEqual([2]);
+    expect(translateDocument).toHaveBeenCalledOnce();
+    expect(w.get(".mix-zh").text()).toBe("当前页");
+    w.unmount();
+  });
+
+  it("preserves reading position and existing translations on same-page refits", async () => {
+    setDoc(makeFakeDoc(1, PARAGRAPHS));
+    translateDocument.mockResolvedValue(["第一段", "第二段"]);
+    const w = mount(PdfViewer, { props: { src: "asset://paper.pdf", page: 1, scale: 1, translated: true } });
+    await settleFrames();
+    const pane = w.get<HTMLElement>(".mix-pane").element;
+    const canvasWrap = w.get<HTMLElement>(".canvas-wrap").element;
+    pane.scrollTop = 30;
+    canvasWrap.scrollTop = 40;
+    await w.setProps({ scale: 1.5 });
+    await flushPromises();
+    expect(canvasWrap.scrollTop).toBe(60);
+    expect(pane.scrollTop).toBe(30);
+    await w.setProps({ translated: false });
+    await w.setProps({ translated: true });
+    expect(w.findAll(".mix-zh").map((line) => line.text())).toEqual(["第一段", "第二段"]);
+    expect(translateDocument).toHaveBeenCalledTimes(1);
+    w.unmount();
+  });
+
+  it("retries only missing translations and keeps successful paragraphs visible", async () => {
+    setDoc(makeFakeDoc(1, PARAGRAPHS));
+    translateDocument.mockResolvedValueOnce(["第一段", null])
+      .mockRejectedValueOnce(new Error("provider unavailable"))
+      .mockResolvedValueOnce(["第二段"]);
+    const w = mount(PdfViewer, { props: { src: "asset://paper.pdf", page: 1, translated: true } });
+    await settleFrames();
+    expect(w.get(".mix-status").text()).toContain("有 1 段尚未译出");
+    expect(w.get(".mix-zh").text()).toBe("第一段");
+    const retry = () => w.get('[data-action="retry-pdf-translation"]').trigger("click");
+    await retry();
+    await flushPromises();
+    expect(w.get(".mix-zh").text()).toBe("第一段");
+    await retry();
+    await flushPromises();
+    const initialTexts = translateDocument.mock.calls[0][0] as string[];
+    expect(translateDocument.mock.calls.slice(1).map(([texts]) => texts)).toEqual([[initialTexts[1]], [initialTexts[1]]]);
+    expect(w.findAll(".mix-zh").map((line) => line.text())).toEqual(["第一段", "第二段"]);
+    expect(w.find(".mix-status").exists()).toBe(false);
+    w.unmount();
+  });
+
+  it("shows an empty state for a page without extractable text", async () => {
+    setDoc(makeFakeDoc(1));
+    const w = mount(PdfViewer, { props: { src: "asset://scan.pdf", page: 1, translated: true } });
+    await settleFrames();
+    expect(w.get(".mix-status").text()).toBe("这一页没有可提取的文字。");
+    expect(translateDocument).not.toHaveBeenCalled();
     w.unmount();
   });
 
@@ -446,7 +616,15 @@ describe("PdfViewer translation pane splitter", () => {
 
   function mountTranslated() {
     setDoc(makeFakeDoc(1));
-    return mount(PdfViewer, { props: { src: "asset://book.pdf", page: 1, translated: true } });
+    const w = mount(PdfViewer, { props: { src: "asset://book.pdf", page: 1, translated: true } });
+    const body = w.get<HTMLElement>(".pdf-body").element;
+    vi.spyOn(body, "getBoundingClientRect").mockReturnValue({ left: 100 } as DOMRect);
+    Object.defineProperty(body, "clientWidth", { value: 1000, configurable: true });
+    return w;
+  }
+
+  function pointer(target: EventTarget, type: string, clientX: number) {
+    target.dispatchEvent(new PointerEvent(type, { clientX, pointerId: 1, bubbles: true, cancelable: true }));
   }
 
   it("resizes the pane by dragging the splitter and persists the width", async () => {
@@ -456,17 +634,12 @@ describe("PdfViewer translation pane splitter", () => {
     expect(split.exists()).toBe(true);
     const pane = w.find('[data-test="mix-pane"]');
     expect((pane.element as HTMLElement).style.width).toBe("");
-    // deterministic geometry: body box starts at x=100 and is 1000px wide
-    const body = w.find(".pdf-body").element as HTMLElement;
-    vi.spyOn(body, "getBoundingClientRect").mockReturnValue({ left: 100 } as DOMRect);
-    Object.defineProperty(body, "clientWidth", { value: 1000, configurable: true });
-
-    split.trigger("pointerdown", { clientX: 600 });
+    pointer(split.element, "pointerdown", 600);
     // dragging the handle to x=500 gives the pane 1000 - (500 - 100) - 10 = 590px
-    window.dispatchEvent(new MouseEvent("pointermove", { clientX: 500 }));
+    pointer(window, "pointermove", 500);
     await settleFrames(1);
     expect((pane.element as HTMLElement).style.width).toBe("590px");
-    window.dispatchEvent(new MouseEvent("pointerup", { clientX: 500 }));
+    pointer(window, "pointerup", 500);
     await settleFrames(1);
     expect(localStorage.getItem("matrixstudy.pdf-pane-width")).toBe("590");
   });
@@ -475,16 +648,58 @@ describe("PdfViewer translation pane splitter", () => {
     const w = mountTranslated();
     await settleFrames();
     const split = w.find('[data-test="pane-split"]');
-    const body = w.find(".pdf-body").element as HTMLElement;
-    vi.spyOn(body, "getBoundingClientRect").mockReturnValue({ left: 100 } as DOMRect);
-    Object.defineProperty(body, "clientWidth", { value: 1000, configurable: true });
-    split.trigger("pointerdown", { clientX: 900 });
+    pointer(split.element, "pointerdown", 900);
     // handle pushed far right -> pane hits the 300px minimum
-    window.dispatchEvent(new MouseEvent("pointermove", { clientX: 10000 }));
+    pointer(window, "pointermove", 10000);
     await settleFrames(1);
     const pane = w.find('[data-test="mix-pane"]');
     expect((pane.element as HTMLElement).style.width).toBe("300px");
-    window.dispatchEvent(new MouseEvent("pointerup", { clientX: 0 }));
+    pointer(window, "pointerup", 10000);
+  });
+
+  it("collapses at the left edge and restores the saved width via the visible control", async () => {
+    localStorage.setItem("matrixstudy.pdf-pane-width", "520");
+    const w = mountTranslated();
+    await settleFrames();
+    const split = w.get('[data-test="pane-split"]').element;
+    pointer(split, "pointerdown", 570);
+    pointer(window, "pointermove", 120);
+    pointer(window, "pointerup", 120);
+    await flushPromises();
+
+    expect(w.get(".pdf-body").classes()).toContain("source-hidden");
+    expect(w.get<HTMLElement>(".canvas-wrap").element.style.display).toBe("none");
+    expect(localStorage.getItem("matrixstudy.pdf-pane-width")).toBe("520");
+
+    await w.get(".source-restore").trigger("click");
+    expect(w.get<HTMLElement>(".canvas-wrap").element.style.display).not.toBe("none");
+    expect(w.get<HTMLElement>(".mix-pane").element.style.width).toBe("520px");
+    w.unmount();
+  });
+
+  it("reopens the original by dragging the same handle right or entering box selection", async () => {
+    const w = mountTranslated();
+    await settleFrames();
+    const split = w.get('[data-test="pane-split"]').element;
+    pointer(split, "pointerdown", 700);
+    pointer(window, "pointermove", 100);
+    pointer(window, "pointerup", 100);
+    await flushPromises();
+
+    pointer(split, "pointerdown", 105);
+    pointer(window, "pointermove", 420);
+    pointer(window, "pointerup", 420);
+    await flushPromises();
+    expect(w.get(".pdf-body").classes()).not.toContain("source-hidden");
+    expect(w.get<HTMLElement>(".mix-pane").element.style.width).toBe("670px");
+
+    pointer(split, "pointerdown", 420);
+    pointer(window, "pointermove", 105);
+    pointer(window, "pointerup", 105);
+    await flushPromises();
+    await w.setProps({ selectionMode: true });
+    expect(w.get(".pdf-body").classes()).not.toContain("source-hidden");
+    w.unmount();
   });
 
   it("restores the persisted width on mount and drops it on double click", async () => {

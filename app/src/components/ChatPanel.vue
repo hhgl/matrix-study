@@ -5,16 +5,19 @@
 
 import { ref, computed, onMounted, nextTick, watch } from "vue";
 import { useChatStore } from "../stores/chat";
+import { useIndexStore } from "../stores/index";
 import { renderMarkdown } from "../lib/renderMarkdown";
 import { formatClock } from "../lib/formatClock";
 import type { Citation } from "../api";
 
 const chat = useChatStore();
+const indexStore = useIndexStore();
 // Cited passages are jumped to by the parent (it owns video/PDF loading).
-const props = defineProps<{ fullscreen?: boolean }>();
+const props = defineProps<{ fullscreen?: boolean; canInsertNote?: boolean }>();
 defineEmits<{
   (e: "jump", citation: Citation): void;
   (e: "toggle-fullscreen"): void;
+  (e: "insert-note", question: string, answer: string, citations: Citation[], truncated: boolean): void;
 }>();
 
 // Composer text lives in the store so other panes can prefill a question
@@ -100,6 +103,7 @@ watch(
         清空
       </button>
       <span class="head-spacer" />
+      <slot name="header-actions" />
       <button
         type="button"
         class="fullscreen-btn"
@@ -122,7 +126,12 @@ watch(
 
     <div ref="listRef" class="chat-messages" data-role="messages">
       <div v-if="!chat.messages.length" class="chat-hint">
-        暂停视频后在这里提问。问题会自动附带当前播放位置前后约 2 分钟的讲课转写作为上下文。也可以在 PDF 上「框选截图」把题图附在问题里。
+        <template v-if="(indexStore.index?.episodes.length ?? 0) > 0 || !indexStore.loaded">
+          暂停视频后在这里提问。问题会自动附带当前播放位置前后约 2 分钟的讲课转写作为上下文。也可以在 PDF 上「框选截图」把题图附在问题里。
+        </template>
+        <template v-else>
+          在这里提问。这一课程没有视频，问题不会附带视频转写；可以在 PDF 上「框选截图」把题目或段落附在问题里。
+        </template>
       </div>
       <div
         v-for="(m, i) in chat.messages"
@@ -169,6 +178,12 @@ watch(
         >
           ⚠ 回答因达到输出长度上限被截断，可能不完整。
         </div>
+        <button
+          v-if="props.canInsertNote && m.role === 'assistant' && m.text.trim() && !(chat.streaming && i === chat.messages.length - 1)"
+          type="button"
+          class="insert-note"
+          @click="$emit('insert-note', chat.messages[i - 1]?.role === 'user' ? chat.messages[i - 1].text : '', m.text, m.citations ?? [], !!m.truncated)"
+        >插入笔记</button>
         <span
           v-if="chat.streaming && i === chat.messages.length - 1 && m.role === 'assistant'"
           class="caret"
@@ -252,6 +267,7 @@ watch(
 }
 
 .chat-head {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -310,23 +326,27 @@ watch(
 }
 .bubble.user {
   align-self: flex-end;
-  background: rgba(106, 166, 255, 0.18);
+  background: var(--accent-soft);
   color: var(--text);
 }
+.bubble.assistant,
+.bubble.error {
+  max-width: none;
+  align-self: stretch;
+}
 .bubble.assistant {
-  align-self: flex-start;
-  background: #33343b;
+  background: var(--bg-elev);
   color: var(--text);
 }
 .bubble.error {
-  align-self: stretch;
-  background: rgba(170, 40, 40, 0.25);
-  color: #ffb4b4;
+  background: var(--danger-soft);
+  color: var(--danger);
 }
+.insert-note { margin-top: 8px; }
 .truncated-note {
   margin-top: 6px;
   font-size: 11px;
-  color: #ffd76a;
+  color: var(--warning);
   opacity: 0.9;
 }
 .who {
@@ -362,12 +382,12 @@ watch(
 .bubble.assistant .text.md :deep(code) {
   font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
   font-size: 12px;
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--bg-hover);
   padding: 1px 5px;
   border-radius: 4px;
 }
 .bubble.assistant .text.md :deep(pre) {
-  background: #1a1a1f;
+  background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 8px 10px;
@@ -407,7 +427,7 @@ watch(
 textarea {
   flex: 1;
   resize: none;
-  background: #1a1a1f;
+  background: var(--panel);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -423,7 +443,7 @@ textarea:focus {
 .chat-input button {
   align-self: stretch;
   background: var(--accent);
-  color: #0e1320;
+  color: var(--on-accent);
   border: none;
   border-radius: 6px;
   padding: 0 16px;
@@ -441,7 +461,7 @@ textarea:focus {
   gap: 8px;
   padding: 6px 12px;
   border-top: 1px solid var(--border);
-  background: #1a1a1f;
+  background: var(--panel);
 }
 .pending-image {
   position: relative;
@@ -479,7 +499,7 @@ textarea:focus {
 .switch-notice {
   padding: 6px 12px;
   background: rgba(255, 215, 106, 0.18);
-  color: #ffd76a;
+  color: var(--warning);
   font-size: 12px;
   border-bottom: 1px solid var(--border);
   animation: fadeout 3s ease-out forwards;

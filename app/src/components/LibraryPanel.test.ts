@@ -82,6 +82,14 @@ describe("LibraryPanel", () => {
     expect(active.text()).toContain("16 集 · 字幕 17 · 教材 ✓");
   });
 
+  it("finds a protocol by its undotted number", async () => {
+    await useCoursesStore().load();
+    const w = mountPanel({ focus: "spec" });
+    await w.get('[data-role="library-filter"]').setValue("38331");
+    expect(w.get('[data-course-id="spec-38-331"]').text()).toContain("38.331");
+    w.unmount();
+  });
+
   it("the papers column lists papers only, newest import first", async () => {
     const store = useCoursesStore();
     await store.load();
@@ -214,14 +222,12 @@ describe("LibraryPanel", () => {
     const item = w.find('[data-kind="spec"]');
     expect(item.text()).toContain("3GPP TS 38.331");
     expect(item.text()).toContain("676 节 · 协议 ✓");
-    expect(w.find('[data-action="library-add-spec"]').text()).toContain("添加协议");
+    expect(w.find('[data-action="library-add-spec"]').text()).toContain("查找并导入协议");
     expect(w.find('[data-action="library-add-course"]').exists()).toBe(false);
     expect(w.find('[data-action="library-add-paper"]').exists()).toBe(false);
-    expect(w.find('[data-action="library-discover"]').text()).toContain("探索 3GPP");
+    expect(w.find('[data-action="library-discover"]').exists()).toBe(false);
     await w.find('[data-action="library-add-spec"]').trigger("click");
-    await w.find('[data-action="library-discover"]').trigger("click");
     expect(w.emitted("add-spec")).toHaveLength(1);
-    expect(w.emitted("discover-spec")).toHaveLength(1);
     // courses and papers columns must not show the spec
     w.unmount();
     const courses = mountPanel({ focus: "course" });

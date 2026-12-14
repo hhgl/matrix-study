@@ -7,6 +7,7 @@
 import { ref, watch, onMounted, onBeforeUnmount } from "vue";
 import { trace, reportError } from "../lib/frontendLog";
 import { captureVideoFrame } from "../lib/captureVideoFrame";
+import { isOnlineVideo } from "../lib/videoSource";
 
 const props = defineProps<{
   src: string;
@@ -115,10 +116,10 @@ onBeforeUnmount(() => {
   <div class="video-player">
     <video
       ref="videoRef"
+      :crossorigin="isOnlineVideo(src) ? undefined : 'anonymous'"
       :src="src"
       controls
       playsinline
-      crossorigin="anonymous"
       preload="metadata"
       @timeupdate="onTimeUpdate"
       @loadedmetadata="onLoadedMetadata"

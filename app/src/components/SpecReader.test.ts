@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import SpecReader from "./SpecReader.vue";
+import type { TranslatedLine } from "../api";
 
 const specHtml = vi.fn();
 const resolveAsset = vi.fn();
 const translateDocument = vi.fn();
-const onTranslatedLine = vi.fn();
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return {
@@ -13,7 +13,6 @@ vi.mock("../api", async (importOriginal) => {
     specHtml: (...a: unknown[]) => specHtml(...a),
     resolveAsset: (...a: unknown[]) => resolveAsset(...a),
     translateDocument: (...a: unknown[]) => translateDocument(...a),
-    onTranslatedLine: (...a: unknown[]) => onTranslatedLine(...a),
   };
 });
 
@@ -44,7 +43,6 @@ describe("SpecReader", () => {
     Element.prototype.scrollIntoView = vi.fn();
     localStorage.removeItem("matrixstudy.spec.translate");
     translateDocument.mockReset();
-    onTranslatedLine.mockReset().mockResolvedValue(() => undefined);
   });
 
   it("points the extracted pictures at the asset protocol", async () => {
@@ -107,6 +105,25 @@ describe("SpecReader", () => {
     expect(specHtml).toHaveBeenCalledTimes(1);
   });
 
+  it("matches a clause number without jumping to a version banner or a longer number", async () => {
+    specHtml.mockResolvedValue(`
+      <h1 id="cover">3GPP TS 38.331</h1><h1 id="contents">Contents</h1>
+      <h2 id="other">30 Another clause</h2><h1 id="definitions">3 Definitions</h1>`);
+    const w = mountReader({ anchor: "3" });
+    await flushPromises();
+    expect(w.get("#definitions").classes()).toContain("flash");
+    expect(w.get("#cover").classes()).not.toContain("flash");
+  });
+
+  it("follows a printed directory link on the first click", async () => {
+    const w = mountReader();
+    await flushPromises();
+    await w.get('.toc a[href="#scope"]').trigger("click");
+    await flushPromises();
+    expect(w.get("#scope").classes()).toContain("flash");
+    expect(w.emitted("navigate")?.[0]).toEqual(["1 Scope"]);
+  });
+
   it("matches an unnumbered heading by its title (annex, front matter)", async () => {
     const w = mountReader({ anchor: "Annex A (informative): Guidelines" });
     await flushPromises();
@@ -133,15 +150,10 @@ describe("SpecReader", () => {
   });
 
   it("streams each translated line under its paragraph as it arrives", async () => {
-    let emit: ((line: { index: number; text: string }) => void) | null = null;
-    onTranslatedLine.mockImplementation(async (handler: (line: { index: number; text: string }) => void) => {
-      emit = handler;
-      return () => undefined;
-    });
-    translateDocument.mockImplementation(async (_texts: string[]) => {
+    translateDocument.mockImplementation(async (_texts: string[], onLine: (line: TranslatedLine) => void) => {
       // the model finished line 1 first; line 0 comes later
-      emit?.({ index: 1, text: "架构。" });
-      emit?.({ index: 0, text: "本文件规定了 NR RRC 协议。" });
+      onLine({ index: 1, text: "架构。" });
+      onLine({ index: 0, text: "本文件规定了 NR RRC 协议。" });
       return ["本文件规定了 NR RRC 协议。", "架构。"];
     });
     const w = mountReader();

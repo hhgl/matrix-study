@@ -1,10 +1,5 @@
 <script setup lang="ts">
-// The narrow icon rail on the far left (alphaXiv style). Three entries, each
-// opening its own column: 论文 shows the papers column, 协议 the 3GPP specs
-// column, 课程 the courses column — the kinds never share a list. Whether a click opens or folds
-// the column is App's call (it owns the state); this component only reports
-// which item was pressed. The full-page arXiv 探索 (reached from the papers
-// column) also lights up 论文, since that is where it belongs.
+// App owns the open state of the library columns and the topic library.
 import { computed } from "vue";
 import type { LibraryFocus } from "./LibraryPanel.vue";
 
@@ -17,9 +12,14 @@ const props = defineProps<{
   libraryOpen: boolean;
   /** Which column that is. */
   libraryFocus: LibraryFocus;
+  topicLibraryOpen?: boolean;
+  researchOpen?: boolean;
 }>();
 const emit = defineEmits<{
   (event: "library", focus: LibraryFocus): void;
+  (event: "open-topic-library"): void;
+  (event: "open-research"): void;
+  (event: "open-settings"): void;
 }>();
 
 const ITEMS = [
@@ -31,6 +31,7 @@ type ItemId = LibraryFocus;
 
 /** One rail item counts as active at a time, so the user always knows where they are. */
 const active = computed<ItemId | null>(() => {
+  if (props.topicLibraryOpen || props.researchOpen) return null;
   if (props.papersPage) return props.discoverSource === "spec" ? "spec" : "paper";
   if (props.libraryOpen) return props.libraryFocus;
   return null;
@@ -59,6 +60,29 @@ function click(id: ItemId) {
       <span class="glyph" aria-hidden="true">{{ item.glyph }}</span>
       <span class="label">{{ item.label }}</span>
     </button>
+    <button
+      type="button"
+      class="item topic-library"
+      :class="{ on: topicLibraryOpen }"
+      title="专题文献库"
+      :aria-current="topicLibraryOpen ? 'page' : undefined"
+      data-rail="topic-library"
+      @click="emit('open-topic-library')"
+    >
+      <span class="glyph" aria-hidden="true">🗂</span>
+      <span class="label">专题文献库</span>
+    </button>
+    <button type="button" class="item" :class="{ on: researchOpen }"
+      title="研究助手" :aria-current="researchOpen ? 'page' : undefined"
+      data-rail="research" @click="emit('open-research')">
+      <span class="glyph" aria-hidden="true">🔎</span>
+      <span class="label">研究助手</span>
+    </button>
+    <button type="button" class="item rail-settings" title="设置" aria-haspopup="dialog"
+      @click="emit('open-settings')">
+      <span class="glyph" aria-hidden="true">⚙</span>
+      <span class="label">设置</span>
+    </button>
   </nav>
 </template>
 
@@ -74,6 +98,7 @@ function click(id: ItemId) {
   border-right: 1px solid var(--line);
   background: var(--panel);
 }
+.rail-settings { margin-top: auto; }
 .logo {
   display: inline-flex;
   align-items: center;
@@ -83,7 +108,7 @@ function click(id: ItemId) {
   margin-bottom: 10px;
   border-radius: 10px;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   font-weight: 700;
   font-size: 16px;
 }
@@ -112,6 +137,7 @@ function click(id: ItemId) {
   font-size: 18px;
   line-height: 1;
 }
+.topic-library .label { font-size: 10px; white-space: nowrap; }
 .label {
   font-size: 11px;
   line-height: 1;

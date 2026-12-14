@@ -2,7 +2,7 @@
 // Root layout: left index tree, middle PDF viewer, right video player. The
 // chat pane is a placeholder for the next iteration (streaming + screenshots).
 
-import { ref, computed, watch, onMounted, onBeforeUnmount } from "vue";
+import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from "vue";
 import { useIndexStore } from "./stores/index";
 import { useLinkageStore } from "./stores/linkage";
 import { useChatStore } from "./stores/chat";
@@ -13,6 +13,7 @@ import { useFormulasStore } from "./stores/formulas";
 import { useSplitLayout } from "./composables/useSplitLayout";
 import IndexTree from "./components/IndexTree.vue";
 import PdfViewer from "./components/PdfViewer.vue";
+import TextbookNotes from "./components/TextbookNotes.vue";
 import VideoPlayer from "./components/VideoPlayer.vue";
 import ChatPanel from "./components/ChatPanel.vue";
 import DerivationPanel from "./components/DerivationPanel.vue";
@@ -21,7 +22,7 @@ import NotesPanel from "./components/NotesPanel.vue";
 import FormulaPanel from "./components/FormulaPanel.vue";
 import Divider from "./components/Divider.vue";
 import EpisodePicker from "./components/EpisodePicker.vue";
-import { paperInsights, annotateText } from "./api";
+import { paperInsights, annotateText, importNotebookPaper, loadIndex, type PaperNotebook } from "./api";
 import { looksChinese } from "./lib/textDetect";
 import type { Citation, Course, Derivation, PaperSummary, FormulaExplanation, FormulaLevel } from "./api";
 import ModelPicker from "./components/ModelPicker.vue";
@@ -29,13 +30,17 @@ import AddCourseDialog from "./components/AddCourseDialog.vue";
 import DiscoverView from "./components/DiscoverView.vue";
 import LibraryPanel, { type LibraryFocus } from "./components/LibraryPanel.vue";
 import SpecReader from "./components/SpecReader.vue";
+import ResearchAssistant from "./components/ResearchAssistant.vue";
+import PaperNotebooks from "./components/PaperNotebooks.vue";
+import { specSectionAnchor } from "./lib/specLayout";
 import SideRail from "./components/SideRail.vue";
 import SettingsPanel from "./components/SettingsPanel.vue";
+import { applyColorTheme, readColorTheme } from "./lib/colorTheme";
 import SubtitlePanel from "./components/SubtitlePanel.vue";
 import { loadTranscriptLines, type SubtitleLine } from "./api";
 import { subtitleRowHeight } from "./lib/subtitles";
 import { textActionPrompt, type TextAction } from "./lib/paperPrompts";
-import type { SectionLocation } from "./lib/segmentQuery";
+import type { Section, SectionLocation } from "./lib/segmentQuery";
 import { nearestVideoLocation } from "./lib/segmentQuery";
 import { resolveAsset, onAutoChapters, autoChapters, dubEpisode, listDubbed, onDubProgress, type AutoChaptersEvent, type DubProgress } from "./api";
 import { textbookLabel, textbookList } from "./lib/textbooks";
@@ -129,17 +134,77 @@ const textbookPages = new Map<string, number>();
 const videoSrc = ref("");
 const videoElKey = ref(0); // forces the <video> element to reload on episode change
 const settingsOpen = ref(false);
+const colorTheme = ref(readColorTheme());
+watch(colorTheme, applyColorTheme, { immediate: true, flush: "sync" });
 const courseDialogOpen = ref(false);
 /**
- * What fills the workspace: the three-pane reader, or the「论文」page — arXiv
- * 探索 and the papers already imported live on the same page. The reader is
- * only hidden (v-show), so video / PDF / scroll state survive.
+ * The reader stays mounted when discovery or the topic library is open.
  */
-const mainView = ref<"reader" | "papers">("reader");
+const mainView = ref<"reader" | "papers" | "topics" | "research">("reader");
 const onPapers = computed(() => mainView.value === "papers");
+const onTopics = computed(() => mainView.value === "topics");
+const onResearch = computed(() => mainView.value === "research");
+const researchRef = ref<InstanceType<typeof ResearchAssistant>>();
+function openResearch(sourceIds?: string[], notebookId?: string, question?: string) {
+  mainView.value = "research";
+  if (sourceIds) researchRef.value?.setSources(sourceIds, notebookId, question);
+}
 /** Which catalogue the 探索 page opens on; each library column sends the user to its own one. */
 const discoverSource = ref<"arxiv" | "spec" | "bilibili">("arxiv");
+const selectedNotebookId = ref("");
+const discoverNotebookId = ref("");
+const notebookUpdate = ref<PaperNotebook>();
+const importingNotebooks = ref<string[]>([]);
+const notebookImportErrors = ref<Record<string, string>>({});
+const notebookJobs = new Map<string, Set<string>>();
+
+function discoverForNotebook(id: string) {
+  openPapers("arxiv");
+  discoverNotebookId.value = id;
+}
+
+function closeDiscovery() {
+  if (discoverNotebookId.value) mainView.value = "topics";
+  else closePapers();
+  discoverNotebookId.value = "";
+}
+
+function onNotebookQueued(notebook: PaperNotebook, paperIds: string[]) {
+  selectedNotebookId.value = notebook.id;
+  notebookUpdate.value = notebook;
+  discoverNotebookId.value = "";
+  mainView.value = "topics";
+  void runNotebookImports(notebook.id, paperIds);
+}
+
+async function runNotebookImports(id: string, paperIds: string[]) {
+  const existing = notebookJobs.get(id);
+  if (existing) {
+    for (const paperId of paperIds) existing.add(paperId);
+    return;
+  }
+  const pending = new Set(paperIds);
+  notebookJobs.set(id, pending);
+  importingNotebooks.value = [...importingNotebooks.value, id];
+  notebookImportErrors.value[id] = "";
+  try {
+    for (const arxivId of pending) {
+      try {
+        const notebook = await importNotebookPaper(id, arxivId);
+        notebookUpdate.value = notebook;
+        await courses.load();
+      } catch (cause) {
+        notebookImportErrors.value[id] = String(cause);
+      }
+    }
+  } finally {
+    notebookJobs.delete(id);
+    importingNotebooks.value = importingNotebooks.value.filter(item => item !== id);
+  }
+}
+
 function openPapers(source: "arxiv" | "spec" | "bilibili" = "arxiv") {
+  discoverNotebookId.value = "";
   discoverSource.value = source;
   mainView.value = "papers";
   chatFullscreen.value = false;
@@ -149,17 +214,15 @@ function closePapers() {
 }
 /** A paper imported on the papers page becomes the active course; show it in the reader. */
 async function onPaperImported(course: Course) {
-  await onCourseAdded(course);
+  if (!await onCourseAdded(course)) return;
+  if (course.kind === "spec") {
+    libraryFocus.value = "spec";
+    libraryOpen.value = true;
+  }
   closePapers();
 }
 
-/**
- * The library column next to the rail (alphaXiv-style). It has two faces —
- * courses and papers — chosen by the rail item that opened it, so the two
- * kinds never share one list. The open/fold state and the focus survive a
- * restart. Opening it always returns from the full-page arXiv 探索 to the
- * reader; the papers column has its own button to go there.
- */
+// Remember the open library column and the last document read in each category.
 const LIBRARY_KEY = "matrixstudy.library.open";
 const LIBRARY_FOCUS_KEY = "matrixstudy.library.focus";
 const libraryOpen = ref(localStorage.getItem(LIBRARY_KEY) !== "0");
@@ -170,21 +233,49 @@ const libraryFocus = ref<LibraryFocus>(
 );
 watch(libraryOpen, (open) => localStorage.setItem(LIBRARY_KEY, open ? "1" : "0"));
 watch(libraryFocus, (focus) => localStorage.setItem(LIBRARY_FOCUS_KEY, focus));
+function courseCategory(course: Course): LibraryFocus {
+  return course.kind === "paper" || course.kind === "spec" ? course.kind : "course";
+}
+
+const lastRead: Partial<Record<LibraryFocus, string>> = {};
+const emptyLibrary = ref<LibraryFocus>();
+const emptyLibraryText: Record<LibraryFocus, string> = {
+  spec: "还没有协议，可从左侧探索 3GPP 并导入。",
+  course: "还没有课程，可从左侧添加课程。",
+  paper: "还没有论文，可从左侧探索 arXiv 并导入。",
+};
+watch(() => courses.active, (course) => {
+  if (course) lastRead[courseCategory(course)] = course.id;
+}, { immediate: true });
+
+let libraryRequest = 0;
+let readerSwitch = Promise.resolve();
 function toggleLibrary(focus: LibraryFocus) {
-  if (onPapers.value) {
-    // coming back from the papers page: show the reader with the column open
-    closePapers();
-    libraryFocus.value = focus;
-    libraryOpen.value = true;
-    return;
-  }
-  if (libraryOpen.value && libraryFocus.value === focus) {
-    // clicking the same rail item again folds the column
+  const active = courses.active;
+  const alreadyOnCategory = active && courseCategory(active) === focus && !emptyLibrary.value;
+  if (mainView.value === "reader" && libraryOpen.value && libraryFocus.value === focus && alreadyOnCategory) {
     libraryOpen.value = false;
     return;
   }
+  closePapers();
   libraryFocus.value = focus;
   libraryOpen.value = true;
+  const request = ++libraryRequest;
+  readerSwitch = readerSwitch.then(async () => {
+    if (request !== libraryRequest || mainView.value !== "reader") return;
+    const matching = courses.courses.filter(course => courseCategory(course) === focus);
+    const next = matching.find(course => course.id === courses.activeCourseId)
+      ?? matching.find(course => course.id === lastRead[focus])
+      ?? (focus === "course" ? matching[0] : matching[matching.length - 1]);
+    emptyLibrary.value = next ? undefined : focus;
+    if (!next || next.id === courses.activeCourseId) return;
+    try {
+      await courses.switchTo(next.id);
+      await onCourseSwitched();
+    } catch (cause) {
+      loadError.value = String(cause);
+    }
+  });
 }
 
 /** Which form the dialog shows first: a course (video) or a paper (arXiv). */
@@ -263,6 +354,8 @@ if (typeof window !== "undefined") {
 // overlay; the captured rectangle is converted to PNG and attached to the
 // chat pending images queue.
 const selectionMode = ref(false);
+const noteCapture = ref(false);
+const textbookNotes = ref<InstanceType<typeof TextbookNotes> | null>(null);
 const pdfViewerRef = ref<InstanceType<typeof PdfViewer> | null>(null);
 /** How the PDF is sized in its column: fill the width, or shrink a whole page into view. */
 const PDF_FIT_KEY = "matrixstudy.pdf.fit";
@@ -290,9 +383,21 @@ async function onPdfSelect(rect: Rect) {
     },
   );
   trace(`onPdfSelect crop=${JSON.stringify(crop)} dpr=${dpr}`);
+  const noteTarget = noteCapture.value ? textbookNotes.value : null;
+  const page = Math.max(1, linkage.pdfPage);
+  const reference = noteTarget ? textbookReference(page) : "";
   try {
     const blob = await cropCanvasToPng(canvas, crop);
     const dataBase64 = await blobToBase64(blob);
+    if (noteTarget) {
+      if (textbookNotes.value !== noteTarget || !noteCapture.value) return;
+      noteTarget.appendScreenshot(dataBase64, page, reference);
+      if (textbookNotes.value === noteTarget && noteCapture.value) {
+        exitCropModes();
+        centerTab.value = "textbook-notes";
+      }
+      return;
+    }
     if (formulaMode.value) {
       trace(`box-select captured ${crop.sw}x${crop.sh}px, explaining formula`);
       selectionMode.value = false;
@@ -352,21 +457,30 @@ async function captureVideoFrame() {
 // Middle-pane tabs: the textbook and the derivations read from captured
 // frames. Both stay mounted (v-show) so switching back does not reload the
 // PDF or lose scroll state.
-const centerTab = ref<"pdf" | "derivations" | "insights" | "formulas" | "notes">("pdf");
+const centerTab = ref<"pdf" | "derivations" | "insights" | "formulas" | "notes" | "textbook-notes">("pdf");
 
 /// Papers have no video pane: the center column takes the whole width.
 const isPaper = computed(() => (courses.active?.kind ?? "") === "paper");
+const paperSection = ref<Section | null>(null);
+let paperSectionPage = 0;
 /** A 3GPP spec course: read as HTML, no PDF, no video. */
 const isSpec = computed(() => (courses.active?.kind ?? "") === "spec");
 /** Whether the center pane shows a document reader (PDF or spec HTML). */
 const isDocument = computed(() => isPaper.value || isSpec.value);
+/** Textbook-only courses have no episodes: read the PDF full width too. */
+const hasEpisodes = computed(() => (indexStore.index?.episodes.length ?? 0) > 0);
+const docMode = computed(
+  () => isDocument.value || (indexStore.loaded && !hasEpisodes.value),
+);
 /** Clause the spec reader should scroll to; set from the tree. */
 const specAnchor = ref<string | null>(null);
 const specReaderRef = ref<InstanceType<typeof SpecReader> | null>(null);
 /** History of clauses visited in the spec, so 上一处 can step back. */
 const specHistory = ref<string[]>([]);
 const specAnchorPage = computed(() => {
-  const section = specAnchor.value ? indexStore.sectionByNumber(specAnchor.value) : undefined;
+  const anchor = specAnchor.value;
+  const section = anchor ? indexStore.sectionsFlat.find((row) => specSectionAnchor(row) === anchor)
+    ?? indexStore.sectionByNumber(anchor) : undefined;
   return section && section.pdfPage > 0 ? section.pdfPage : null;
 });
 const specCanGoBack = computed(() => specHistory.value.length > 1);
@@ -374,8 +488,10 @@ const specCanGoBack = computed(() => specHistory.value.length > 1);
 function goSpecClause(anchor: string) {
   const wanted = anchor.trim();
   if (!wanted) return;
+  centerTab.value = "pdf";
   if (specHistory.value[specHistory.value.length - 1] !== wanted) specHistory.value.push(wanted);
-  specAnchor.value = wanted;
+  if (specAnchor.value === wanted) void specReaderRef.value?.scrollTo(wanted);
+  else specAnchor.value = wanted;
 }
 function specGoBack() {
   if (specHistory.value.length <= 1) return;
@@ -652,13 +768,11 @@ async function loadFormulas() {
   await formulas.load(courseId);
 }
 
-watch(isSpec, (spec) => {
-  if (spec) {
+watch(() => isSpec.value ? courses.active?.id : null, (specId) => {
+  if (specId) {
     centerTab.value = "pdf";
-    specHistory.value = [];
-    // open on the first numbered clause of the spec
-    const first = indexStore.index?.chapters.find((c) => c.number)?.sections[0];
-    specAnchor.value = first ? `${first.number} ${first.title}`.trim() : null;
+    specHistory.value = ["1"];
+    specAnchor.value = "1";
   } else {
     specAnchor.value = null;
     specHistory.value = [];
@@ -676,6 +790,42 @@ watch(isPaper, (paper) => {
 });
 // Fullscreen chat hides the three panes and lets the Q&A area take the window.
 const chatFullscreen = ref(false);
+const CHAT_POSITION_KEY = "matrixstudy.course-chat.position";
+const savedChatPosition = localStorage.getItem(CHAT_POSITION_KEY);
+const chatPosition = ref(savedChatPosition === "left" || savedChatPosition === "right" ? savedChatPosition : "bottom");
+watch(chatPosition, (position) => localStorage.setItem(CHAT_POSITION_KEY, position));
+const CHAT_WIDTH_KEY = "matrixstudy.course-chat.width";
+const chatWidth = ref(Number(localStorage.getItem(CHAT_WIDTH_KEY)) || 380);
+watch(chatWidth, (width) => localStorage.setItem(CHAT_WIDTH_KEY, String(width)));
+let chatResize: { pointer: number; x: number; width: number } | undefined;
+
+function startChatResize(event: PointerEvent) {
+  if (event.button !== 0) return;
+  const handle = event.currentTarget as HTMLElement;
+  chatResize = { pointer: event.pointerId, x: event.clientX, width: handle.parentElement!.offsetWidth };
+  handle.setPointerCapture(event.pointerId);
+  event.preventDefault();
+}
+
+function setChatWidth(width: number) {
+  const workspaceWidth = workspaceRef.value?.clientWidth ?? window.innerWidth;
+  chatWidth.value = Math.round(Math.min(Math.max(280, workspaceWidth * 0.55), Math.max(280, width)));
+}
+
+function moveChatResize(event: PointerEvent) {
+  if (!chatResize || event.pointerId !== chatResize.pointer) return;
+  const direction = chatPosition.value === "left" ? 1 : -1;
+  setChatWidth(chatResize.width + direction * (event.clientX - chatResize.x));
+}
+
+function resizeChatWithKey(event: KeyboardEvent) {
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  const handle = event.currentTarget as HTMLElement;
+  const direction = chatPosition.value === "left" ? 1 : -1;
+  setChatWidth(handle.parentElement!.offsetWidth + direction * (event.key === "ArrowRight" ? 24 : -24));
+  event.preventDefault();
+}
+
 
 function toggleChatFullscreen() {
   chatFullscreen.value = !chatFullscreen.value;
@@ -881,6 +1031,7 @@ function toggleSelectionMode() {
 
 /** Leave every crop mode (formula / figure / plain box-select) and hide the overlay. */
 function exitCropModes() {
+  noteCapture.value = false;
   formulaMode.value = false;
   figureMode.value = false;
   selectionMode.value = false;
@@ -904,6 +1055,10 @@ const currentEpisode = computed(() =>
 // 中文配音：把当前这一讲的英文讲稿翻成中文，用 DeepSeek TTS 合成音轨后
 // 与视频合并。完成后直接把视频源切换成配音版。
 const dubJob = ref<DubProgress | null>(null);
+const currentDubJob = computed(() => {
+  const job = dubJob.value;
+  return job?.courseId === courses.active?.id && job?.episodeId === linkage.currentEpisodeId ? job : null;
+});
 /** 已经生成过配音的讲次；点开即用，绝不重新合成。 */
 const dubbedEpisodes = ref<string[]>([]);
 /** 当前是否播放配音版（用户可切回原声）。 */
@@ -914,9 +1069,10 @@ const currentHasDub = computed(
 const playingDub = computed(() => preferDub.value && currentHasDub.value);
 let stopDubProgress: (() => void) | undefined;
 const dubLabel = computed(() => {
-  const job = dubJob.value;
-  if (!job) return currentHasDub.value ? (playingDub.value ? "中文配音版" : "原声") : "";
-  if (job.state === "failed") return "配音失败";
+  const job = currentDubJob.value;
+  if (!job || job.state === "failed") {
+    return currentHasDub.value ? (playingDub.value ? "中文配音版" : "原声") : "中文配音";
+  }
   if (job.state === "done") return "配音完成";
   return job.total ? `配音 ${job.done ?? 0}/${job.total}` : "配音准备中…";
 });
@@ -924,49 +1080,54 @@ const dubLabel = computed(() => {
 async function dubCurrentEpisode(event?: MouseEvent) {
   const courseId = courses.active?.id;
   const episodeId = linkage.currentEpisodeId;
-  if (!courseId || !episodeId) return;
+  if (!courseId || !episodeId || dubJob.value?.state === "running") return;
   const force = !!event?.shiftKey;
-  // 已经生成过：只在原声 / 配音之间切换，不花一分钱。
-  if (!force && dubbedEpisodes.value.includes(episodeId)) {
-    preferDub.value = !preferDub.value;
-    await applyCurrentEpisodeSource();
-    return;
-  }
-  dubJob.value = { courseId, episodeId, state: "running" };
+  const scope = { courseId, episodeId };
+  const previousPreference = preferDub.value;
+  dubJob.value = { ...scope, state: "running" };
   try {
+    if (!force && dubbedEpisodes.value.includes(episodeId)) {
+      const episode = currentEpisode.value;
+      if (episode) {
+        const file = previousPreference ? episode.videoFile : `dubbed/${episodeId}_zh.mp4`;
+        const url = await resolveAsset("video", file);
+        if (courses.active?.id !== courseId) return;
+        if (linkage.currentEpisodeId === episodeId) {
+          preferDub.value = !previousPreference;
+          videoSrc.value = url;
+          videoElKey.value++;
+        }
+      }
+      dubJob.value = null;
+      return;
+    }
     const file = await dubEpisode(courseId, episodeId, undefined, force);
+    if (courses.active?.id !== courseId) return;
     trace(`dubbed audio ready: ${file}`);
     if (!dubbedEpisodes.value.includes(episodeId)) {
       dubbedEpisodes.value = [...dubbedEpisodes.value, episodeId].sort();
     }
-    preferDub.value = true;
     if (linkage.currentEpisodeId === episodeId) {
-      videoSrc.value = await resolveAsset("video", file);
-      videoElKey.value++;
+      const url = await resolveAsset("video", file);
+      if (courses.active?.id !== courseId) return;
+      if (linkage.currentEpisodeId === episodeId) {
+        videoSrc.value = url;
+        videoElKey.value++;
+        preferDub.value = true;
+      }
     }
+    handleDubProgress({ ...scope, state: "done" });
   } catch (e) {
-    dubJob.value = null;
-    reportError("video", `dub failed: ${e instanceof Error ? e.message : String(e)}`);
+    if (courses.active?.id !== courseId) return;
+    preferDub.value = previousPreference;
+    handleDubProgress({ ...scope, state: "failed", detail: e instanceof Error ? e.message : String(e) });
   }
-}
-
-/** 按「是否已有配音 + 用户选择」决定当前讲的视频源（原声或配音版）。 */
-async function applyCurrentEpisodeSource() {
-  const ep = currentEpisode.value;
-  if (!ep) return;
-  const useDub = preferDub.value && dubbedEpisodes.value.includes(ep.id);
-  const file = useDub ? `dubbed/${ep.id}_zh.mp4` : ep.videoFile;
-  videoSrc.value = await resolveAsset("video", file);
-  videoElKey.value++;
 }
 
 function handleDubProgress(event: DubProgress) {
-  if (event.courseId !== courses.active?.id) return;
+  if (event.courseId !== courses.active?.id || dubJob.value?.episodeId !== event.episodeId) return;
   dubJob.value = event;
-  if (event.state === "failed") {
-    reportError("video", `dub failed: ${event.detail ?? ""}`);
-  }
-  if (event.state !== "running") {
+  if (event.state === "done") {
     window.setTimeout(() => {
       if (dubJob.value === event) dubJob.value = null;
     }, 6000);
@@ -1001,12 +1162,12 @@ onMounted(async () => {
   // recently decides each axis.
   resizeObserver = new ResizeObserver((entries) => {
     for (const entry of entries) {
-      if (entry.target === panesRef.value) {
+      if (entry.target === panesRef.value && entry.contentRect.width > 0) {
         layout.setContainerSize(
           entry.contentRect.width,
           layout.containerHeight.value,
         );
-      } else if (entry.target === workspaceRef.value) {
+      } else if (entry.target === workspaceRef.value && entry.contentRect.height > 0) {
         layout.setContainerSize(
           layout.containerWidth.value,
           entry.contentRect.height,
@@ -1018,7 +1179,9 @@ onMounted(async () => {
   if (panesRef.value) resizeObserver.observe(panesRef.value);
 
   stopChapterJob = await onAutoChapters(handleAutoChapters).catch(() => undefined);
-  stopDubProgress = await onDubProgress(handleDubProgress).catch(() => undefined);
+  stopDubProgress = await onDubProgress(event => {
+    if (event.state === "running") handleDubProgress(event);
+  }).catch(() => undefined);
   await courses.load().catch((e) => {
     loadError.value = e instanceof Error ? e.message : String(e);
     reportError("app", `course library failed: ${loadError.value}`);
@@ -1028,6 +1191,90 @@ onMounted(async () => {
 
 const textbooks = computed(() => textbookList(indexStore.index));
 const currentTextbook = computed(() => textbooks.value[textbookIndex.value] ?? textbooks.value[0]);
+
+function textbookReference(page: number) {
+  const volume = encodeURIComponent(currentTextbook.value?.pdfFile ?? "");
+  return `[教材 · 第 ${page} 页](#matrixstudy-pdf/${page}/${volume})`;
+}
+
+function videoNoteReference(episode: string, time: number) {
+  const seconds = Math.floor(time);
+  const timestamp = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  return `[视频 · ${timestamp}](#matrixstudy-video/${seconds}/${encodeURIComponent(episode)})`;
+}
+
+function insertChatIntoNotes(question: string, answer: string, citations: Citation[], truncated: boolean) {
+  const notes = textbookNotes.value;
+  if (!notes?.ready) return;
+  const quotedQuestion = question.split(/\r?\n/).map(line => `> ${line}`).join("\n");
+  const references = citations.flatMap((citation, index) => {
+    const links: string[] = [];
+    if (indexStore.episode(citation.episodeId)) {
+      links.push(videoNoteReference(citation.episodeId, citation.tStart));
+    }
+    if (citation.pdfPage) {
+      links.push(textbooks.value.length === 1
+        ? textbookReference(citation.pdfPage)
+        : `教材第 ${citation.pdfPage} 页`);
+    }
+    return links.length ? [`- [${index + 1}] ${links.join(" · ")}`] : [];
+  });
+  notes.appendMarkdown([
+    "## 课程问答",
+    question && `**问题**\n\n${quotedQuestion}`,
+    `**AI 回答**\n\n${answer.trim()}`,
+    truncated && "> 回答因达到输出长度上限而截断。",
+    references.length && `**引用**\n\n${references.join("\n")}`,
+  ].filter(Boolean).join("\n\n"));
+  chatFullscreen.value = false;
+  exitCropModes();
+  centerTab.value = "textbook-notes";
+}
+
+function citeNoteVideo() {
+  const episode = linkage.currentEpisodeId;
+  if (episode) textbookNotes.value?.appendMarkdown(videoNoteReference(episode, linkage.currentTime));
+}
+
+async function captureVideoForNote() {
+  const notes = textbookNotes.value;
+  const episode = linkage.currentEpisodeId;
+  const player = videoPlayerRef.value;
+  if (!notes || !episode || !player) return;
+  noteVideoError.value = "";
+  const reference = videoNoteReference(episode, linkage.currentTime);
+  try {
+    const image = await blobToBase64(await player.captureFrame());
+    if (textbookNotes.value === notes) {
+      notes.appendMarkdown(`![课程视频截图](data:image/png;base64,${image})\n\n${reference}`);
+    }
+  } catch {
+    if (textbookNotes.value === notes) noteVideoError.value = "视频截图失败，请确认视频已加载后重试。";
+  }
+}
+
+const noteVideoError = ref("");
+
+async function openNoteReference(reference: string) {
+  const match = /^#matrixstudy-(pdf|video)\/(\d+)\/([^/]*)$/.exec(reference);
+  if (!match) return;
+  const [, kind, position, encoded] = match;
+  const offset = Number(position);
+  if (!Number.isSafeInteger(offset)) return;
+  let id: string;
+  try { id = decodeURIComponent(encoded); } catch { return; }
+  if (kind === "pdf" && offset > 0) {
+    const volume = textbooks.value.findIndex(book => book.pdfFile === id);
+    if (volume < 0) return;
+    const courseId = courses.active?.id;
+    if (volume !== textbookIndex.value) await chooseTextbook(volume);
+    if (courses.active?.id !== courseId) return;
+    centerTab.value = "pdf";
+    linkage.setPdfPage(offset);
+  } else if (kind === "video" && indexStore.episode(id)) {
+    await jumpToLocation({ episodeId: id, videoStart: offset, pdfPage: linkage.pdfPage });
+  }
+}
 
 /** Resolves the PDF of the currently selected volume. */
 async function loadTextbook() {
@@ -1054,6 +1301,25 @@ async function chooseTextbook(next: number) {
 }
 
 /**
+ * Sections generated per-PDF carry their owning volume in `pages`. When the
+ * clicked section belongs to another PDF, switch to it first and return that
+ * page; undefined means "no per-volume hint, keep the caller's fallbacks".
+ */
+async function pageWithVolume(sectionNumber: string): Promise<number | undefined> {
+  const section = indexStore.sectionByNumber(sectionNumber);
+  const book = currentTextbook.value;
+  if (!section || !book) return undefined;
+  const here = section.pages?.[book.pdfFile];
+  if (here !== undefined && here > 0) return Math.max(1, here);
+  const idx = textbooks.value.findIndex((b) => (section.pages?.[b.pdfFile] ?? 0) > 0);
+  if (idx >= 0) {
+    await chooseTextbook(idx);
+    return Math.max(1, section.pages?.[textbooks.value[idx]?.pdfFile] ?? 1);
+  }
+  return undefined;
+}
+
+/**
  * Page to open for a section in the currently selected volume. The primary
  * textbook keeps using `pdfPage`; extra volumes use their entry in `pages`.
  */
@@ -1068,13 +1334,16 @@ function pageForSection(sectionNumber: string | undefined): number | undefined {
 
 /** Loads everything that belongs to the active course package. */
 async function loadCourseContent() {
+  const courseId = courses.active?.id;
   loadError.value = "";
   videoSrc.value = "";
   pdfSrc.value = "";
   pdfMissing.value = false;
+  paperSection.value = null;
   try {
     trace("loading course content...");
-    await indexStore.load();
+    const applied = await indexStore.load(() => loadIndex(courseId), courseId);
+    if (!applied || courses.active?.id !== courseId) return;
     if (indexStore.index) {
       trace(`index loaded: ${indexStore.index.episodes.length} episodes`);
       linkage.bindIndex(indexStore.index);
@@ -1082,6 +1351,7 @@ async function loadCourseContent() {
       await loadTextbook();
     }
   } catch (e) {
+    if (courses.active?.id !== courseId) return;
     loadError.value = e instanceof Error ? e.message : String(e);
     reportError("app", `startup failed: ${loadError.value}`);
   }
@@ -1096,6 +1366,10 @@ async function loadCourseContent() {
 
 /** Switching course: forget the previous course's conversation and content. */
 async function onCourseSwitched() {
+  emptyLibrary.value = undefined;
+  exitCropModes();
+  noteVideoError.value = "";
+  dubJob.value = null;
   chat.clear();
   derivations.clear();
   lastCapture.value = null;
@@ -1107,14 +1381,34 @@ async function onCourseSwitched() {
   await chat.restore();
 }
 
+async function openNotebookSource(id: string, page?: number, section?: string) {
+  emptyLibrary.value = undefined;
+  if (courses.active?.id !== id) {
+    try {
+      await courses.switchTo(id);
+      await onCourseSwitched();
+    } catch {
+      return;
+    }
+  }
+  closePapers();
+  centerTab.value = "pdf";
+  if (isSpec.value && section) {
+    await nextTick();
+    goSpecClause(section);
+  } else if (page) linkage.setPdfPage(page);
+}
+
 async function onCourseAdded(course: { id: string }) {
   courseDialogOpen.value = false;
   try {
     await courses.switchTo(course.id);
   } catch {
-    // The store records the error; content reload will still show the current course.
+    loadError.value = courses.error;
+    return false;
   }
   await onCourseSwitched();
+  return true;
 }
 
 // Keep the subtitle row sized to the actual video area (window resize, pane
@@ -1155,17 +1449,25 @@ onBeforeUnmount(() => {
   window.removeEventListener("keydown", onEscape);
 });
 
+function onSelectPaperSection(section: Section) {
+  centerTab.value = "pdf";
+  const previous = paperSection.value;
+  const same = previous?.pdfPage === section.pdfPage && previous.title === section.title && previous.number === section.number;
+  if (!same) paperSectionPage = Math.max(1, section.pdfPage);
+  paperSection.value = { ...section };
+  linkage.setPdfPage(paperSectionPage);
+}
+
+function onPaperHeadingPage(page: number) {
+  paperSectionPage = page;
+  linkage.setPdfPage(page);
+}
+
+watch(() => linkage.pdfPage, (page) => {
+  if (paperSection.value && paperSectionPage !== page) paperSection.value = null;
+});
+
 async function onSelectSection(sectionNumber: string) {
-  if (isSpec.value) {
-    // A spec has no video or PDF: the tree selects a clause in the HTML.
-    const section = indexStore.sectionByNumber(sectionNumber);
-    trace(`spec section ${sectionNumber}: scrolling to clause`);
-    centerTab.value = "pdf";
-    // Match on the clause number first (headings start with it); unnumbered
-    // front-matter and annex sections fall back to their title.
-    goSpecClause(section?.number || section?.title || sectionNumber);
-    return;
-  }
   const locs = indexStore.sectionLocations(sectionNumber);
   if (locs.length === 0) {
     // No direct video mapping. Try a same-chapter fallback so the user lands
@@ -1179,13 +1481,13 @@ async function onSelectSection(sectionNumber: string) {
       trace(
         `section ${sectionNumber}: no direct video mapping, falling back to ${fallback.episodeId}@${fallback.videoStart}s (same chapter)`,
       );
-      const page = pageForSection(sectionNumber) ?? section?.pdfPage;
+      const page = (await pageWithVolume(sectionNumber)) ?? pageForSection(sectionNumber) ?? section?.pdfPage;
       if (page) linkage.setPdfPage(page);
       await jumpToLocation({ ...fallback, pdfPage: page ?? fallback.pdfPage });
     } else {
       // Entire chapter has no video mappings yet; just flip the PDF.
       trace(`section ${sectionNumber}: no video mapping in chapter, flipping PDF only`);
-      const page = pageForSection(sectionNumber) ?? section?.pdfPage;
+      const page = (await pageWithVolume(sectionNumber)) ?? pageForSection(sectionNumber) ?? section?.pdfPage;
       if (page) linkage.setPdfPage(page);
     }
     return;
@@ -1297,16 +1599,27 @@ async function reloadLlm() {
 
 <template>
   <div class="app">
+   <SettingsPanel
+     v-model:theme="colorTheme"
+     :visible="settingsOpen"
+     :current="llm.config.value"
+     @close="settingsOpen = false"
+   />
    <div class="shell">
     <SideRail
       :papers-page="onPapers"
       :discover-source="discoverSource"
       :library-open="libraryOpen"
       :library-focus="libraryFocus"
+      :topic-library-open="onTopics"
+      :research-open="onResearch"
+      @open-research="openResearch()"
+      @open-settings="settingsOpen = true"
       @library="toggleLibrary"
+      @open-topic-library="mainView = 'topics'"
     />
     <LibraryPanel
-      :open="libraryOpen"
+      :open="libraryOpen && !onTopics && !onResearch"
       :focus="libraryFocus"
       @close="libraryOpen = false"
       @switched="onCourseSwitched"
@@ -1314,12 +1627,36 @@ async function reloadLlm() {
       @add-paper="openCourseDialog('paper')"
       @add-spec="openPapers('spec')"
       @discover="openPapers('arxiv')"
-      @discover-spec="openPapers('spec')"
       @discover-bili="openPapers('bilibili')"
     />
-    <div class="main">
+    <PaperNotebooks
+      v-if="onTopics"
+      :courses="courses.courses"
+      :current-source="courses.active?.id"
+      :current-page="Math.max(1, linkage.pdfPage)"
+      :initial-notebook-id="selectedNotebookId"
+      :import-update="notebookUpdate"
+      :importing-notebooks="importingNotebooks"
+      :import-errors="notebookImportErrors"
+      @selected="selectedNotebookId = $event"
+      @discover="discoverForNotebook"
+      @notebook-queued="onNotebookQueued"
+      @retry-import="runNotebookImports"
+      @close="closePapers"
+      @open-source="openNotebookSource"
+      @research="openResearch"
+    />
+    <ResearchAssistant
+      v-show="onResearch"
+      ref="researchRef"
+      :courses="courses.courses"
+      @open-source="openNotebookSource"
+    />
+    <div v-show="!onTopics && !onResearch" class="main">
     <header class="titlebar">
-      <span class="app-title">{{ courses.active?.title ?? "课程" }}</span>
+      <span class="app-title">{{ emptyLibrary ? "资料库" : courses.active?.title ?? "课程" }}</span>
+      <button v-if="isDocument && courses.active && !onPapers && !emptyLibrary" type="button" class="chapter-auto-btn"
+        @click="openResearch([courses.active.id])">问这篇文献</button>
       <span v-if="linkage.followMode" class="badge follow-on">跟随模式</span>
       <span v-else class="badge follow-off">已暂停跟随</span>
       <button
@@ -1335,7 +1672,7 @@ async function reloadLlm() {
       <ModelPicker />
       <button
         class="settings-btn"
-        title="模型设置（手动覆盖 / 连通性测试）"
+        title="设置（外观与模型）"
         data-action="open-settings"
         @click="settingsOpen = true"
       >⚙</button>
@@ -1346,11 +1683,6 @@ async function reloadLlm() {
         data-action="reload-llm"
         @click="reloadLlm"
       >↻</span>
-      <SettingsPanel
-        :visible="settingsOpen"
-        :current="llm.config.value"
-        @close="settingsOpen = false"
-      />
       <AddCourseDialog
         :visible="courseDialogOpen"
         :initial-tab="courseDialogTab"
@@ -1370,29 +1702,40 @@ async function reloadLlm() {
     <div
       ref="workspaceRef"
       class="workspace"
-      :class="{ 'chat-fullscreen': chatFullscreen }"
+      :class="[`chat-position-${chatPosition}`, { 'chat-fullscreen': chatFullscreen }]"
     >
       <DiscoverView
         :visible="onPapers"
         :source="discoverSource"
-        @close="closePapers"
+        :target-notebook-id="discoverNotebookId"
+        @close="closeDiscovery"
+        @notebook-queued="onNotebookQueued"
         @imported="onPaperImported"
       />
 
+      <p v-if="!onPapers && emptyLibrary" class="library-empty" role="status">{{ emptyLibraryText[emptyLibrary] }}</p>
       <div
         ref="panesRef"
-        v-show="!onPapers"
+        v-show="!onPapers && !emptyLibrary"
         class="panes"
-        :class="{ 'paper-mode': isDocument }"
+        :class="{ 'paper-mode': docMode }"
       >
         <aside
           class="pane left"
+          :class="{ 'spec-directory': isSpec }"
           :style="{ width: layout.leftWidth.value + 'px' }"
         >
           <IndexTree
-            :active-section="linkage.activeSection"
-            :plain-numbers="isDocument"
+            v-if="indexStore.loaded && indexStore.courseId === courses.active?.id"
+            :key="indexStore.courseId"
+            :active-section="isSpec ? specAnchor ?? undefined : linkage.activeSection"
+            :plain-numbers="docMode"
+            :spec="isSpec"
+            :paper="isPaper"
+            :paper-section="paperSection"
             @select="onSelectSection"
+            @select-spec="goSpecClause"
+            @select-paper="onSelectPaperSection"
             @select-episode="onSelectReviewEpisode"
           />
         </aside>
@@ -1405,7 +1748,7 @@ async function reloadLlm() {
         <main
           class="pane center"
           :style="
-            isDocument
+            docMode
               ? { flex: '1 1 auto', width: 'auto' }
               : { width: layout.centerWidth.value + 'px' }
           "
@@ -1469,6 +1812,11 @@ async function reloadLlm() {
                 derivations.items.length
               }}</span>
             </button>
+            <button v-if="!isDocument && courses.active" type="button" role="tab"
+              data-tab="textbook-notes" :class="{ active: centerTab === 'textbook-notes' }"
+              :aria-selected="centerTab === 'textbook-notes'" @click="exitCropModes(); centerTab = 'textbook-notes'">
+              手写笔记
+            </button>
           </div>
           <div v-show="centerTab === 'pdf'" class="center-surface">
           <!-- 3GPP spec: the document is HTML (pandoc), read with its own tree-driven scrolling -->
@@ -1493,6 +1841,7 @@ async function reloadLlm() {
             :course-id="courses.active?.id ?? ''"
             :anchor="specAnchor"
             :page="specAnchorPage"
+            @navigate="goSpecClause"
           />
           <div v-else class="pdf-toolbar">
             <select
@@ -1502,7 +1851,12 @@ async function reloadLlm() {
               :value="textbookIndex"
               @change="chooseTextbook(Number(($event.target as HTMLSelectElement).value))"
             >
-              <option v-for="(book, i) in textbooks" :key="book.pdfFile" :value="i">
+              <option
+                v-for="(book, i) in textbooks"
+                :key="book.pdfFile"
+                :value="i"
+                :title="book.title || book.pdfFile"
+              >
                 {{ textbookLabel(book) }}
               </option>
             </select>
@@ -1532,7 +1886,7 @@ async function reloadLlm() {
               data-action="toggle-pdf-translate"
               :class="{ active: pdfTranslated }"
               :aria-pressed="pdfTranslated"
-              title="每段下方插入中文译文（重新排版这一页）"
+              title="在原文旁打开双语阅读面板"
               @click="pdfTranslated = !pdfTranslated"
             >
               {{ pdfTranslated ? "关闭译文" : "逐段翻译" }}
@@ -1573,6 +1927,7 @@ async function reloadLlm() {
             >
               {{ figureMode ? '取消解读' : '解读图表' }}
             </button>
+            <span v-if="noteCapture" role="status">框选后插入手写笔记</span>
             <span v-if="cropError" class="crop-error">{{ cropError }}</span>
           </div>
           <PdfViewer
@@ -1583,6 +1938,7 @@ async function reloadLlm() {
             :fit="pdfFit"
             :selection-mode="selectionMode"
             @update:page="onPdfPageUpdate"
+            @section-page="onPaperHeadingPage"
             @select="onPdfSelect"
             @select-cancel="onPdfSelectCancel"
             @text-action="onPdfTextAction"
@@ -1593,12 +1949,20 @@ async function reloadLlm() {
             :note="selectionNote"
             :annotation-text="activeSelection?.text ?? ''"
             :translated="isPaper && pdfTranslated"
+            :section-target="paperSection"
             @note="onPdfNote"
           />
           <div v-else-if="!isSpec" class="placeholder">
             {{ pdfMissing ? "该课程没有 PDF 教材" : "PDF 加载中…" }}
           </div>
           </div>
+          <TextbookNotes v-if="!isDocument && courses.active" v-show="centerTab === 'textbook-notes'"
+            :key="courses.active.id" ref="textbookNotes" :course-id="courses.active.id" :can-capture="!!pdfSrc"
+            :can-capture-video="!!videoSrc && !!currentEpisode" :video-error="noteVideoError"
+            @capture="exitCropModes(); centerTab = 'pdf'; noteCapture = true; selectionMode = true"
+            @capture-video="captureVideoForNote"
+            @cite-page="textbookNotes?.appendMarkdown(textbookReference(Math.max(1, linkage.pdfPage)))"
+            @cite-video="citeNoteVideo" @open-reference="openNoteReference" />
           <DerivationPanel
             v-show="centerTab === 'derivations'"
             @jump="onDerivationJump"
@@ -1635,13 +1999,13 @@ async function reloadLlm() {
         </main>
 
         <Divider
-          v-if="!isDocument"
+          v-if="!docMode"
           pane="right"
           :layout="layout"
           :container-size="layout.containerWidth.value"
         />
         <section
-          v-if="!isDocument"
+          v-if="!docMode"
           class="pane right"
           :style="{ width: layout.rightWidth.value + 'px' }"
         >
@@ -1654,7 +2018,7 @@ async function reloadLlm() {
               :title="currentHasDub ? '这一讲已有中文配音：点击在原声 / 配音版之间切换（Shift+点击重新生成）' : '把这一讲翻成中文并用 DeepSeek TTS 生成中文配音（生成后保存到课程目录，不会重复计费）'"
               @click="dubCurrentEpisode"
             >
-              🗣 {{ dubLabel || "中文配音" }}{{ currentHasDub && !dubJob ? "（切换）" : "" }}
+              🗣 {{ dubLabel }}{{ currentHasDub && currentDubJob?.state !== "running" ? "（切换）" : "" }}
             </button>
             <span class="toolbar-spacer" />
             <button
@@ -1701,6 +2065,9 @@ async function reloadLlm() {
               ⧉ 合并上一帧
             </button>
           </div>
+          <p v-if="currentDubJob?.state === 'failed'" class="crop-error" role="alert">
+            中文配音失败。{{ currentDubJob.detail || "请重试。" }}
+          </p>
           <div v-if="videoSrc" ref="videoStageRef" class="video-stage">
             <div class="video-frame">
               <VideoPlayer
@@ -1756,13 +2123,36 @@ async function reloadLlm() {
       />
       <footer
         class="chat-wrap"
-        :style="{ height: chatFullscreen ? '100%' : layout.bottomHeight.value + 'px' }"
+        :style="{ '--chat-bottom-height': layout.bottomHeight.value + 'px', '--chat-side-width': chatWidth + 'px' }"
       >
+        <div
+          v-if="chatPosition !== 'bottom' && !chatFullscreen"
+          class="chat-resize-handle"
+          role="separator"
+          aria-label="调整课程问答区宽度"
+          aria-orientation="vertical"
+          :aria-valuenow="chatWidth"
+          tabindex="0"
+          @pointerdown="startChatResize"
+          @pointermove="moveChatResize"
+          @lostpointercapture="chatResize = undefined"
+          @keydown="resizeChatWithKey"
+        />
         <ChatPanel
           :fullscreen="chatFullscreen"
+          :can-insert-note="!isDocument && !!textbookNotes?.ready"
+          @insert-note="insertChatIntoNotes"
           @toggle-fullscreen="toggleChatFullscreen"
           @jump="onJumpCitation"
-        />
+        >
+          <template #header-actions>
+            <select v-model="chatPosition" aria-label="问答区位置" title="问答区位置">
+              <option value="bottom">底部</option>
+              <option value="left">左侧</option>
+              <option value="right">右侧</option>
+            </select>
+          </template>
+        </ChatPanel>
       </footer>
     </div>
     </div>
@@ -1782,28 +2172,74 @@ async function reloadLlm() {
 
 <style>
 :root {
-  --bg: #1e1e22;
-  --bg-elev: #26262c;
-  --bg-hover: #33333a;
-  --bg-active: #3b3b44;
-  --panel: #2a2a30;
-  --border: #3a3a42;
-  --line: #3a3a42;
-  --hover: #33333a;
-  --text: #e6e6e6;
-  --fg: #e6e6e6;
-  --fg-dim: #9a9aa4;
-  --muted: #9a9aa4;
-  --accent: #6aa6ff;
-  --accent-soft: rgba(106, 166, 255, 0.16);
+  --chat-bottom-height: 240px;
+  --chat-side-width: 380px;
+  color-scheme: light;
+  --bg: #fff;
+  --panel: var(--bg);
+  --bg-elev: #f4f6f8;
+  --bg-hover: #eef3f8;
+  --bg-active: #e4effa;
+  --border: #d5dce4;
+  --line: var(--border);
+  --hover: var(--bg-hover);
+  --text: #20242a;
+  --fg: var(--text);
+  --fg-dim: #4a5560;
+  --muted: var(--fg-dim);
+  --accent: #245a90;
+  --accent-soft: #edf4fb;
+  --on-accent: #fff;
+  --warning: #80530f;
+  --danger-soft: #fff0f0;
+  --warning-soft: #fff5dc;
+  --success: #176944;
   /* pdf.js text layer: overwritten per page with the real viewport scale. */
   --scale-factor: 1;
   --total-scale-factor: 1;
   --scale-round-x: 1px;
   --scale-round-y: 1px;
   --font-height: 1px;
-  --danger: #e06c75;
+  --danger: #a12636;
 }
+:root[data-theme="warm"],
+.theme-swatch[data-theme="warm"] {
+  --bg: #fbf7ef;
+  --bg-elev: #f3ecde;
+  --bg-hover: #eee4d3;
+  --bg-active: #e8ddc8;
+  --border: #d9cdb9;
+  --text: #302821;
+  --fg-dim: #66594a;
+  --accent: #77522d;
+  --accent-soft: #efe3cf;
+  --warning: #81500f;
+  --danger-soft: #f9e8e3;
+  --warning-soft: #f6e9cd;
+  --success: #286044;
+  --danger: #982e35;
+}
+:root[data-theme="dark"],
+.theme-swatch[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #191c21;
+  --bg-elev: #232831;
+  --bg-hover: #2c3440;
+  --bg-active: #333e4d;
+  --border: #3f4a5a;
+  --text: #edf0f4;
+  --fg-dim: #b4bfcc;
+  --accent: #93c5fd;
+  --accent-soft: #24364b;
+  --on-accent: #132238;
+  --warning: #ffd183;
+  --danger-soft: #44272e;
+  --warning-soft: #423622;
+  --success: #8ee0b4;
+  --danger: #ffabb2;
+}
+body { accent-color: var(--accent); }
+
 * {
   box-sizing: border-box;
 }
@@ -1882,7 +2318,7 @@ body,
 }
 .follow-off {
   background: rgba(200, 140, 60, 0.2);
-  color: #d9a45a;
+  color: var(--warning);
 }
 .layout-readout {
   font-size: 10px;
@@ -1891,11 +2327,11 @@ body,
   cursor: pointer;
   padding: 2px 8px;
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--bg-elev);
   -webkit-app-region: no-drag;
 }
 .layout-readout:hover {
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--bg-hover);
   color: var(--text);
 }
 .llm-badge {
@@ -1909,7 +2345,7 @@ body,
 }
 .llm-badge.loading {
   color: var(--muted);
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--bg-elev);
 }
 .llm-badge.vision-on {
   background: rgba(106, 166, 255, 0.18);
@@ -1917,7 +2353,7 @@ body,
 }
 .llm-badge.vision-off {
   background: rgba(255, 160, 60, 0.16);
-  color: #d9a45a;
+  color: var(--warning);
 }
 .llm-badge .vision-pill {
   font-size: 9px;
@@ -1931,7 +2367,7 @@ body,
   padding: 2px 6px;
   border-radius: 6px;
   color: var(--muted);
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--bg-elev);
   -webkit-app-region: no-drag;
 }
 .llm-reload:hover {
@@ -1945,6 +2381,12 @@ body,
   display: none;
 }
 
+.library-empty {
+  margin: auto;
+  padding: 24px;
+  color: var(--muted);
+  text-align: center;
+}
 .workspace {
   flex: 1;
   display: flex;
@@ -1964,6 +2406,10 @@ body,
   min-width: 0;
   overflow: hidden;
   background: var(--panel);
+}
+.pane.spec-directory {
+  background: var(--panel);
+  color: var(--fg);
 }
 .pane.center {
   flex-shrink: 0;
@@ -2025,51 +2471,57 @@ body,
   flex-direction: column;
 }
 
-.pdf-toolbar {
+.pdf-toolbar,
+.spec-toolbar {
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 6px 10px;
-  background: #3d4147;
-  color: #eee;
+  background: var(--panel);
+  color: var(--fg);
+  border-bottom: 1px solid var(--line);
   flex-shrink: 0;
 }
-.textbook-picker {
-  background: #4f555c;
-  color: #eee;
-  border: none;
-  border-radius: 4px;
-  padding: 4px 8px;
-  max-width: 220px;
-  cursor: pointer;
-}
-.pdf-toolbar button {
-  background: #4f555c;
-  color: #eee;
-  border: none;
+.textbook-picker,
+.pdf-toolbar button,
+.spec-toolbar button {
+  background: var(--bg-elev);
+  color: var(--fg);
+  border: 1px solid var(--line);
   border-radius: 4px;
   padding: 4px 10px;
   cursor: pointer;
   font-size: 12px;
 }
-.pdf-toolbar button:disabled {
+.textbook-picker { max-width: 220px; }
+.pdf-toolbar button:hover:not(:disabled),
+.spec-toolbar button:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.pdf-toolbar button:disabled,
+.spec-toolbar button:disabled {
   opacity: 0.4;
   cursor: default;
 }
 .pdf-toolbar button.active {
-  background: #ffd76a;
-  color: #1a1a1a;
+  background: var(--accent-soft);
+  color: var(--accent);
 }
-.pdf-toolbar .toolbar-spacer {
+.pdf-toolbar .toolbar-spacer,
+.spec-toolbar .toolbar-spacer {
   flex: 1;
 }
-.pdf-toolbar .page-indicator {
+.pdf-toolbar .page-indicator,
+.spec-toolbar .page-indicator {
   font-variant-numeric: tabular-nums;
   font-size: 13px;
 }
+.spec-toolbar .dim {
+  color: var(--fg-dim);
+}
 .crop-error {
   font-size: 12px;
-  color: #ff8080;
+  color: var(--danger);
 }
 .video-stage {
   flex: 1 1 auto;
@@ -2110,7 +2562,7 @@ body,
 
 .video-toolbar button.on {
   border: 1px solid #6aa6ff;
-  color: #cfe2ff;
+  color: var(--accent);
 }
 
 .video-frame {
@@ -2128,7 +2580,7 @@ body,
 }
 .subtitle-toggle.on {
   border-color: #2563eb;
-  color: #93c5fd;
+  color: var(--accent);
 }
 .video-toolbar {
   flex-wrap: wrap;
@@ -2137,13 +2589,13 @@ body,
   align-items: center;
   gap: 10px;
   padding: 6px 10px;
-  background: #3d4147;
-  color: #eee;
+  background: var(--panel);
+  color: var(--fg);
   flex-shrink: 0;
 }
 .video-toolbar button {
-  background: #4f555c;
-  color: #eee;
+  background: var(--bg-elev);
+  color: var(--fg);
   border: none;
   border-radius: 4px;
   padding: 4px 10px;
@@ -2177,13 +2629,59 @@ body,
   text-overflow: ellipsis;
 }
 .chat-wrap {
+  height: var(--chat-bottom-height);
   flex-shrink: 0;
   min-height: 0;
   overflow: hidden;
 }
+.chat-resize-handle {
+  display: none;
+}
+@media (min-width: 900px) {
+  .workspace:is(.chat-position-left, .chat-position-right):not(.chat-fullscreen) {
+    flex-direction: row;
+  }
+  .workspace:is(.chat-position-left, .chat-position-right) > .divider {
+    display: none;
+  }
+  .workspace:is(.chat-position-left, .chat-position-right):not(.chat-fullscreen) > .chat-wrap {
+    position: relative;
+    width: clamp(280px, var(--chat-side-width), 55%);
+    height: auto;
+  }
+  .chat-position-left:not(.chat-fullscreen) > .chat-wrap {
+    order: -1;
+    border-inline-end: 1px solid var(--border);
+  }
+  .chat-position-right:not(.chat-fullscreen) > .chat-wrap {
+    border-inline-start: 1px solid var(--border);
+  }
+}
+@media (min-width: 900px) {
+  .chat-resize-handle {
+    display: block;
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0;
+    width: 7px;
+    z-index: 1;
+    cursor: col-resize;
+    touch-action: none;
+  }
+  .chat-position-left .chat-resize-handle {
+    inset-inline-start: auto;
+    inset-inline-end: 0;
+  }
+  .chat-resize-handle:is(:hover, :active, :focus-visible) {
+    background: var(--accent);
+  }
+}
+.workspace.chat-fullscreen > .chat-wrap {
+  height: 100%;
+}
 .fatal {
   padding: 10px 14px;
-  background: #5a2020;
-  color: #ffd0d0;
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 </style>

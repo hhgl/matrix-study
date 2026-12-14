@@ -77,15 +77,15 @@ function formatClock(seconds: number): string {
   max-height: 45%;
   min-height: 0;
   display: flex;
-  border-top: 1px solid rgba(148, 163, 184, 0.22);
-  background: #0b0e14;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
 }
 .lines {
   width: 100%;
   max-height: 100%;
   overflow-y: auto;
   padding: 8px 12px 10px;
-  background: linear-gradient(to top, rgba(8, 10, 14, 0.92), rgba(8, 10, 14, 0.55));
+  background: var(--panel);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -98,7 +98,7 @@ function formatClock(seconds: number): string {
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: rgba(226, 232, 240, 0.62);
+  color: var(--fg-dim);
   font: inherit;
   font-size: 13px;
   line-height: 1.45;
@@ -106,31 +106,31 @@ function formatClock(seconds: number): string {
   cursor: pointer;
 }
 .line:hover {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--bg-hover);
 }
 .line.past {
   opacity: 0.55;
 }
 .line.current {
-  color: #fff;
-  background: rgba(37, 99, 235, 0.28);
+  color: var(--fg);
+  background: var(--accent-soft);
   font-size: 15px;
   font-weight: 600;
 }
 .ts {
-  color: rgba(148, 163, 184, 0.75);
+  color: var(--muted);
   font-variant-numeric: tabular-nums;
   font-size: 12px;
   padding-top: 2px;
 }
 .line.current .ts {
-  color: #93c5fd;
+  color: var(--accent);
 }
 .text {
   white-space: pre-wrap;
 }
 .empty {
-  color: rgba(148, 163, 184, 0.7);
+  color: var(--muted);
   font-size: 12px;
   padding: 6px;
 }

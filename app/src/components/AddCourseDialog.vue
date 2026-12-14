@@ -77,7 +77,9 @@ const summaryWarnings = computed(() => {
   const status = summary.value?.status;
   if (!status) return [];
   const warnings: string[] = [];
-  if (status.videos === 0) warnings.push("没有找到视频文件。");
+  if (status.videos === 0 && status.textbook)
+    warnings.push("纯教材课程：没有视频，可直接阅读 PDF 并提问，目录来自 PDF 书签。");
+  else if (status.videos === 0) warnings.push("没有找到视频文件。");
   if (status.transcripts === 0 && status.videos > 0)
     warnings.push("还没有字幕：问答会缺少转写稿上下文。");
   else if (status.transcripts < status.videos)
@@ -1252,7 +1254,7 @@ button {
 .primary {
   border: 1px solid var(--accent);
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 .primary:disabled {
   opacity: 0.5;
