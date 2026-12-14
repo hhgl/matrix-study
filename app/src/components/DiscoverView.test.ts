@@ -6,6 +6,8 @@ import type { BilibiliHit, Course, FeedPaper } from "../api";
 import { resetLlmConfigState } from "../composables/useLlmConfig";
 
 const discoverPapers = vi.fn();
+const loadPaperNotebooks = vi.fn();
+const queueNotebookPapers = vi.fn();
 const probePaper = vi.fn();
 const importPaper = vi.fn();
 const probeSpec = vi.fn();
@@ -25,6 +27,8 @@ vi.mock("../api", async (importOriginal) => {
     ...actual,
     listCourses: vi.fn(async () => ({ activeCourseId: "", courses: [] })),
     discoverPapers: (...a: unknown[]) => discoverPapers(...a),
+    loadPaperNotebooks: () => loadPaperNotebooks(),
+    queueNotebookPapers: (...a: unknown[]) => queueNotebookPapers(...a),
     probePaper: (...a: unknown[]) => probePaper(...a),
     importPaper: (...a: unknown[]) => importPaper(...a),
     onPaperProgress: vi.fn(() => Promise.resolve(() => undefined)),
@@ -165,6 +169,42 @@ describe("DiscoverView", () => {
     expect(w.find('[data-role="discover-meta"]').text()).toContain("共 242 篇");
     // more than four authors are folded, alphaXiv-style
     expect(cards[1].text()).toContain("等 6 人");
+  });
+
+  it("searches a typed Chinese topic directly from the newest listing", async () => {
+    const w = mountView();
+    await flushPromises();
+    await w.get('[data-role="discover-text"]').setValue("无线电地图相关的论文");
+    await w.get('[data-role="discover-search"]').trigger("submit");
+    await flushPromises();
+    expect(discoverPapers).toHaveBeenLastCalledWith("无线电地图相关的论文", "", 24);
+    expect(w.get('[data-role="discover-meta"]').text()).toContain("按相关性排序");
+    w.unmount();
+  });
+
+  it("keeps selections across searches and queues the selected versions into an existing topic", async () => {
+    const notebook = { id: "topic", title: "已有专题", question: "", sources: [], notes: [] };
+    loadPaperNotebooks.mockResolvedValue([notebook]);
+    queueNotebookPapers.mockResolvedValue(notebook);
+    const w = mountView();
+    await flushPromises();
+    await w.findAll("button").find(button => button.text() === "批量选择")!.trigger("click");
+    await w.get('input.batch-select').setValue(true);
+    discoverPapers.mockResolvedValueOnce({ query: "all:entropy", total: 1, papers: [PAPERS[1]] });
+    await w.get('[data-role="discover-text"]').setValue("entropy");
+    await w.get('[data-role="discover-search"]').trigger("submit");
+    await flushPromises();
+    await w.get('input.batch-select').setValue(true);
+    await w.findAll("button").find(button => button.text() === "加入专题")!.trigger("click");
+    await flushPromises();
+    await w.get("form.batch-actions select").setValue("topic");
+    await w.get("form.batch-actions").trigger("submit");
+    await flushPromises();
+    const picks = PAPERS.map(paper => ({ arxivId: paper.version, title: paper.title }));
+    expect(queueNotebookPapers).toHaveBeenCalledWith("topic", null, picks);
+    expect(w.emitted("notebook-queued")).toEqual([[notebook, PAPERS.map(paper => paper.version)]]);
+    expect(importPaper).not.toHaveBeenCalled();
+    w.unmount();
   });
 
   it("adds a Chinese echo under titles and authors when translation is on", async () => {
@@ -318,6 +358,30 @@ describe("DiscoverView", () => {
     await flushPromises();
     expect(discoverPapers).toHaveBeenLastCalledWith("au:Yann LeCun", "", 24);
     expect(w.find('[data-role="discover-meta"]').text()).toContain("au:Yann LeCun");
+  });
+
+  it("ignores a late result after changing search mode", async () => {
+    let finish!: (result: { query: string; total: number; papers: FeedPaper[] }) => void;
+    discoverPapers.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce({ query: "new", total: 1, papers: [PAPERS[1]] });
+    const w = mountView();
+    await w.get('[data-mode="author"]').trigger("click");
+    await flushPromises();
+    finish({ query: "old", total: 1, papers: [PAPERS[0]] });
+    await flushPromises();
+    expect(w.find('[data-paper-id="2611.11379"]').exists()).toBe(true);
+    expect(w.find('[data-paper-id="2611.24778"]').exists()).toBe(false);
+    w.unmount();
+  });
+
+  it("imports the clicked card even if another card is previewed", async () => {
+    const w = mountView();
+    await flushPromises();
+    await w.get('[data-paper-id="2611.24778"] [data-action="import-paper"]').trigger("click");
+    await w.get('[data-paper-id="2611.11379"] [data-action="pick-paper"]').trigger("click");
+    await flushPromises();
+    expect(importPaper).toHaveBeenCalledExactlyOnceWith("2611.24778v1");
+    w.unmount();
   });
 
   it("previews a picked paper in the side pane", async () => {

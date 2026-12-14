@@ -1,0 +1,501 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, ref, watch } from "vue";
+import {
+  askResearch, listNotebookLmNotebooks, loginNotebookLm, loadPaperNotebooks, loadResearchHistory, saveResearchNote,
+  type Course, type ResearchConversation, type ResearchMode, type ResearchRequest, type ResearchTurn,
+} from "../api";
+import { renderMarkdown } from "../lib/renderMarkdown";
+import ModelPicker from "./ModelPicker.vue";
+
+const props = defineProps<{ courses: Course[] }>();
+const emit = defineEmits<{ "open-source": [id: string, page?: number, section?: string] }>();
+const key = "matrixstudy.research-history.v1";
+const history = ref<ResearchConversation[]>([]);
+const selected = ref("");
+const sourceIds = ref<string[]>([]);
+const question = ref("");
+const busy = ref(false);
+const engine = ref<"matrixstudy" | "notebooklm">("matrixstudy");
+const remoteNotebooks = ref<{ id: string; title: string }[]>([]);
+const listing = ref(false);
+const loggingIn = ref(false);
+const reusingChrome = ref(false);
+const listed = ref(false);
+const listingError = ref("");
+async function refreshNotebooks() {
+  if (listing.value) return;
+  listing.value = true;
+  listingError.value = "";
+  try {
+    remoteNotebooks.value = await listNotebookLmNotebooks();
+    listed.value = true;
+  } catch (cause) {
+    listed.value = false;
+    remoteNotebooks.value = [];
+    listingError.value = String(cause);
+  } finally {
+    listing.value = false;
+  }
+}
+
+async function signIn(fresh = false, reuseChrome = false) {
+  if (loggingIn.value || listing.value) return;
+  loggingIn.value = true;
+  reusingChrome.value = reuseChrome;
+  listingError.value = "";
+  try {
+    await loginNotebookLm(fresh, reuseChrome);
+    await refreshNotebooks();
+  } catch (cause) {
+    listingError.value = String(cause);
+  } finally {
+    loggingIn.value = false;
+  }
+}
+
+function associateNotebook(id: string) {
+  if (id === remoteNotebook.value) return;
+  remoteNotebook.value = id;
+  remoteSources.value = {};
+  try {
+    localStorage.setItem(bindingKey.value, JSON.stringify({
+      notebookId: id, sources: {},
+    }));
+  } catch {
+    listingError.value = "已在当前窗口关联，无法保存到本地。";
+  }
+}
+const remoteNotebook = ref("");
+const remoteSources = ref<Record<string, string>>({});
+const bindingValid = computed(() => !!remoteNotebook.value.trim()
+  && sourceIds.value.length > 0 && sourceIds.value.every(id => remoteSources.value[id]?.trim()));
+watch(engine, value => {
+  if (value === "notebooklm" && !listed.value) void refreshNotebooks();
+});
+function restoreBinding() {
+  remoteNotebook.value = "";
+  remoteSources.value = {};
+  try {
+    const saved = JSON.parse(localStorage.getItem(bindingKey.value) ?? "null");
+    if (saved) { remoteNotebook.value = saved.notebookId; remoteSources.value = saved.sources; }
+  } catch { /* An unreadable binding can be entered again. */ }
+}
+const mode = ref<ResearchMode>("general");
+const modeLabels: Record<ResearchMode, string> = {
+  general: "普通问答",
+  closeReading: "文献精读",
+  compare: "跨文献比较",
+  claimCheck: "结论核验",
+  reproduction: "复现检查",
+  researchGap: "研究缺口",
+};
+const minimumSources = computed(() => mode.value === "compare" ? 2 : mode.value === "closeReading" ? 1 : 0);
+const error = ref("");
+const storageError = ref("");
+const historyReady = ref(false);
+const notebookId = ref<string | null>(null);
+const bindingKey = computed(() => `matrixstudy.notebooklm.${notebookId.value ?? "standalone"}`);
+const noteDraft = ref<{ conversationId: string; turnId: string; notebookId: string; title: string; text: string }>();
+const notebookChoices = ref<{ id: string; title: string }[]>([]);
+const noteBusy = ref(false);
+const savedNote = ref("");
+let pending: ResearchRequest | undefined;
+const scopeNotice = ref("");
+let draftVersion = 0;
+const sourcesOpen = ref(false);
+const sourceSearch = ref("");
+const composer = ref<HTMLTextAreaElement>();
+const lastTurn = ref<HTMLElement>();
+const documents = computed(() => props.courses.filter(({ kind }) => kind === "paper" || kind === "spec"));
+const matching = computed(() => documents.value.filter(({ title }) =>
+  title.toLowerCase().includes(sourceSearch.value.trim().toLowerCase())));
+const active = computed(() => history.value.find(({ id }) => id === selected.value));
+
+async function restoreHistory() {
+  storageError.value = "";
+  try {
+    const legacy = JSON.parse(localStorage.getItem(key) ?? "[]");
+    history.value = await loadResearchHistory(legacy);
+    historyReady.value = true;
+    if (legacy.length) localStorage.removeItem(key);
+  } catch (cause) {
+    storageError.value = `无法恢复研究对话：${String(cause)}`;
+  }
+}
+onMounted(() => {
+  restoreBinding();
+  void restoreHistory();
+});
+
+function switchTo(conversation?: ResearchConversation) {
+  draftVersion += 1;
+  pending = undefined;
+  noteDraft.value = undefined;
+  savedNote.value = "";
+  scopeNotice.value = "";
+  selected.value = conversation?.id ?? "";
+  notebookId.value = conversation?.notebookId ?? null;
+  restoreBinding();
+  engine.value = conversation?.turns[conversation.turns.length - 1]?.provider === "notebooklm" ? "notebooklm" : "matrixstudy";
+  sourceIds.value = [...(conversation?.sourceIds ?? [])];
+  mode.value = conversation?.turns[conversation.turns.length - 1]?.mode ?? "general";
+  question.value = "";
+  error.value = "";
+  sourcesOpen.value = false;
+  sourceSearch.value = "";
+  void nextTick(() => composer.value?.focus());
+}
+
+function setSources(ids: string[], topicId?: string, initialQuestion?: string) {
+  switchTo();
+  notebookId.value = topicId ?? null;
+  restoreBinding();
+  sourceIds.value = [...new Set(ids)];
+  if (initialQuestion?.trim()) {
+    question.value = initialQuestion.trim();
+    mode.value = "closeReading";
+  }
+  if (sourceIds.value.length > 8) scopeNotice.value = "请移除部分文献，本轮最多可使用 8 篇。";
+}
+
+defineExpose({ setSources });
+
+async function editNote(conversation: ResearchConversation, turn: ResearchTurn) {
+  noteDraft.value = undefined;
+  savedNote.value = "";
+  error.value = "";
+  noteBusy.value = true;
+  const version = draftVersion;
+  try {
+    const choices = await loadPaperNotebooks<{ id: string; title: string }>();
+    if (version !== draftVersion) return;
+    notebookChoices.value = choices;
+    noteDraft.value = {
+      conversationId: conversation.id,
+      turnId: turn.id,
+      notebookId: choices.some(({ id }) => id === conversation.notebookId)
+        ? conversation.notebookId ?? "" : choices[0]?.id ?? "",
+      title: turn.question,
+      text: turn.text,
+    };
+  } catch (cause) {
+    if (version === draftVersion) error.value = String(cause);
+  } finally {
+    noteBusy.value = false;
+  }
+}
+
+async function submitNote() {
+  const note = noteDraft.value;
+  if (!note || noteBusy.value) return;
+  noteBusy.value = true;
+  error.value = "";
+  try {
+    await saveResearchNote({ ...note });
+    if (noteDraft.value === note) {
+      noteDraft.value = undefined;
+      savedNote.value = note.turnId;
+    }
+  } catch (cause) {
+    if (noteDraft.value === note) error.value = String(cause);
+  } finally {
+    noteBusy.value = false;
+  }
+}
+
+function toggleSource(id: string) {
+  sourceIds.value = sourceIds.value.includes(id)
+    ? sourceIds.value.filter((source) => source !== id)
+    : [...sourceIds.value, id].slice(0, 8);
+  if (sourceIds.value.length <= 8) scopeNotice.value = "";
+}
+
+function onQuestionInput() {
+  const mention = /(?:^|\s)@([^@\s]*)$/.exec(question.value);
+  if (mention) {
+    sourcesOpen.value = true;
+    sourceSearch.value = mention[1];
+  }
+}
+
+function selectSource(id: string) {
+  toggleSource(id);
+  question.value = question.value.replace(/(^|\s)@[^@\s]*$/, "$1");
+  sourceSearch.value = "";
+}
+
+async function send() {
+  const prompt = question.value.trim();
+  if (!prompt || busy.value || !historyReady.value || sourceIds.value.length > 8 || sourceIds.value.length < minimumSources.value) return;
+  if (engine.value === "notebooklm" && !bindingValid.value) return;
+  const remote = engine.value === "notebooklm" ? {
+    notebookId: remoteNotebook.value.trim(),
+    sources: Object.fromEntries(Object.entries(remoteSources.value).map(([id, remoteId]) => [id, remoteId.trim()])),
+  } : undefined;
+  const version = draftVersion;
+  const scope = [...sourceIds.value];
+  if (!pending || pending.question !== prompt || pending.mode !== mode.value || JSON.stringify(pending.notebooklm) !== JSON.stringify(remote) || JSON.stringify(pending.sourceIds) !== JSON.stringify(scope)) {
+    pending = {
+      conversationId: selected.value || crypto.randomUUID(),
+      requestId: crypto.randomUUID(),
+      notebookId: notebookId.value,
+      question: prompt,
+      sourceIds: scope,
+      mode: mode.value,
+      notebooklm: remote,
+    };
+  }
+  busy.value = true;
+  error.value = "";
+  sourcesOpen.value = false;
+  try {
+    const conversation = await askResearch(pending);
+    if (version === draftVersion) {
+      if (remote) {
+        try { localStorage.setItem(bindingKey.value, JSON.stringify(remote)); } catch { /* The answer is already saved. */ }
+      }
+      pending = undefined;
+      selected.value = conversation.id;
+      question.value = "";
+    }
+    history.value = [conversation, ...history.value.filter(({ id }) => id !== conversation.id)];
+    await nextTick();
+    if (version === draftVersion) lastTurn.value?.scrollIntoView?.({ block: "start" });
+  } catch (cause) {
+    if (version === draftVersion) error.value = String(cause);
+  } finally {
+    busy.value = false;
+  }
+}
+
+const prompts: { label: string; text: string; mode: ResearchMode }[] = [
+  { label: "梳理研究方法", mode: "closeReading", text: "这项研究解决了什么问题？请梳理方法、实验依据和主要局限。" },
+  { label: "核验一个结论", mode: "claimCheck", text: "文献中的主要结论分别有何直接证据？指出反例、适用条件和证据不足之处。" },
+  { label: "检查复现条件", mode: "reproduction", text: "要复现这项研究，哪些数据、代码、参数和评估条件已经公开？还缺哪些信息？" },
+  { label: "提出后续问题", mode: "researchGap", text: "从文献的局限与分歧出发，提出可检验的后续问题，说明所需证据和可用的对照。" },
+  { label: "比较相关文献", mode: "compare", text: "比较所选文献的研究问题、方法、结果和局限，指出可以直接比较的证据。" },
+];
+
+const specOverview = { label: "概览这份规范", mode: "closeReading" as const,
+  text: "请概述这份规范：适用范围、总体架构和主要功能分工是什么？" };
+const availablePrompts = computed(() => {
+  const id = sourceIds.value[0];
+  if (sourceIds.value.length === 1 && documents.value.some(item => item.id === id && item.kind === "spec")) {
+    return [specOverview, ...prompts.slice(1)];
+  }
+  return prompts;
+});
+
+function retryQuestion(turn: ResearchTurn) {
+  if (turn.sourceIds) sourceIds.value = [...turn.sourceIds];
+  mode.value = turn.mode ?? "general";
+  question.value = turn.question;
+  composer.value?.focus();
+}
+
+function choosePrompt(prompt: typeof prompts[number]) {
+  mode.value = prompt.mode;
+  if (!question.value.trim()) question.value = prompt.text;
+  composer.value?.focus();
+}
+</script>
+
+<template>
+  <main class="research-page" aria-labelledby="research-title">
+    <aside class="history" aria-label="研究对话历史">
+      <button class="new" type="button" :disabled="busy" @click="switchTo()">＋ 新对话</button>
+      <nav v-if="history.length" aria-label="历史对话">
+        <button v-for="item in history" :key="item.id" type="button" :title="item.title"
+          :aria-current="item.id === selected ? 'true' : undefined" :disabled="busy"
+          @click="switchTo(item)">{{ item.title }}</button>
+      </nav>
+    </aside>
+    <section class="research-content">
+      <header class="top">
+        <h1 id="research-title">研究助手</h1>
+        <ModelPicker />
+      </header>
+      <div class="conversation">
+        <div v-if="!active?.turns.length" class="intro">
+          <h2>你想研究什么？</h2>
+          <p>添加已导入的论文或协议，围绕文献证据提问。</p>
+        </div>
+        <template v-for="(turn, index) in active?.turns" :key="turn.id">
+          <article :ref="el => { if (el && index === active!.turns.length - 1) lastTurn = el as HTMLElement; }">
+            <p class="question">{{ turn.question }}</p>
+            <p v-if="turn.sourceIds?.length" class="scope">
+              本轮文献：{{ turn.sourceIds.map(id => documents.find(item => item.id === id)?.title ?? id).join("、") }}
+            </p>
+            <details v-if="turn.coverage?.length" class="citation">
+              <summary>证据覆盖 · {{ modeLabels[turn.mode ?? "general"] }}</summary>
+              <ul>
+                <li v-for="item in turn.coverage" :key="item.sourceId">
+                  {{ item.title }} · {{ item.directPassages ? `${item.directPassages} 段规范原文` : item.verifiedQuotes ? `${item.verifiedQuotes} 条核验摘录` : "当前摘录未覆盖" }}
+                </li>
+              </ul>
+            </details>
+            <p v-if="turn.context" class="scope">
+              本轮回答使用 {{ turn.context.documents }} 篇文献 · {{ turn.context.passages }} 段原文 · {{ turn.context.notes }} 条专题笔记
+            </p>
+            <p v-if="turn.provider === 'notebooklm'" class="scope">
+              NotebookLM · {{ turn.citations.length ? `${turn.citations.length} 条来源引用` : "未返回可匹配的引用" }}
+            </p>
+            <div class="answer" v-html="renderMarkdown(turn.text)" />
+            <p v-if="turn.unavailable.length" class="notice">无法读取正文：{{ turn.unavailable.join("、") }}</p>
+            <p v-if="turn.evidence?.length" class="notice">
+              回答未标注有效引用。下方是本轮供模型参考的原文摘录。
+            </p>
+            <details v-for="citation in (turn.citations.length ? turn.citations : turn.evidence)" :key="citation.label" class="citation">
+              <summary>{{ citation.label }} · {{ citation.title }}{{ citation.page ? ` · 第 ${citation.page} 页` : citation.section ? ` · ${citation.section}` : "" }}</summary>
+              <blockquote>{{ citation.excerpt }}</blockquote>
+              <button type="button" :disabled="!documents.some(({ id }) => id === citation.sourceId)"
+                @click="emit('open-source', citation.sourceId, citation.page ?? undefined, citation.section ?? undefined)">打开原文</button>
+            </details>
+            <button v-if="turn.coverage?.length && !turn.citations.length" type="button" :disabled="busy"
+              @click="retryQuestion(turn)">重新提问</button>
+            <button type="button" :disabled="noteBusy" @click="editNote(active!, turn)">保存到专题</button>
+            <span v-if="savedNote === turn.id" role="status">已保存到专题</span>
+            <form v-if="noteDraft?.turnId === turn.id" class="save-note" @submit.prevent="submitNote">
+              <p v-if="!notebookChoices.length">请先在专题文献库创建专题。</p>
+              <template v-else>
+                <label>保存到
+                  <select v-model="noteDraft.notebookId" :disabled="noteBusy" required>
+                    <option v-for="item in notebookChoices" :key="item.id" :value="item.id">{{ item.title }}</option>
+                  </select>
+                </label>
+                <label>笔记标题<input v-model="noteDraft.title" :disabled="noteBusy" required /></label>
+                <label>笔记正文<textarea v-model="noteDraft.text" :disabled="noteBusy" rows="4" required /></label>
+                <button :disabled="noteBusy">保存证据笔记</button>
+              </template>
+              <button type="button" :disabled="noteBusy" @click="noteDraft = undefined">取消</button>
+            </form>
+          </article>
+        </template>
+        <p v-if="scopeNotice" class="notice" role="status">{{ scopeNotice }}</p>
+        <p v-if="storageError" class="notice" role="status">
+          {{ storageError }} <button v-if="!historyReady" type="button" @click="restoreHistory">重试</button>
+        </p>
+        <p v-if="error" class="notice" role="alert">{{ error }}</p>
+        <form class="composer" @submit.prevent="send">
+          <textarea ref="composer" v-model="question" aria-label="研究问题" maxlength="4000" rows="3"
+            placeholder="输入研究问题，或输入 @ 选择文献" :disabled="busy" @input="onQuestionInput" />
+          <div v-if="sourceIds.length" class="sources">
+            <button v-for="id in sourceIds" :key="id" type="button" :disabled="busy"
+              :aria-label="`移除文献 ${documents.find(item => item.id === id)?.title ?? id}`"
+              @click="toggleSource(id)">{{ documents.find(item => item.id === id)?.title ?? id }} ×</button>
+          </div>
+          <p v-if="sourceIds.length < minimumSources" class="notice">此模式至少需要选择 {{ minimumSources }} 篇文献。</p>
+          <label>分析引擎
+            <select v-model="engine" :disabled="busy">
+              <option value="matrixstudy">MatrixStudy</option>
+              <option value="notebooklm">NotebookLM</option>
+            </select>
+          </label>
+          <fieldset v-if="engine === 'notebooklm'" :disabled="busy">
+            <legend>绑定已有 NotebookLM 笔记本</legend>
+            <label>NotebookLM 笔记本
+              <select :value="remoteNotebook"  :disabled="listing || loggingIn"
+                @change="associateNotebook(($event.target as HTMLSelectElement).value)">
+                <option value="">选择要关联的笔记本</option>
+                <option v-if="remoteNotebook && !remoteNotebooks.some(item => item.id === remoteNotebook)"
+                  :value="remoteNotebook">已关联 · {{ remoteNotebook }}</option>
+                <option v-for="item in remoteNotebooks" :key="item.id" :value="item.id">{{ item.title || item.id }}</option>
+              </select>
+            </label>
+            <button type="button" :disabled="listing || loggingIn" @click="refreshNotebooks">{{ listing ? "读取中…" : "刷新笔记本列表" }}</button>
+            <button v-if="!listed || listingError || loggingIn" type="button" :disabled="listing || loggingIn" @click="signIn()">
+              {{ loggingIn && !reusingChrome ? "等待 Google 登录…" : "登录 NotebookLM" }}
+            </button>
+            <button v-if="!listed || listingError || loggingIn" type="button" :disabled="listing || loggingIn"
+              @click="signIn(false, true)">
+              {{ loggingIn && reusingChrome ? "正在连接 Chrome 会话…" : "使用 Chrome 已登录会话" }}
+            </button>
+            <p v-if="loggingIn && reusingChrome" role="status">如 macOS 弹出钥匙串提示，请允许读取 Chrome 的登录会话。</p>
+            <p v-else-if="loggingIn" role="status">请在打开的 Chrome 窗口完成 Google 登录，成功后将自动加载笔记本。</p>
+            <p v-if="listingError" role="alert">{{ listingError }}</p>
+            <button v-if="listingError && !loggingIn && !listing" type="button" @click="signIn(true)">
+              清除旧会话并重新登录
+            </button>
+            <p v-else-if="listed && !remoteNotebooks.length" role="status">账号里没有可用的笔记本。</p>
+            <label v-for="id in (remoteNotebook ? sourceIds : [])" :key="id">
+              {{ documents.find(item => item.id === id)?.title ?? id }} 的 NotebookLM 来源 ID
+              <input v-model.trim="remoteSources[id]" required />
+            </label>
+            <p class="scope">发送问题到已绑定的 NotebookLM 笔记本。请绑定对应版本的现有来源。</p>
+          </fieldset>
+          <div class="actions">
+            <select v-model="mode" aria-label="研究模式" :disabled="busy">
+              <option v-for="(label, id) in modeLabels" :key="id" :value="id">{{ label }}</option>
+            </select>
+            <span class="scope">{{ sourceIds.length ? `问答范围：${sourceIds.length} 篇已选文献` : "通用问答 · 未选择文献" }}</span>
+            <button type="button" :aria-expanded="sourcesOpen" :disabled="busy"
+              @click="sourcesOpen = !sourcesOpen; sourceSearch = ''">添加文献</button>
+            <button class="send" :disabled="busy || !historyReady || sourceIds.length > 8 || sourceIds.length < minimumSources || (engine === 'notebooklm' && !bindingValid) || !question.trim()">{{ busy ? (mode === "general" ? "正在研究…" : "正在核验证据并生成回答…") : "发送问题" }}</button>
+          </div>
+          <section v-if="sourcesOpen" class="source-picker" aria-label="选择文献">
+            <input v-model="sourceSearch" aria-label="搜索已导入文献" placeholder="搜索已导入文献" />
+            <p v-if="!matching.length">没有匹配的已导入文献。</p>
+            <label v-for="item in matching" :key="item.id">
+              <input type="checkbox" :checked="sourceIds.includes(item.id)"
+                :disabled="sourceIds.length >= 8 && !sourceIds.includes(item.id)"
+                @change="selectSource(item.id)" /> {{ item.title }}
+            </label>
+          </section>
+        </form>
+        <div v-if="!active?.turns.length && !busy" class="prompts">
+          <button v-for="prompt in availablePrompts" :key="prompt.label" type="button"
+            @click="choosePrompt(prompt)">{{ prompt.label }}</button>
+        </div>
+      </div>
+    </section>
+  </main>
+</template>
+
+<style scoped>
+.research-page { display: grid; grid-template-columns: minmax(145px, 220px) minmax(0, 1fr); flex: 1; min-width: 0; min-height: 0; background: var(--panel); color: var(--fg); }
+.history { padding: 18px 12px; overflow: auto; background: var(--panel); border-right: 1px solid var(--line); }
+.history nav { display: grid; gap: 6px; margin-top: 16px; }
+.history nav button { text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.history nav [aria-current], .new { background: var(--accent-soft); border-color: var(--line); font-weight: 600; }
+.research-content { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.top { display: flex; justify-content: space-between; align-items: center; padding: 12px 22px; border-bottom: 1px solid var(--line); gap: 12px; }
+h1 { margin: 0; font-size: 18px; }
+.conversation { flex: 1; min-height: 0; overflow: auto; padding: 20px clamp(14px, 5vw, 60px) 32px; }
+.conversation > * { width: min(100%, 760px); margin-inline: auto; box-sizing: border-box; }
+.intro { padding-top: clamp(22px, 10vh, 85px); margin-bottom: 24px; }
+h2 { font-size: clamp(26px, 4vw, 40px); margin: 0 0 10px; }
+.intro p, .notice { color: var(--fg-dim); }
+.composer { border: 1px solid var(--line); border-radius: 14px; padding: 12px; }
+textarea, button, input, select { font: inherit; color: inherit; }
+textarea { display: block; box-sizing: border-box; width: 100%; padding: 8px; border: 0; resize: vertical; background: var(--panel); }
+button { cursor: pointer; background: var(--panel); border: 1px solid var(--line); padding: 6px 10px; border-radius: 7px; }
+select { padding: 6px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); }
+button:disabled { opacity: .55; cursor: default; }
+button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.actions, .sources, .prompts { display: flex; gap: 8px; flex-wrap: wrap; }
+.actions { align-items: center; margin-top: 8px; }
+.scope { color: var(--fg-dim); font-size: 13px; margin-right: auto; }
+.send { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.sources button { max-width: 100%; overflow-wrap: anywhere; }
+.prompts { margin-top: 14px; }
+.prompts button { flex: 1; text-align: left; padding: 12px; }
+.source-picker { margin-top: 14px; max-height: 190px; overflow: auto; border-top: 1px solid var(--line); padding: 8px; }
+.source-picker > input { box-sizing: border-box; width: 100%; padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+.source-picker label { display: block; margin-top: 8px; }
+article { margin-bottom: 24px; overflow-wrap: anywhere; }
+.question { padding: 12px 14px; background: var(--accent-soft); border-radius: 9px; white-space: pre-wrap; }
+.save-note { display: grid; gap: 8px; padding: 12px; margin-top: 8px; border: 1px solid var(--line); }
+.save-note label { display: grid; gap: 4px; }
+.save-note textarea { border: 1px solid var(--line); }
+.answer { line-height: 1.65; overflow: auto; }
+.answer :deep(table) { border-collapse: collapse; width: 100%; }
+.answer :deep(th), .answer :deep(td) { border: 1px solid var(--line); padding: 8px 10px; text-align: left; }
+.answer :deep(th) { background: var(--bg-elev); }
+.citation { padding: 7px 10px; margin-top: 6px; border: 1px solid var(--line); border-radius: 7px; }
+.citation summary { cursor: pointer; }
+blockquote { margin: 10px 0; white-space: pre-wrap; }
+@media (max-width: 620px) {
+  .research-page { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .history { max-height: 22vh; border-right: 0; border-bottom: 1px solid var(--line); }
+}
+</style>

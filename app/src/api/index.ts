@@ -2,9 +2,10 @@
 // calls here keeps stores/components free of command-name strings and makes
 // the API surface mockable in tests.
 
-import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+import { Channel, invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { Index } from "../lib/segmentQuery";
+import { isOnlineVideo } from "../lib/videoSource";
 
 export type { Index };
 
@@ -321,14 +322,15 @@ export type ChatEvent =
   | { type: "sessionStarted"; sessionId: string }
   | { type: "citations"; citations: Citation[] };
 
-export function loadIndex(): Promise<Index> {
-  return invoke<Index>("load_index");
+export function loadIndex(courseId?: string): Promise<Index> {
+  return courseId ? invoke<Index>("load_index", { courseId }) : invoke<Index>("load_index");
 }
 
 export async function resolveAsset(
   kind: AssetKind,
   filename: string,
 ): Promise<string> {
+  if (kind === "video" && isOnlineVideo(filename)) return filename;
   const resolved = await invoke<string>("resolve_asset", { kind, filename });
   // Videos are served over a loopback HTTP server (WKWebView can't stream
   // large files over the asset:// custom scheme). HTTP URLs are used as-is;
@@ -929,18 +931,14 @@ export interface TranslatedLine {
 
 /**
  * Translates a whole document progressively: untranslated passages go out in
- * slices and every line the model finishes is emitted on `translate://line`
- * while the request is still running (listen with [`onTranslatedLine`]). The
- * promise resolves with the complete result — cached lines included — when
- * every slice is done. Chinese/too-short entries are null.
+ * slices. The callback receives completed lines for this request only.
+ * The promise resolves with the complete result, including cached lines.
  */
-export function translateDocument(texts: string[]): Promise<Array<string | null>> {
-  return invoke<Array<string | null>>("translate_document", { texts });
-}
-
-/** Subscribes to finished lines of a running [`translateDocument`]. */
-export function onTranslatedLine(handler: (line: TranslatedLine) => void): Promise<UnlistenFn> {
-  return listen<TranslatedLine>("translate://line", (event) => handler(event.payload));
+export function translateDocument(
+  texts: string[],
+  onLine: (line: TranslatedLine) => void,
+): Promise<Array<string | null>> {
+  return invoke<Array<string | null>>("translate_document", { texts, onLine: new Channel(onLine) });
 }
 
 export function deleteHighlight(id: string): Promise<boolean> {
@@ -965,4 +963,116 @@ export function highlightsToMarkdown(title: string, highlights: Highlight[]): st
     }
   }
   return lines.join("\n");
+}
+
+export interface ResearchCitation {
+  label: string;
+  sourceId: string;
+  title: string;
+  page: number | null;
+  section: string | null;
+  excerpt: string;
+}
+
+export type ResearchMode = "general" | "closeReading" | "compare" | "claimCheck" | "reproduction" | "researchGap";
+
+export interface ResearchAnswer {
+  provider?: "notebooklm" | null;
+  text: string;
+  evidence?: ResearchCitation[];
+  context?: { documents: number; passages: number; notes: number } | null;
+  citations: ResearchCitation[];
+  unavailable: string[];
+  coverage?: { sourceId: string; title: string; verifiedQuotes: number; directPassages?: number }[];
+}
+
+export interface ResearchTurn extends ResearchAnswer {
+  id: string;
+  question: string;
+  mode?: ResearchMode;
+  sourceIds: string[] | null;
+}
+
+export interface ResearchConversation {
+  id: string;
+  title: string;
+  notebookId: string | null;
+  sourceIds: string[];
+  turns: ResearchTurn[];
+}
+
+export interface ResearchRequest {
+  notebooklm?: { notebookId: string; sources: Record<string, string> };
+  conversationId: string;
+  requestId: string;
+  notebookId: string | null;
+  question: string;
+  mode: ResearchMode;
+  sourceIds: string[];
+}
+
+export function loadResearchHistory(legacy: unknown[]): Promise<ResearchConversation[]> {
+  return invoke("load_research_history", { legacy });
+}
+
+export function askResearch(request: ResearchRequest): Promise<ResearchConversation> {
+  return invoke("ask_research", { request });
+}
+
+export function saveResearchNote(note: {
+  conversationId: string;
+  turnId: string;
+  notebookId: string;
+  title: string;
+  text: string;
+}): Promise<void> {
+  return invoke("save_research_note", note);
+}
+
+export async function loadPaperNotebooks<T>(): Promise<T[]> {
+  const key = "matrixstudy.paper-notebooks.v1";
+  const legacy = JSON.parse(localStorage.getItem(key) ?? "[]");
+  const notebooks = await invoke<T[]>("load_paper_notebooks", { legacy });
+  if (legacy.length) localStorage.removeItem(key);
+  return notebooks;
+}
+
+export interface NotebookPaper {
+  arxivId: string;
+  title: string;
+  error?: string | null;
+}
+
+export interface NotebookEvidence {
+  id: string;
+  sourceId?: string;
+  citations?: ResearchCitation[];
+  title: string;
+  page?: number;
+  text: string;
+}
+
+export interface PaperNotebook {
+  id: string;
+  title: string;
+  question: string;
+  sources: string[];
+  notes: NotebookEvidence[];
+  pendingPapers?: NotebookPaper[];
+}
+
+export function queueNotebookPapers(notebookId: string, title: string | null, papers: NotebookPaper[]) {
+  return invoke<PaperNotebook>("queue_notebook_papers", { notebookId, title, papers });
+}
+
+export function importNotebookPaper(notebookId: string, arxivId: string) {
+  return invoke<PaperNotebook>("import_notebook_paper", { notebookId, arxivId });
+}
+
+export function listNotebookLmNotebooks(): Promise<{ id: string; title: string }[]> {
+  return invoke("list_notebooklm_notebooks");
+}
+
+export function loginNotebookLm(fresh = false, reuseChrome = false): Promise<void> {
+  return invoke("login_notebooklm", { fresh, reuseChrome });
 }

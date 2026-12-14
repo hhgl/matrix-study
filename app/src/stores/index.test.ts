@@ -71,6 +71,18 @@ describe("useIndexStore", () => {
     expect(store.episodes).toHaveLength(1);
   });
 
+  it("keeps the current document index when a slower previous request finishes", async () => {
+    const store = useIndexStore();
+    let resolvePrevious!: (value: Index) => void;
+    const previous = store.load(() => new Promise(resolve => { resolvePrevious = resolve; }), "course");
+    const paper = { ...SAMPLE, chapters: [] };
+    await store.load(async () => paper, "paper");
+    resolvePrevious(SAMPLE);
+    expect(await previous).toBe(false);
+    expect(store.courseId).toBe("paper");
+    expect(store.chapters).toEqual([]);
+  });
+
   it("sectionsFlat flattens every section across chapters", async () => {
     const store = useIndexStore();
     await store.load(async () => SAMPLE);

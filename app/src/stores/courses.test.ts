@@ -70,6 +70,16 @@ describe("courses store", () => {
     expect(store.active?.title).toBe("大学物理");
   });
 
+  it("adds a newly imported spec to the cached library when opening it", async () => {
+    const imported: Course = { ...PHYSICS, id: "spec-38300", kind: "spec", title: "3GPP TS 38.300" };
+    const store = useCoursesStore();
+    store.bindBackend(fakeBackend({ switchCourse: vi.fn().mockResolvedValue(imported) }));
+    await store.load();
+    await store.switchTo(imported.id);
+    expect(store.courses.filter(course => course.kind === "spec")).toEqual([imported]);
+    expect(store.active?.id).toBe(imported.id);
+  });
+
   it("switching to the active course is a no-op", async () => {
     const backend = fakeBackend();
     const store = useCoursesStore();

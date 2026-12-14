@@ -86,12 +86,15 @@ export const useCoursesStore = defineStore("courses", {
     /** Switches the active course; the caller reloads course content. */
     async switchTo(id: string): Promise<Course> {
       if (id === this.activeCourseId) {
-        const current = this.active;
+        const current = this.courses.find((course) => course.id === id);
         if (current) return current;
       }
       this.loading = true;
       try {
         const course = await this.backend.switchCourse(id);
+        const index = this.courses.findIndex((entry) => entry.id === course.id);
+        if (index === -1) this.courses.push(course);
+        else this.courses[index] = course;
         this.activeCourseId = course.id;
         this.error = "";
         return course;

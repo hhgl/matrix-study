@@ -30,17 +30,22 @@ import {
   type BilibiliPreview,
   type Course,
   type FeedPaper,
+  type NotebookPaper,
+  type PaperNotebook,
+  loadPaperNotebooks,
+  queueNotebookPapers,
   type PaperPreview,
   type SpecPreview,
   type SpecVersion,
 } from "../api";
 
-const props = defineProps<{ visible: boolean; source?: DiscoverSource }>();
+const props = defineProps<{ visible: boolean; source?: DiscoverSource; targetNotebookId?: string }>();
 /** Which catalogue the page shows: arXiv papers, 3GPP specs or B 站 courses. */
 export type DiscoverSource = "arxiv" | "spec" | "bilibili";
 const emit = defineEmits<{
   (event: "close"): void;
   (event: "imported", course: Course): void;
+  (event: "notebook-queued", notebook: PaperNotebook, paperIds: string[]): void;
 }>();
 
 
@@ -102,6 +107,8 @@ function currentModelName(): string {
   return llm.config.value?.model ?? "";
 }
 const total = ref(0);
+const resultSort = ref("按提交时间倒序");
+const resultQuery = ref("");
 const loading = ref(false);
 const loaded = ref(false);
 const error = ref("");
@@ -112,6 +119,7 @@ const previewError = ref("");
 const importing = ref(false);
 const stage = ref("");
 const importedId = ref("");
+const importedPaper = ref("");
 const sources = ref<Array<{ id: "search" | "author"; text: string }>>(loadSources());
 
 const queryLabel = computed(() => {
@@ -163,8 +171,14 @@ function switchMode(next: "latest" | "search" | "author") {
   void load();
 }
 
+function submitSearch() {
+  if (mode.value === "latest" && text.value.trim()) mode.value = "search";
+  void load();
+}
+
+let feedRequest = 0;
 async function load() {
-  if (loading.value) return;
+  const request = ++feedRequest;
   loading.value = true;
   error.value = "";
   const input = mode.value === "latest" ? "" : queryLabel.value;
@@ -172,16 +186,21 @@ async function load() {
   const feedCategory = category.value;
   try {
     const feed = await discoverPapers(input, feedMode === "latest" ? feedCategory : "", PAGE);
+    if (request !== feedRequest) return;
     papers.value = feed.papers;
     total.value = feed.total;
+    resultQuery.value = feed.query;
+    resultSort.value = feedMode === "search" && input && !input.startsWith("au:")
+      ? "按相关性排序" : "按提交时间倒序";
     loaded.value = true;
     void translateListing(feed.papers);
   } catch (e) {
+    if (request !== feedRequest) return;
     papers.value = [];
     total.value = 0;
     error.value = message(e);
   } finally {
-    loading.value = false;
+    if (request === feedRequest) loading.value = false;
   }
 }
 
@@ -301,20 +320,80 @@ async function pick(paper: FeedPaper) {
   selected.value = paper;
   preview.value = null;
   previewError.value = "";
-  importedId.value = "";
   previewing.value = true;
   void translateFullAbstract(paper);
   try {
-    preview.value = await probePaper(paper.version || paper.arxivId);
+    const result = await probePaper(paper.version || paper.arxivId);
+    if (selected.value === paper) preview.value = result;
   } catch (e) {
-    previewError.value = message(e);
+    if (selected.value === paper) previewError.value = message(e);
   } finally {
-    previewing.value = false;
+    if (selected.value === paper) previewing.value = false;
   }
 }
 
-async function importSelected() {
-  const paper = selected.value;
+const selectingPapers = ref(false);
+const pickedPapers = ref<NotebookPaper[]>([]);
+const showNotebookPicker = ref(false);
+const notebookChoices = ref<PaperNotebook[]>([]);
+const notebookTarget = ref("");
+let newNotebookId = "";
+const notebookTitle = ref("");
+const queueBusy = ref(false);
+const queueError = ref("");
+
+function paperKey(paper: FeedPaper) { return paper.version || paper.arxivId; }
+
+function togglePicked(paper: FeedPaper) {
+  const arxivId = paperKey(paper);
+  if (pickedPapers.value.some(item => item.arxivId === arxivId)) {
+    pickedPapers.value = pickedPapers.value.filter(item => item.arxivId !== arxivId);
+  } else {
+    pickedPapers.value.push({ arxivId, title: paper.title });
+  }
+}
+
+async function pickNotebook() {
+  if (queueBusy.value || !pickedPapers.value.length) return;
+  showNotebookPicker.value = true;
+  queueBusy.value = true;
+  queueError.value = "";
+  notebookTarget.value = "";
+  newNotebookId = crypto.randomUUID();
+  notebookTitle.value = mode.value === "search" && text.value.trim()
+    ? text.value.trim() : pickedPapers.value[0].title;
+  try {
+    notebookChoices.value = await loadPaperNotebooks<PaperNotebook>();
+    notebookTarget.value = notebookChoices.value.some(item => item.id === props.targetNotebookId)
+      ? props.targetNotebookId ?? "" : "";
+  } catch (cause) {
+    queueError.value = message(cause);
+  } finally {
+    queueBusy.value = false;
+  }
+}
+
+async function queueSelection() {
+  if (queueBusy.value || !pickedPapers.value.length) return;
+  const title = notebookTarget.value ? null : notebookTitle.value.trim();
+  if (!notebookTarget.value && !title) return;
+  queueBusy.value = true;
+  queueError.value = "";
+  try {
+    const requested = pickedPapers.value.map(item => ({ ...item }));
+    const notebook = await queueNotebookPapers(notebookTarget.value || newNotebookId, title, requested);
+    pickedPapers.value = [];
+    selectingPapers.value = false;
+    showNotebookPicker.value = false;
+    emit("notebook-queued", notebook, requested.map(item => item.arxivId));
+  } catch (cause) {
+    queueError.value = message(cause);
+  } finally {
+    queueBusy.value = false;
+  }
+}
+
+async function importSelected(paper: FeedPaper | null = selected.value) {
   if (!paper || importing.value) return;
   importing.value = true;
   stage.value = "读取 arXiv 元数据…";
@@ -330,6 +409,7 @@ async function importSelected() {
   try {
     const course = await importPaper(paper.version || paper.arxivId);
     importedId.value = course.id;
+    importedPaper.value = paperKey(paper);
     emit("imported", course);
   } catch (e) {
     error.value = message(e);
@@ -852,7 +932,7 @@ defineExpose({
     </template>
 
     <template v-else>
-    <form class="search" data-role="discover-search" @submit.prevent="load">
+    <form class="search" data-role="discover-search" @submit.prevent="submitSearch">
       <span class="search-icon">⌕</span>
       <input
         v-model="text"
@@ -871,7 +951,7 @@ defineExpose({
         <option v-for="c in CATEGORIES" :key="c" :value="c">{{ c }}</option>
       </select>
       <button type="submit" class="go" :disabled="loading" data-action="discover-run">
-        {{ loading ? "加载中…" : mode === "latest" ? "刷新" : "搜索" }}
+        {{ loading ? "加载中…" : mode === "latest" && !text.trim() ? "刷新" : "搜索" }}
       </button>
     </form>
 
@@ -919,9 +999,46 @@ defineExpose({
       >{{ translating ? "翻译中…" : translate ? "中 ✓" : "译" }}</button>
     </nav>
 
+    <div class="batch-actions" aria-label="批量加入专题">
+      <button type="button" :aria-pressed="selectingPapers"
+        @click="selectingPapers = !selectingPapers; showNotebookPicker = false">批量选择</button>
+      <template v-if="selectingPapers">
+        <span role="status">已选 {{ pickedPapers.length }} 篇</span>
+        <button type="button" :disabled="!pickedPapers.length || queueBusy" @click="pickNotebook">加入专题</button>
+        <button type="button" :disabled="!pickedPapers.length || queueBusy"
+          @click="pickedPapers = []; showNotebookPicker = false">清空选择</button>
+      </template>
+    </div>
+    <details v-if="selectingPapers && pickedPapers.length" class="batch-actions">
+      <summary>已选文献清单</summary>
+      <ul>
+        <li v-for="item in pickedPapers" :key="item.arxivId">
+          {{ item.title }}
+          <button type="button" :disabled="queueBusy"
+            @click="pickedPapers = pickedPapers.filter(paper => paper.arxivId !== item.arxivId)">移除</button>
+        </li>
+      </ul>
+    </details>
+    <form v-if="showNotebookPicker && selectingPapers" class="batch-actions" @submit.prevent="queueSelection">
+      <label>目标专题
+        <select v-model="notebookTarget" :disabled="queueBusy">
+          <option value="">新建专题</option>
+          <option v-for="item in notebookChoices" :key="item.id" :value="item.id">{{ item.title }}</option>
+        </select>
+      </label>
+      <label v-if="!notebookTarget">专题名称
+        <input v-model="notebookTitle" :disabled="queueBusy" required />
+      </label>
+      <button :disabled="queueBusy || (!notebookTarget && !notebookTitle.trim())">
+        {{ notebookTarget ? "添加到专题" : "新建专题并添加" }}
+      </button>
+      <button type="button" :disabled="queueBusy" @click="showNotebookPicker = false">取消</button>
+      <p v-if="queueError" role="alert">{{ queueError }}</p>
+    </form>
+
     <p v-if="loaded && !error" class="meta" data-role="discover-meta">
-      {{ total > 0 ? `共 ${total} 篇 · 按提交时间倒序` : "没有匹配的论文" }}
-      <span v-if="queryLabel && mode !== 'latest'" class="dim">· {{ queryLabel }}</span>
+      {{ total > 0 ? `共 ${total} 篇 · ${resultSort}` : "没有匹配的论文" }}
+      <span v-if="queryLabel && mode !== 'latest'" class="dim" :title="resultQuery">· {{ queryLabel }}</span>
     </p>
     <p v-if="error" class="error" data-role="discover-error">{{ error }}</p>
 
@@ -931,9 +1048,12 @@ defineExpose({
           v-for="paper in papers"
           :key="paper.arxivId"
           class="card"
-          :class="{ selected: selected?.arxivId === paper.arxivId, imported: importedId && paper.arxivId === selected?.arxivId }"
+          :class="{ selected: selected?.arxivId === paper.arxivId, imported: importedPaper === paperKey(paper) }"
           :data-paper-id="paper.arxivId"
         >
+          <input v-if="selectingPapers" type="checkbox" class="batch-select"
+            :checked="pickedPapers.some(item => item.arxivId === paperKey(paper))"
+            :aria-label="`选择 ${paper.title}`" :disabled="queueBusy" @change="togglePicked(paper)" />
           <button type="button" class="card-main" data-action="pick-paper" @click="pick(paper)">
             <span class="card-title">{{ paper.title }}</span>
             <span v-if="translate && zh[paper.arxivId]?.title" class="card-title zh" data-role="card-title-zh">{{ zh[paper.arxivId].title }}</span>
@@ -956,12 +1076,12 @@ defineExpose({
             class="card-import"
             :disabled="importing"
             data-action="import-paper"
-            @click="pick(paper).then(importSelected)"
+            @click="importSelected(paper)"
           >导入</button>
         </li>
       </ul>
       <p v-else-if="loaded && !loading && !error" class="hint" data-role="discover-empty">
-        换个关键词或分类试试。
+        可尝试更具体的主题、英文关键词、论文标题或 arXiv 编号。
       </p>
 
       <aside class="preview" data-role="paper-preview-pane">
@@ -994,8 +1114,8 @@ defineExpose({
             class="import"
             :disabled="importing || !selected"
             data-action="import-selected"
-            @click="importSelected"
-          >{{ importing ? stage || "导入中…" : importedId ? "已导入 · 打开阅读" : "导入并阅读" }}</button>
+            @click="importSelected()"
+          >{{ importing ? stage || "导入中…" : importedPaper === paperKey(selected) ? "已导入 · 打开阅读" : "导入并阅读" }}</button>
           <p class="dim small">下载 PDF 与正文，生成章节锚点，约 10–30 秒。</p>
         </template>
         <p v-else class="dim" data-role="preview-empty">点一篇论文看摘要，再决定是否导入。</p>
@@ -1006,6 +1126,19 @@ defineExpose({
 </template>
 
 <style scoped>
+.batch-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 14px; }
+.batch-actions label { display: flex; align-items: center; gap: 6px; }
+.batch-actions button, .batch-actions input, .batch-actions select {
+  padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--panel); color: var(--fg); font: inherit;
+}
+.batch-actions li { margin-block: 4px; }
+.batch-actions summary { cursor: pointer; }
+.batch-actions button:enabled { cursor: pointer; }
+.batch-actions [aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+.batch-actions [role="alert"] { margin: 0; color: var(--danger); }
+.batch-select { margin-inline: 8px 0; flex-shrink: 0; }
+
 .discover {
   position: absolute;
   inset: 0;
@@ -1139,7 +1272,7 @@ h1 {
   border: 0;
   border-radius: 999px;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   font-weight: 600;
   cursor: pointer;
 }
@@ -1399,7 +1532,7 @@ h1 {
   border: 0;
   border-radius: 8px;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   font-size: 15px;
   font-weight: 600;
   cursor: pointer;

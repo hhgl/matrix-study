@@ -6,6 +6,9 @@ const listenMock = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => invokeMock(...args),
   convertFileSrc: (p: string) => `asset://localhost/${encodeURI(p)}`,
+  Channel: class {
+    constructor(readonly onmessage: (message: unknown) => void) {}
+  },
 }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: (...args: unknown[]) => listenMock(...args),
@@ -21,6 +24,7 @@ import {
   chat,
   onChatEvent,
   toAssetUrl,
+  translateDocument,
   type LlmConfig,
   type ChatRequest,
 } from "./index";
@@ -42,6 +46,23 @@ beforeEach(() => {
 });
 
 describe("typed invoke wrappers", () => {
+  it("routes streamed translations to the callback for their own request", async () => {
+    invokeMock.mockResolvedValue([null]);
+    const first = vi.fn();
+    const second = vi.fn();
+    await Promise.all([translateDocument(["first"], first), translateDocument(["second"], second)]);
+
+    const [requestA, requestB] = invokeMock.mock.calls;
+    expect(requestA[0]).toBe("translate_document");
+    expect(requestB[0]).toBe("translate_document");
+    const lineA = { index: 0, text: "甲" };
+    const lineB = { index: 0, text: "乙" };
+    requestB[1].onLine.onmessage(lineB);
+    requestA[1].onLine.onmessage(lineA);
+    expect(first.mock.calls).toEqual([[lineA]]);
+    expect(second.mock.calls).toEqual([[lineB]]);
+  });
+
   it("loadIndex calls load_index and returns the index", async () => {
     invokeMock.mockResolvedValue(SAMPLE_INDEX);
     const idx = await loadIndex();
@@ -69,6 +90,12 @@ describe("typed invoke wrappers", () => {
     });
     expect(url).toBe("http://127.0.0.1:54321/p01.mp4");
     expect(url).not.toContain("asset://localhost");
+  });
+
+  it("passes a course's public HTTPS video to the player", async () => {
+    const url = "https://see.stanford.edu/videos/courses/see/EE261/EE261-lecture01.mp4";
+    expect(await resolveAsset("video", url)).toBe(url);
+    expect(invokeMock).not.toHaveBeenCalled();
   });
 
   it("getTranscriptWindow forwards all four args", async () => {

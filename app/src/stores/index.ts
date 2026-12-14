@@ -15,6 +15,8 @@ export const useIndexStore = defineStore("index", {
   state: () => ({
     index: null as Index | null,
     loaded: false,
+    courseId: undefined as string | undefined,
+    loadRequest: 0,
     error: "" as string,
   }),
   getters: {
@@ -24,12 +26,18 @@ export const useIndexStore = defineStore("index", {
       (s.index?.chapters ?? []).flatMap((c) => c.sections),
   },
   actions: {
-    async load(loader: IndexLoader = defaultLoader): Promise<void> {
+    async load(loader: IndexLoader = defaultLoader, courseId?: string): Promise<boolean> {
+      const request = ++this.loadRequest;
       this.error = "";
       try {
-        this.index = await loader();
+        const index = await loader();
+        if (request !== this.loadRequest) return false;
+        this.index = index;
+        this.courseId = courseId;
         this.loaded = true;
+        return true;
       } catch (e) {
+        if (request !== this.loadRequest) return false;
         this.error = e instanceof Error ? e.message : String(e);
         throw e;
       }
