@@ -18,6 +18,8 @@ const props = withDefaults(
     readingStatus?: "idle" | "loading" | "ready" | "error";
     closeReading?: CloseReading | null;
     readingError?: string;
+    /** Fold to open when the card is asked for from the selection bar. */
+    reveal?: Fold | null;
   }>(),
   {
     pinned: false,
@@ -26,6 +28,7 @@ const props = withDefaults(
     readingStatus: "idle",
     closeReading: null,
     readingError: "",
+    reveal: null,
   },
 );
 
@@ -36,6 +39,8 @@ const emit = defineEmits<{
   (e: "save", payload: { note: string }): void;
   (e: "retryReading"): void;
 }>();
+
+type Fold = "original" | "translation" | "understanding" | "reading" | "readingWords" | "readingTranslation" | "writing" | "note";
 
 const open = reactive({
   original: false,
@@ -49,6 +54,16 @@ const open = reactive({
   writing: true,
   note: false,
 });
+
+// 翻译 / 解释 on the selection bar mean "show me this in the card": the card
+// opens on that fold. Immediate, because the card is mounted already open.
+watch(
+  () => props.reveal,
+  (fold) => {
+    if (fold) open[fold] = true;
+  },
+  { immediate: true },
+);
 
 const reading = computed(() => props.closeReading);
 // The 精读 section exists as soon as a reading was requested.

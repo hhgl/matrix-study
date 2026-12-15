@@ -34,6 +34,7 @@ export interface AnnotationState {
   explanation: string;
 }
 import { expandToSentence, sentenceContext } from "../lib/sentence";
+import type { TextAction } from "../lib/paperPrompts";
 import { fitScale } from "../lib/pdfFit";
 import { translateDocument } from "../api";
 import { looksChinese } from "../lib/textDetect";
@@ -74,7 +75,7 @@ const emit = defineEmits<{
   (e: "section-page", page: number): void;
   (e: "select", rect: Rect): void;
   (e: "selectCancel"): void;
-  (e: "textAction", payload: { action: "explain" | "translate" | "ask" | "reading"; text: string }): void;
+  (e: "textAction", payload: { action: TextAction; text: string }): void;
   (e: "closeReading"): void;
   (e: "textSelect", payload: { text: string; flipped: boolean; rect: { x: number; y: number; width: number; height: number } }): void;
   (
@@ -723,15 +724,22 @@ function saveHighlightFromSelection() {
 }
 
 function textAction(action: "explain" | "translate" | "ask" | "reading") {
+  // explain / translate → margin card (here); ask / reading → the parent.
   const sel = textSel.value;
   if (!sel) return;
-  emit("textAction", { action, text: sel.text });
-  // 精读 answers in the margin card, so the anchor has to survive the click;
-  // the other actions draft a chat message and the selection can go.
-  if (action !== "reading") {
-    textSel.value = null;
-    textSelPage.value = null;
+  if (action === "translate" || action === "explain") {
+    // Word-style: the translation and the explanation are comments in the
+    // margin, not chat messages. Open the card on that fold.
+    revealFold.value = action === "translate" ? "translation" : "understanding";
+    noteOpen.value = true;
+  } else {
+    emit("textAction", { action, text: sel.text });
+    if (action !== "reading") {
+      textSel.value = null;
+      textSelPage.value = null;
+    }
   }
+  // 精读 answers in the margin card too, so the anchor has to survive the click.
   actionsVisible.value = false;
   window.getSelection()?.removeAllRanges();
 }
@@ -838,6 +846,9 @@ const stackStyle = computed(() => ({
 function toggleNote() {
   noteOpen.value = !noteOpen.value;
 }
+
+/** Fold the selection bar asked for; MarginNote opens it on mount. */
+const revealFold = ref<"translation" | "understanding" | null>(null);
 
 /** Point on the page where the leader starts (pdf-body coordinates). */
 const anchorPoint = computed(() => {
@@ -1440,6 +1451,7 @@ onBeforeUnmount(() => {
             :reading-status="readingSource.status"
             :close-reading="readingSource.reading"
             :reading-error="readingSource.error"
+            :reveal="revealFold"
             @save="saveNote"
             @pin="pinNote"
             @unpin="unpinNote"
