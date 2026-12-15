@@ -319,20 +319,10 @@ describe("PdfViewer margin note strip", () => {
     expect(w.find('[data-role="margin-note"]').exists()).toBe(false);
   });
 
-  it("keeps 翻译 in the margin card — it never drafts a chat message", async () => {
+  it("offers only 追问 / 精读 / 高亮 / ✕ — the translation lives in the strip alone", async () => {
     const w = await mountWithSelection();
-    await w.find('[data-action="text-translate"]').trigger("click");
-    // the card opens on the translation, and nothing is sent to the chat
-    expect(w.emitted("textAction")).toBeUndefined();
-    expect(w.find('[data-role="margin-note"]').exists()).toBe(true);
-    expect(w.find('[data-role="annotation-translation"]').text()).toBe("滑动窗口注意力减小缓存");
-  });
-
-  it("keeps 解释 in the margin card, opened on the AI 理解 fold", async () => {
-    const w = await mountWithSelection();
-    await w.find('[data-action="text-explain"]').trigger("click");
-    expect(w.emitted("textAction")).toBeUndefined();
-    expect(w.find('[data-role="annotation-explanation"]').text()).toBe("解释");
+    const labels = w.findAll('[data-action^="text-"]').map((b) => b.text());
+    expect(labels).toEqual(["追问", "精读", "高亮", "✕"]);
   });
 
   it("still hands 追问 to the chat", async () => {

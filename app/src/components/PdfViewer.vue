@@ -723,23 +723,18 @@ function saveHighlightFromSelection() {
   window.getSelection()?.removeAllRanges();
 }
 
-function textAction(action: "explain" | "translate" | "ask" | "reading") {
-  // explain / translate → margin card (here); ask / reading → the parent.
+// Translation and explanation are comments in the margin strip (Word-style),
+// never bar buttons; only 追问 and 精读 leave the viewer.
+function textAction(action: TextAction) {
   const sel = textSel.value;
   if (!sel) return;
-  if (action === "translate" || action === "explain") {
-    // Word-style: the translation and the explanation are comments in the
-    // margin, not chat messages. Open the card on that fold.
-    revealFold.value = action === "translate" ? "translation" : "understanding";
-    noteOpen.value = true;
-  } else {
-    emit("textAction", { action, text: sel.text });
-    if (action !== "reading") {
-      textSel.value = null;
-      textSelPage.value = null;
-    }
+  emit("textAction", { action, text: sel.text });
+  // 精读 answers in the margin card, so the anchor has to survive the click;
+  // 追问 drafts a chat message and the selection can go.
+  if (action !== "reading") {
+    textSel.value = null;
+    textSelPage.value = null;
   }
-  // 精读 answers in the margin card too, so the anchor has to survive the click.
   actionsVisible.value = false;
   window.getSelection()?.removeAllRanges();
 }
@@ -846,9 +841,6 @@ const stackStyle = computed(() => ({
 function toggleNote() {
   noteOpen.value = !noteOpen.value;
 }
-
-/** Fold the selection bar asked for; MarginNote opens it on mount. */
-const revealFold = ref<"translation" | "understanding" | null>(null);
 
 /** Point on the page where the leader starts (pdf-body coordinates). */
 const anchorPoint = computed(() => {
@@ -1297,8 +1289,6 @@ onBeforeUnmount(() => {
             data-test="text-actions"
             :style="{ left: `${textSel.left}px`, top: `${textSel.top}px` }"
           >
-            <button data-action="text-explain" @mousedown.prevent @click="textAction('explain')">解释</button>
-            <button data-action="text-translate" @mousedown.prevent @click="textAction('translate')">翻译</button>
             <button data-action="text-ask" @mousedown.prevent @click="textAction('ask')">追问</button>
             <button v-if="paper" data-action="text-reading" @mousedown.prevent @click="textAction('reading')">精读</button>
             <button data-action="text-highlight" @mousedown.prevent @click="saveHighlightFromSelection">高亮</button>
@@ -1451,7 +1441,6 @@ onBeforeUnmount(() => {
             :reading-status="readingSource.status"
             :close-reading="readingSource.reading"
             :reading-error="readingSource.error"
-            :reveal="revealFold"
             @save="saveNote"
             @pin="pinNote"
             @unpin="unpinNote"
