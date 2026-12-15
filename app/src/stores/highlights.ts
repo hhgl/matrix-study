@@ -4,10 +4,12 @@
 import { defineStore } from "pinia";
 import {
   attachAnnotation,
+  attachCloseReading,
   deleteHighlight,
   listHighlights,
   saveHighlight,
   updateHighlightNote,
+  type CloseReading,
   type Highlight,
   type SaveHighlightInput,
 } from "../api";
@@ -22,6 +24,7 @@ export interface HighlightsBackend {
     explanation: string,
     question: string,
   ): Promise<boolean>;
+  attachCloseReading?(id: string, reading: CloseReading): Promise<boolean>;
   remove(id: string): Promise<boolean>;
 }
 
@@ -32,6 +35,7 @@ function defaultBackend(): HighlightsBackend {
     updateNote: (id, note) => updateHighlightNote(id, note),
     attachAnnotation: (id, translation, explanation, question) =>
       attachAnnotation(id, translation, explanation, question),
+    attachCloseReading: (id, reading) => attachCloseReading(id, reading),
     remove: (id) => deleteHighlight(id),
   };
 }
@@ -111,6 +115,15 @@ export const useHighlightsStore = defineStore("highlights", {
       );
       try {
         await this.backend.attachAnnotation?.(id, translation, explanation, question);
+      } catch (e) {
+        this.error = e instanceof Error ? e.message : String(e);
+      }
+    },
+    /** Persist a close reading on an existing highlight (高亮在前、精读在后). */
+    async attachReading(id: string, reading: CloseReading) {
+      this.items = this.items.map((h) => (h.id === id ? { ...h, closeReading: reading } : h));
+      try {
+        await this.backend.attachCloseReading?.(id, reading);
       } catch (e) {
         this.error = e instanceof Error ? e.message : String(e);
       }

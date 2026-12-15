@@ -2214,6 +2214,16 @@ pub async fn annotate_text(
     state.annotate_text(&text).await
 }
 
+/// 精读：难句拆解 + 写法学习（论文划词工具条）。
+#[tauri::command]
+pub async fn close_read_text(
+    state: tauri::State<'_, AppState>,
+    sentence: String,
+    context: Option<String>,
+) -> Result<crate::annotation::CloseReading, String> {
+    state.close_read_text(&sentence, context.as_deref()).await
+}
+
 /// 划词自动翻译：同一段文本只调用一次模型，之后走本地缓存。
 #[tauri::command]
 pub async fn translate_text(state: tauri::State<'_, AppState>, text: String) -> Result<String, String> {
@@ -2280,6 +2290,7 @@ pub fn save_highlight(
     translation: Option<String>,
     explanation: Option<String>,
     question: Option<String>,
+    close_reading: Option<crate::annotation::CloseReading>,
 ) -> Result<crate::highlight::Highlight, String> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2305,8 +2316,21 @@ pub fn save_highlight(
     if let Some(question) = question.as_deref() {
         crate::highlight::set_question(&mut highlight, question)?;
     }
+    if let Some(reading) = close_reading.as_ref() {
+        crate::highlight::set_close_reading(&mut highlight, reading);
+    }
     state.open_store()?.insert_highlight(&highlight)?;
     Ok(highlight)
+}
+
+/// 把精读结果挂到一条已有的高亮上（比如先高亮、后精读）。
+#[tauri::command]
+pub fn attach_close_reading(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    close_reading: crate::annotation::CloseReading,
+) -> Result<bool, String> {
+    state.open_store()?.update_highlight_close_reading(&id, &close_reading)
 }
 
 #[tauri::command]

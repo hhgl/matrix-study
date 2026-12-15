@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 14;
+pub const SCHEMA_VERSION: i64 = 16;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -77,6 +77,15 @@ static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 fn new_id(prefix: &str) -> String {
     let n = ID_COUNTER.fetch_add(1, Ordering::Relaxed);
     format!("{prefix}-{}-{n}", now_millis())
+}
+
+/// What the `annotations` cache holds for one passage: the translation and
+/// explanation, plus the close reading when one was made for it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CachedAnnotation {
+    pub translation: String,
+    pub explanation: String,
+    pub close_reading: Option<crate::annotation::CloseReading>,
 }
 
 impl SessionStore {
@@ -211,6 +220,46 @@ impl SessionStore {
                  PRAGMA user_version = 14;
                  COMMIT;",
             )
+            .map_err(e)?;
+        }
+        if version < 15 {
+            // 精读：难句拆解 + 写法学习，缓存在译文旁边（旧行为 NULL）。
+            // A database that already carries the column (an interrupted or
+            // hand-rolled upgrade) must not keep the app from opening.
+            let has_column = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info('annotations') WHERE name = 'close_reading'",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(e)?
+                > 0;
+            let alter = if has_column { "" } else { "ALTER TABLE annotations ADD COLUMN close_reading TEXT;" };
+            conn.execute_batch(&format!(
+                "BEGIN IMMEDIATE;
+                 {alter}
+                 PRAGMA user_version = 15;
+                 COMMIT;"
+            ))
+            .map_err(e)?;
+        }
+        if version < 16 {
+            // 精读随高亮保存（旧行为 NULL）
+            let has_column = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info('highlights') WHERE name = 'close_reading'",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(e)?
+                > 0;
+            let alter = if has_column { "" } else { "ALTER TABLE highlights ADD COLUMN close_reading TEXT;" };
+            conn.execute_batch(&format!(
+                "BEGIN IMMEDIATE;
+                 {alter}
+                 PRAGMA user_version = 16;
+                 COMMIT;"
+            ))
             .map_err(e)?;
         }
         Ok(Self { conn })
@@ -776,14 +825,24 @@ impl SessionStore {
     /// Used by tests and the upcoming session-list UI.
     #[allow(dead_code)]
     // ── Annotations (划词：译文 + 解释 一起缓存) ─────────────────────────
-    pub fn cached_annotation(&self, id: &str) -> Result<Option<(String, String)>, String> {
+    pub fn cached_annotation(&self, id: &str) -> Result<Option<CachedAnnotation>, String> {
         let mut stmt = self
             .conn
-            .prepare("SELECT translation, explanation FROM annotations WHERE id = ?1")
+            .prepare("SELECT translation, explanation, close_reading FROM annotations WHERE id = ?1")
             .map_err(e)?;
         let mut rows = stmt.query(rusqlite::params![id]).map_err(e)?;
         match rows.next().map_err(e)? {
-            Some(row) => Ok(Some((row.get(0).map_err(e)?, row.get(1).map_err(e)?))),
+            Some(row) => {
+                let close_reading: Option<String> = row.get(2).map_err(e)?;
+                Ok(Some(CachedAnnotation {
+                    translation: row.get(0).map_err(e)?,
+                    explanation: row.get(1).map_err(e)?,
+                    close_reading: close_reading
+                        .map(|raw| serde_json::from_str(&raw))
+                        .transpose()
+                        .map_err(|err| format!("精读缓存解析失败：{err}"))?,
+                }))
+            }
             None => Ok(None),
         }
     }
@@ -795,17 +854,19 @@ impl SessionStore {
         translation: &str,
         explanation: &str,
         model: &str,
+        close_reading: Option<&crate::annotation::CloseReading>,
     ) -> Result<(), String> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
+        let close_reading = close_reading.map(serde_json::to_string).transpose().map_err(e)?;
         self.conn
             .execute(
                 "INSERT OR REPLACE INTO annotations
-                   (id, source, translation, explanation, model, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                rusqlite::params![id, source, translation, explanation, model, now],
+                   (id, source, translation, explanation, model, created_at, close_reading)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params![id, source, translation, explanation, model, now, close_reading],
             )
             .map_err(e)?;
         Ok(())
@@ -851,8 +912,8 @@ impl SessionStore {
             .execute(
                 "INSERT OR REPLACE INTO highlights
                  (id, course_id, pdf_page, section, text, note, question, translation,
-                  explanation, color, rect_x, rect_y, rect_width, rect_height, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                  explanation, color, rect_x, rect_y, rect_width, rect_height, created_at, close_reading)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                 rusqlite::params![
                     highlight.id,
                     highlight.course_id,
@@ -869,6 +930,7 @@ impl SessionStore {
                     highlight.rect.width,
                     highlight.rect.height,
                     highlight.created_at,
+                    highlight.close_reading.as_ref().map(serde_json::to_string).transpose().map_err(e)?,
                 ],
             )
             .map_err(e)?;
@@ -883,13 +945,13 @@ impl SessionStore {
         let sql = match page {
             Some(_) => {
                 "SELECT id, course_id, pdf_page, section, text, note, question, translation,
-                        explanation, color, rect_x, rect_y, rect_width, rect_height, created_at
+                        explanation, color, rect_x, rect_y, rect_width, rect_height, created_at, close_reading
                  FROM highlights WHERE course_id = ?1 AND pdf_page = ?2
                  ORDER BY created_at ASC"
             }
             None => {
                 "SELECT id, course_id, pdf_page, section, text, note, question, translation,
-                        explanation, color, rect_x, rect_y, rect_width, rect_height, created_at
+                        explanation, color, rect_x, rect_y, rect_width, rect_height, created_at, close_reading
                  FROM highlights WHERE course_id = ?1
                  ORDER BY pdf_page ASC, created_at ASC"
             }
@@ -914,6 +976,13 @@ impl SessionStore {
                     height: row.get(13)?,
                 },
                 created_at: row.get(14)?,
+                close_reading: row
+                    .get::<_, Option<String>>(15)?
+                    .map(|raw| {
+                        serde_json::from_str(&raw)
+                            .map_err(|err| rusqlite::Error::FromSqlConversionFailure(15, rusqlite::types::Type::Text, Box::new(err)))
+                    })
+                    .transpose()?,
             })
         };
         let rows = match page {
@@ -928,6 +997,23 @@ impl SessionStore {
         let changed = self
             .conn
             .execute("UPDATE highlights SET note = ?2 WHERE id = ?1", rusqlite::params![id, note])
+            .map_err(e)?;
+        Ok(changed > 0)
+    }
+
+    /// Saves the close reading on an existing highlight, leaving the rest alone.
+    pub fn update_highlight_close_reading(
+        &self,
+        id: &str,
+        reading: &crate::annotation::CloseReading,
+    ) -> Result<bool, String> {
+        let json = serde_json::to_string(reading).map_err(e)?;
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE highlights SET close_reading = ?2 WHERE id = ?1",
+                rusqlite::params![id, json],
+            )
             .map_err(e)?;
         Ok(changed > 0)
     }
@@ -1438,6 +1524,70 @@ mod tests {
     }
 
     #[test]
+    fn caches_a_close_reading_beside_the_translation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(dir.path().join("study.db")).unwrap();
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+
+        let reading = crate::annotation::CloseReading {
+            structure: vec!["主干：Y is Z".into()],
+            words: Vec::new(),
+            translation: "Y 是 Z。".into(),
+            writing: crate::annotation::WritingNotes {
+                pattern: "Y is Z".into(),
+                ..Default::default()
+            },
+        };
+        let key = "abc123";
+        store
+            .store_annotation(key, "Y is Z.", "Y 是 Z。", "", "m", Some(&reading))
+            .unwrap();
+
+        let cached = store.cached_annotation(key).unwrap().expect("cached");
+        assert_eq!(cached.translation, "Y 是 Z。");
+        assert_eq!(cached.close_reading.as_ref().unwrap().writing.pattern, "Y is Z");
+
+        // a translation-only entry (the pre-v15 rows) reads back with no close reading
+        store.store_annotation("old", "old", "旧", "释", "m", None).unwrap();
+        let old = store.cached_annotation("old").unwrap().unwrap();
+        assert!(old.close_reading.is_none());
+    }
+
+    #[test]
+    fn keeps_a_close_reading_with_its_highlight() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(dir.path().join("study.db")).unwrap();
+        let mut highlight = crate::highlight::new_highlight(
+            "paper-a",
+            3,
+            None,
+            "We propose X, in which Y.",
+            crate::highlight::HighlightRect { x: 0.0, y: 0.0, width: 0.4, height: 0.02 },
+            "yellow",
+            20,
+        )
+        .unwrap();
+        crate::highlight::set_close_reading(
+            &mut highlight,
+            &crate::annotation::CloseReading {
+                structure: vec!["主干：We propose X".into()],
+                words: Vec::new(),
+                translation: "我们提出 X。".into(),
+                writing: crate::annotation::WritingNotes::default(),
+            },
+        );
+        store.insert_highlight(&highlight).unwrap();
+
+        let listed = store.list_highlights("paper-a", Some(3)).unwrap();
+        let reading = listed[0].close_reading.as_ref().expect("close reading saved with the highlight");
+        assert_eq!(reading.structure, vec!["主干：We propose X"]);
+
+        // attaching the annotation later must not wipe the reading
+        store.update_highlight_annotation(&highlight.id, "译文", "解释", "").unwrap();
+        let after = store.list_highlights("paper-a", None).unwrap();
+        assert!(after[0].close_reading.is_some());
+    }
+
     #[test]
     fn stores_lists_and_updates_highlights_per_page() {
         let dir = tempfile::tempdir().unwrap();

@@ -35,6 +35,35 @@ beforeEach(() => {
 });
 
 describe("NotesPanel", () => {
+  it("shows the saved close reading under its highlight, folded by default", async () => {
+    const store = useHighlightsStore();
+    store.bindBackend(backend());
+    store.items = [
+      sample({
+        text: "We propose X, in which Y.",
+        closeReading: {
+          structure: ["主干：We propose X", "in which 从句修饰 X"],
+          words: [{ w: "hedge", pos: "v.", meaning: "规避" }],
+          translation: "我们提出 X，其中 Y。",
+          writing: { technique: "先结论后展开", pattern: "We propose X, in which Y", rewrite: "", tip: "" },
+        },
+      }),
+    ];
+    const w = mount(NotesPanel);
+
+    const head = w.find('[data-action="toggle-reading"]');
+    expect(head.exists()).toBe(true);
+    expect(head.text()).toContain("精读");
+    expect(w.find('[data-role="reading-body"]').exists()).toBe(false);
+
+    await head.trigger("click");
+    const body = w.find('[data-role="reading-body"]');
+    expect(body.text()).toContain("主干：We propose X");
+    expect(body.text()).toContain("hedge");
+    expect(body.text()).toContain("译文：我们提出 X，其中 Y。");
+    expect(body.text()).toContain("We propose X, in which Y");
+  });
+
   it("invites the user to highlight something when the list is empty", () => {
     const w = mount(NotesPanel);
     expect(w.find('[data-role="notes-empty"]').exists()).toBe(true);

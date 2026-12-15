@@ -6,7 +6,56 @@ function open(w: ReturnType<typeof mount>, action: string) {
   return w.find(`[data-action="toggle-${action}"]`).trigger("click");
 }
 
+const READING = {
+  structure: ["主干：We propose [X]", "in which 从句修饰 X"],
+  words: [{ w: "hedge", pos: "v.", meaning: "规避" }],
+  translation: "我们提出 X，其中 Y。",
+  writing: {
+    technique: "先结论后展开",
+    pattern: "We propose X, in which Y",
+    rewrite: "We propose a light encoder, in which attention is sparse.",
+    tip: "写方法段先说提出什么",
+  },
+};
+
 describe("MarginNote", () => {
+  it("shows a 精读 section only when a close reading is present or running", () => {
+    const plain = mount(MarginNote, {
+      props: { status: "ready", translation: "译文", explanation: "解释", text: "原文" },
+    });
+    expect(plain.find('[data-role="fold-reading"]').exists()).toBe(false);
+
+    const loading = mount(MarginNote, {
+      props: { status: "ready", translation: "译文", explanation: "解释", text: "原文", readingStatus: "loading" },
+    });
+    expect(loading.find('[data-role="fold-reading"]').exists()).toBe(true);
+    expect(loading.text()).toContain("精读");
+  });
+
+  it("renders the close reading as steps, hard words, translation and writing notes", async () => {
+    const w = mount(MarginNote, {
+      props: { status: "ready", translation: "译文", explanation: "解释", text: "原文", readingStatus: "ready", closeReading: READING },
+    });
+    // 结构拆解 and 写法学习 open by default; 译文 and 难点 start folded
+    const steps = w.findAll('[data-role="reading-step"]');
+    expect(steps.map((s) => s.text())).toEqual(["主干：We propose [X]", "in which 从句修饰 X"]);
+    expect(w.find('[data-role="reading-writing"]').text()).toContain("We propose X, in which Y");
+    expect(w.find('[data-role="reading-writing"]').text()).toContain("We propose a light encoder, in which attention is sparse.");
+    expect(w.find('[data-role="reading-word"]').exists()).toBe(false);
+    await open(w, "reading-words");
+    expect(w.find('[data-role="reading-word"]').text()).toContain("hedge");
+    expect(w.find('[data-role="reading-word"]').text()).toContain("规避");
+  });
+
+  it("shows the reading error inside the section and offers a retry", async () => {
+    const w = mount(MarginNote, {
+      props: { status: "ready", translation: "译文", explanation: "解释", text: "原文", readingStatus: "error", readingError: "模型没有返回 JSON" },
+    });
+    expect(w.find('[data-role="reading-error"]').text()).toContain("模型没有返回 JSON");
+    await w.find('[data-action="retry-reading"]').trigger("click");
+    expect(w.emitted("retryReading")).toHaveLength(1);
+  });
+
   it("keeps all four parts collapsed by default", () => {
     const w = mount(MarginNote, {
       props: { status: "ready", translation: "译文", explanation: "解释", text: "原文段落" },

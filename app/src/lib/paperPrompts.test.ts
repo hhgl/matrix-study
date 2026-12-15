@@ -2,6 +2,10 @@ import { describe, it, expect } from "vitest";
 import { textActionPrompt } from "./paperPrompts";
 
 describe("textActionPrompt", () => {
+  it("does not draft anything for 精读 (the answer goes to the margin card, not the chat box)", () => {
+    expect(textActionPrompt("reading", "We propose X, in which Y.", 3)).toBe("");
+  });
+
   const text = "Sliding Window Attention  can be\nwritten as a banded matrix.";
 
   it("asks for an explanation with the page and the quoted text", () => {

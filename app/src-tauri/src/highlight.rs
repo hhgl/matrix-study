@@ -39,6 +39,9 @@ pub struct Highlight {
     /// The question the reader had about this passage.
     #[serde(default)]
     pub question: String,
+    /// 精读：the sentence taken apart plus how to write like it (papers only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_reading: Option<crate::annotation::CloseReading>,
     pub color: String,
     pub rect: HighlightRect,
     pub created_at: i64,
@@ -86,6 +89,7 @@ pub fn new_highlight(
     }
     let color = if COLORS.contains(&color) { color } else { "yellow" };
     Ok(Highlight {
+        close_reading: None,
         id: format!("h-{created_at}"),
         course_id: course_id.to_string(),
         pdf_page,
@@ -120,6 +124,12 @@ pub fn set_note(highlight: &mut Highlight, note: &str) -> Result<(), String> {
 pub fn set_annotation(highlight: &mut Highlight, translation: &str, explanation: &str) {
     highlight.translation = translation.trim().to_string();
     highlight.explanation = explanation.trim().to_string();
+}
+
+/// 精读 saved with the highlight so the notes panel and the Markdown export
+/// can show it without asking the model again.
+pub fn set_close_reading(highlight: &mut Highlight, reading: &crate::annotation::CloseReading) {
+    highlight.close_reading = Some(reading.clone());
 }
 
 /// The reader's own question about the passage (optional, saved with the rest).

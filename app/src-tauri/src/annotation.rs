@@ -26,6 +26,106 @@ pub fn annotate_prompt(text: &str) -> String {
     format!("请标注下面这段原文：\n\n{text}")
 }
 
+// ---------------------------------------------------------------------------
+// 精读 (close reading): 难句拆解 + 论文写法
+// ---------------------------------------------------------------------------
+
+/// A sentence taken apart for a reader who also wants to learn how to write
+/// like the paper: what the sentence says, why it is hard, and how its
+/// construction can be reused.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CloseReading {
+    /// From the main clause outward, one step per item.
+    #[serde(default)]
+    pub structure: Vec<String>,
+    /// Words or terms that made the sentence hard.
+    #[serde(default)]
+    pub words: Vec<HardWord>,
+    #[serde(default)]
+    pub translation: String,
+    #[serde(default)]
+    pub writing: WritingNotes,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HardWord {
+    #[serde(default)]
+    pub w: String,
+    /// Part of speech, abbreviated ("v.", "n.", "phr.").
+    #[serde(default)]
+    pub pos: String,
+    /// Meaning in this sentence, in Chinese.
+    #[serde(default)]
+    pub meaning: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WritingNotes {
+    /// What the sentence does rhetorically (先结论后展开, 用从句把条件嵌进主句 …).
+    #[serde(default)]
+    pub technique: String,
+    /// The reusable skeleton, with the variable parts as X / Y.
+    #[serde(default)]
+    pub pattern: String,
+    /// A new sentence in the paper's own domain built on the pattern.
+    #[serde(default)]
+    pub rewrite: String,
+    /// One line of advice on when to use it.
+    #[serde(default)]
+    pub tip: String,
+}
+
+pub const CLOSE_READING_SYSTEM: &str = "你是学术英语精读教练。用户会给出论文里的一个难句（可能附带前后文），\
+请帮读者既读懂这句话，也学会这种写法。只输出一个 JSON 对象，不要加代码块或任何其他文字：\
+{\"structure\":[\"主干：…\",\"…\"],\"words\":[{\"w\":\"…\",\"pos\":\"v.\",\"meaning\":\"…\"}],\
+\"translation\":\"…\",\"writing\":{\"technique\":\"…\",\"pattern\":\"…\",\"rewrite\":\"…\",\"tip\":\"…\"}}。\
+structure 从主句主干开始一层层往外剥，每条一行，指出从句/短语修饰谁；words 只收真正难懂或容易误读的词（最多 6 个），\
+不收常见词；translation 准确通畅，术语首次出现括注英文；writing 说明这句话的写作手法和可复用句型，\
+pattern 用 X/Y/Z 代替可变部分，rewrite 用同一句型、论文所属领域的内容另写一句完整的英文，tip 一句话说什么时候用。\
+全部用中文解释，引用原文保留英文。";
+
+/// `context` is the text right before and after the sentence on the page.
+pub fn close_reading_prompt(sentence: &str, context: Option<&str>) -> String {
+    let mut prompt = String::from("请精读下面这个句子：\n\n");
+    prompt.push_str(sentence.trim());
+    if let Some(context) = context.map(str::trim).filter(|c| !c.is_empty()) {
+        prompt.push_str("\n\n它所在的上下文（前一句 / 后一句）：\n\n");
+        prompt.push_str(context);
+    }
+    prompt
+}
+
+/// Lenient parse, same rules as `parse_annotation`: take the outermost JSON
+/// object even when the model wrapped it in prose or fences.
+pub fn parse_close_reading(raw: &str) -> Result<CloseReading, String> {
+    let start = raw.find('{').ok_or_else(|| "回答里没有 JSON 对象".to_string())?;
+    let end = raw.rfind('}').ok_or_else(|| "回答里的 JSON 不完整".to_string())?;
+    if end <= start {
+        return Err("回答里的 JSON 不完整".to_string());
+    }
+    let mut parsed: CloseReading =
+        serde_json::from_str(&raw[start..=end]).map_err(|err| format!("精读 JSON 解析失败：{err}"))?;
+    parsed.structure = parsed
+        .structure
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    parsed.words.retain(|w| !w.w.trim().is_empty());
+    parsed.translation = parsed.translation.trim().to_string();
+    parsed.writing.technique = parsed.writing.technique.trim().to_string();
+    parsed.writing.pattern = parsed.writing.pattern.trim().to_string();
+    parsed.writing.rewrite = parsed.writing.rewrite.trim().to_string();
+    parsed.writing.tip = parsed.writing.tip.trim().to_string();
+    if parsed.structure.is_empty() || parsed.translation.is_empty() {
+        return Err("精读内容为空".to_string());
+    }
+    Ok(parsed)
+}
+
 /// Lenient parse: models sometimes wrap the JSON in prose or code fences.
 pub fn parse_annotation(raw: &str) -> Result<TextAnnotation, String> {
     let start = raw.find('{').ok_or_else(|| "回答里没有 JSON 对象".to_string())?;
@@ -47,6 +147,56 @@ pub fn parse_annotation(raw: &str) -> Result<TextAnnotation, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---- 精读 (close reading) ----
+
+    #[test]
+    fn close_reading_prompt_carries_the_sentence_and_its_context() {
+        let prompt = close_reading_prompt("We propose X, in which Y.", Some("Intro sentence. Closing sentence."));
+        assert!(prompt.contains("We propose X, in which Y."), "{prompt}");
+        assert!(prompt.contains("Intro sentence."), "{prompt}");
+        assert!(prompt.contains("Closing sentence."), "{prompt}");
+        assert!(CLOSE_READING_SYSTEM.contains("另写一句"), "the system prompt asks for a rewrite: {CLOSE_READING_SYSTEM}");
+    }
+
+    #[test]
+    fn close_reading_prompt_omits_the_context_section_when_there_is_none() {
+        let prompt = close_reading_prompt("Only the sentence.", None);
+        assert!(!prompt.contains("上下文"), "{prompt}");
+    }
+
+    #[test]
+    fn parses_a_close_reading_reply() {
+        let got = parse_close_reading(
+            r#"{"structure":["主干：We propose [X]","in which 从句修饰 X"],
+                "words":[{"w":"hedge","pos":"v.","meaning":"规避"}],
+                "translation":"我们提出 X，其中 Y。",
+                "writing":{"technique":"先结论后展开","pattern":"We propose X, in which Y","rewrite":"We propose a light encoder, in which …","tip":"写方法段先说提出什么"}}"#,
+        )
+        .unwrap();
+        assert_eq!(got.structure, vec!["主干：We propose [X]", "in which 从句修饰 X"]);
+        assert_eq!(got.words[0].w, "hedge");
+        assert_eq!(got.words[0].pos, "v.");
+        assert!(got.translation.starts_with("我们提出"));
+        assert_eq!(got.writing.pattern, "We propose X, in which Y");
+        assert!(got.writing.rewrite.starts_with("We propose a light encoder"));
+        assert!(got.writing.tip.contains("方法段"));
+    }
+
+    #[test]
+    fn close_reading_tolerates_fences_and_missing_optional_parts() {
+        let raw = "```json\n{\"structure\":[\"主干：Y is Z\"],\"translation\":\"Y 是 Z。\",\"writing\":{\"pattern\":\"Y is Z\"}}\n```";
+        let got = parse_close_reading(raw).unwrap();
+        assert!(got.words.is_empty(), "words may be absent");
+        assert_eq!(got.writing.technique, "");
+        assert_eq!(got.writing.rewrite, "");
+    }
+
+    #[test]
+    fn close_reading_rejects_a_reply_without_structure_or_translation() {
+        assert!(parse_close_reading(r#"{"structure":[],"translation":"","writing":{"pattern":"x"}}"#).is_err());
+        assert!(parse_close_reading("抱歉").is_err());
+    }
 
     #[test]
     fn parses_a_plain_json_reply() {

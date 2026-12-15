@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { expandToSentence } from "./sentence";
+import { expandToSentence, sentenceContext } from "./sentence";
 
 describe("expandToSentence", () => {
   const page =
@@ -33,5 +33,24 @@ describe("expandToSentence", () => {
   it("caps the sentence length", () => {
     const long = `${"a".repeat(500)}.`;
     expect(expandToSentence(long, "aaa").length).toBe(400);
+  });
+});
+
+
+describe("sentenceContext", () => {
+  it("returns the paragraph around the sentence: one sentence before and one after", () => {
+    const page = "Intro sentence one. The hard sentence sits here. Closing sentence three. Unrelated four.";
+    expect(sentenceContext(page, "The hard sentence sits here.")).toBe(
+      "Intro sentence one. The hard sentence sits here. Closing sentence three.",
+    );
+  });
+
+  it("keeps a sentence at the edge of the page usable", () => {
+    expect(sentenceContext("Only sentence.", "Only sentence.")).toBe("Only sentence.");
+    expect(sentenceContext("First. Last.", "Last.")).toBe("First. Last.");
+  });
+
+  it("gives up cleanly when the sentence is not on the page", () => {
+    expect(sentenceContext("Some text.", "Something else.")).toBe("");
   });
 });

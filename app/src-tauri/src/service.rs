@@ -2181,7 +2181,16 @@ impl AppState {
         Ok(translated)
     }
 
-    /// 划词标注：译文 + 解释一次调用完成，按内容指纹缓存。
+    /// 精读：难句拆解 + 写法学习，按内容指纹缓存（和译文同一行）。
+    pub async fn close_read_text(
+        &self,
+        sentence: &str,
+        context: Option<&str>,
+    ) -> Result<crate::annotation::CloseReading, String> {
+        let endpoint = self.chat_endpoint()?;
+        self.close_read_text_with(&endpoint, sentence, context).await
+    }
+
     pub async fn annotate_text(&self, text: &str) -> Result<crate::annotation::TextAnnotation, String> {
         let endpoint = self.chat_endpoint()?;
         self.annotate_text_with(&endpoint, text).await
@@ -2203,8 +2212,11 @@ impl AppState {
 
         let store = self.open_store()?;
         let key = crate::derivation::fingerprint(trimmed.as_bytes());
-        if let Some((translation, explanation)) = store.cached_annotation(&key)? {
-            return Ok(crate::annotation::TextAnnotation { translation, explanation });
+        if let Some(cached) = store.cached_annotation(&key)? {
+            return Ok(crate::annotation::TextAnnotation {
+                translation: cached.translation,
+                explanation: cached.explanation,
+            });
         }
 
         let budget = ((chars as u32) * 3 + 300).clamp(600, 3000);
@@ -2222,8 +2234,59 @@ impl AppState {
             &annotation.translation,
             &annotation.explanation,
             &endpoint.model,
+            None,
         )?;
         Ok(annotation)
+    }
+
+    /// 精读：把一个难句拆开讲（主干 / 难点 / 译文 / 写法），和译文缓存在同一行。
+    /// `context` 是页面上这句话前后的文字，用来判断它在段落里起的作用。
+    pub async fn close_read_text_with(
+        &self,
+        endpoint: &ChatEndpoint,
+        sentence: &str,
+        context: Option<&str>,
+    ) -> Result<crate::annotation::CloseReading, String> {
+        let trimmed = sentence.trim();
+        let chars = trimmed.chars().count();
+        if chars < 2 {
+            return Err("没有选中文本".into());
+        }
+        if chars > crate::annotation::MAX_CHARS {
+            return Err("选中的内容太长，请只选一句".into());
+        }
+        let context = context.map(str::trim).filter(|c| !c.is_empty());
+
+        let store = self.open_store()?;
+        let key = crate::derivation::fingerprint(trimmed.as_bytes());
+        if let Some(cached) = store.cached_annotation(&key)? {
+            if let Some(reading) = cached.close_reading {
+                return Ok(reading);
+            }
+        }
+
+        let budget = 2400;
+        let raw = crate::llm::complete(
+            endpoint,
+            crate::annotation::CLOSE_READING_SYSTEM,
+            &crate::annotation::close_reading_prompt(trimmed, context),
+            budget,
+        )
+        .await?;
+        let reading = crate::annotation::parse_close_reading(&raw)?;
+
+        // Keep whatever translation/explanation the passage already has, so
+        // the margin card's other two sections do not flash empty.
+        let previous = store.cached_annotation(&key)?.unwrap_or_default();
+        store.store_annotation(
+            &key,
+            trimmed,
+            &previous.translation,
+            &previous.explanation,
+            &endpoint.model,
+            Some(&reading),
+        )?;
+        Ok(reading)
     }
 
     pub fn save_manual_override(&self, ov: &ManualOverride) -> Result<LlmConfig, String> {

@@ -18,7 +18,15 @@ import type { Rect } from "../lib/pdfCoords";
 import type { Section } from "../lib/segmentQuery";
 import type { Highlight } from "../api";
 import MarginNote from "./MarginNote.vue";
-import { expandToSentence } from "../lib/sentence";
+import type { CloseReading } from "../api";
+
+/** 精读 of the passage the reader selected. */
+export interface ReadingState {
+  status: "idle" | "loading" | "ready" | "error";
+  reading: CloseReading | null;
+  error: string;
+}
+import { expandToSentence, sentenceContext } from "../lib/sentence";
 import { fitScale } from "../lib/pdfFit";
 import { translateDocument } from "../api";
 import { looksChinese } from "../lib/textDetect";
@@ -42,12 +50,16 @@ const props = defineProps<{
   highlights?: Highlight[];
   /** Margin annotation (translation + explanation) for the current selection. */
   annotation?: { status: "idle" | "loading" | "ready" | "error"; translation: string; explanation: string };
+  /** 精读 of the current selection (papers only); `idle` keeps the section hidden. */
+  reading?: ReadingState | null;
   /** The user's own note for the highlighted passage, if one was saved. */
   note?: string;
   /** The selected passage text, shown as the first (collapsed) section. */
   annotationText?: string;
   /** Show a bilingual reading pane beside the original PDF page. */
   translated?: boolean;
+  /** The document is an English paper: offers 精读 in the selection toolbar. */
+  paper?: boolean;
   sectionTarget?: Section | null;
 }>();
 const emit = defineEmits<{
@@ -55,7 +67,8 @@ const emit = defineEmits<{
   (e: "section-page", page: number): void;
   (e: "select", rect: Rect): void;
   (e: "selectCancel"): void;
-  (e: "textAction", payload: { action: "explain" | "translate" | "ask"; text: string }): void;
+  (e: "textAction", payload: { action: "explain" | "translate" | "ask" | "reading"; text: string }): void;
+  (e: "closeReading"): void;
   (e: "textSelect", payload: { text: string; flipped: boolean; rect: { x: number; y: number; width: number; height: number } }): void;
   (
     e: "note",
@@ -123,6 +136,8 @@ defineExpose({
   goNext,
   getNumPages: () => numPages.value,
   textNear,
+  /** The paragraph a sentence sits in (one sentence before and after), for 精读. */
+  contextAround: (sentence: string) => sentenceContext(pageText.value, sentence),
 });
 
 const canvasRef = ref<HTMLCanvasElement | null>(null);
@@ -130,6 +145,7 @@ const textLayerRef = ref<HTMLDivElement | null>(null);
 const pageStyle = ref<Record<string, string>>({ width: "0px", height: "0px" });
 
 const translated = computed(() => props.translated === true);
+const paper = computed(() => props.paper === true);
 let reflowLines: ReturnType<typeof groupLines> = [];
 const reflowParagraphs = ref<ReturnType<typeof groupParagraphs>>([]);
 const zhByParagraph = ref(new Map<number, string>());
@@ -684,12 +700,16 @@ function saveHighlightFromSelection() {
   window.getSelection()?.removeAllRanges();
 }
 
-function textAction(action: "explain" | "translate" | "ask") {
+function textAction(action: "explain" | "translate" | "ask" | "reading") {
   const sel = textSel.value;
   if (!sel) return;
   emit("textAction", { action, text: sel.text });
-  textSel.value = null;
-  textSelPage.value = null;
+  // 精读 answers in the margin card, so the anchor has to survive the click;
+  // the other actions draft a chat message and the selection can go.
+  if (action !== "reading") {
+    textSel.value = null;
+    textSelPage.value = null;
+  }
   actionsVisible.value = false;
   window.getSelection()?.removeAllRanges();
 }
@@ -712,7 +732,13 @@ const CARD_WIDTH = 288;
 type NoteSource = { status: "idle" | "loading" | "ready" | "error"; translation: string; explanation: string };
 
 /** A pinned note keeps its wording and anchor even after the selection goes away. */
-const pinned = ref<{ page: number; box: { left: number; top: number; width: number; height: number }; note: NoteSource } | null>(null);
+const pinned = ref<{
+  page: number;
+  box: { left: number; top: number; width: number; height: number };
+  note: NoteSource;
+  reading?: ReadingState;
+  text?: string;
+} | null>(null);
 
 const isPinned = computed(() => !!pinned.value);
 const selectionOnThisPage = computed(() => textSelPage.value === props.page);
@@ -728,8 +754,18 @@ const activeBox = computed(() => {
   if (!selectionOnThisPage.value) return null;
   return textSel.value?.box ?? null;
 });
+const IDLE_READING: ReadingState = { status: "idle", reading: null, error: "" };
+const liveReading = computed<ReadingState | null>(() =>
+  props.reading && selectionOnThisPage.value ? props.reading : null,
+);
+const readingSource = computed<ReadingState>(() => {
+  if (pinned.value && pinned.value.page === props.page) return pinned.value.reading ?? IDLE_READING;
+  return liveReading.value ?? IDLE_READING;
+});
 const noteVisible = computed(
-  () => !!noteSource.value && noteSource.value.status !== "idle" && !!activeBox.value,
+  () =>
+    !!activeBox.value &&
+    (noteSource.value.status !== "idle" || readingSource.value.status !== "idle"),
 );
 
 const dockedRef = ref<HTMLDivElement | null>(null);
@@ -834,7 +870,13 @@ function pinNote() {
   const box = activeBox.value;
   const note = noteSource.value;
   if (!box || note.status === "idle") return;
-  pinned.value = { page: props.page, box: { ...box }, note: { ...note } };
+  pinned.value = {
+    page: props.page,
+    box: { ...box },
+    note: { ...note },
+    reading: readingSource.value.status === "idle" ? undefined : { ...readingSource.value },
+    text: textSel.value?.text ?? props.annotationText ?? "",
+  };
 }
 
 function unpinNote() {
@@ -845,6 +887,12 @@ function closeNote() {
   pinned.value = null;
   textSel.value = null;
   actionsVisible.value = false;
+  emit("closeReading");
+}
+
+function retryReading() {
+  const text = pinned.value?.text ?? textSel.value?.text ?? props.annotationText ?? "";
+  if (text) emit("textAction", { action: "reading", text });
 }
 
 /** Keep the leader anchored while the user scrolls the page. */
@@ -1231,6 +1279,7 @@ onBeforeUnmount(() => {
             <button data-action="text-explain" @mousedown.prevent @click="textAction('explain')">解释</button>
             <button data-action="text-translate" @mousedown.prevent @click="textAction('translate')">翻译</button>
             <button data-action="text-ask" @mousedown.prevent @click="textAction('ask')">追问</button>
+            <button v-if="paper" data-action="text-reading" @mousedown.prevent @click="textAction('reading')">精读</button>
             <button data-action="text-highlight" @mousedown.prevent @click="saveHighlightFromSelection">高亮</button>
             <button data-action="text-clear" @mousedown.prevent @click="textSel = null">✕</button>
           </div>
@@ -1366,10 +1415,14 @@ onBeforeUnmount(() => {
             :pinned="isPinned"
             :note="props.note ?? ''"
             :text="props.annotationText ?? ''"
+            :reading-status="readingSource.status"
+            :close-reading="readingSource.reading"
+            :reading-error="readingSource.error"
             @save="saveNote"
             @pin="pinNote"
             @unpin="unpinNote"
             @close="closeNote"
+            @retry-reading="retryReading"
           />
         </div>
       </div>

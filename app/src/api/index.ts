@@ -852,6 +852,8 @@ export interface Highlight {
   translation?: string;
   explanation?: string;
   question?: string;
+  /** 精读：sentence structure + writing notes, when one was made for this passage. */
+  closeReading?: CloseReading | null;
   color: string;
   rect: HighlightRect;
   createdAt: number;
@@ -868,6 +870,7 @@ export interface SaveHighlightInput {
   translation?: string;
   explanation?: string;
   question?: string;
+  closeReading?: CloseReading | null;
 }
 
 export function listHighlights(courseId?: string, page?: number): Promise<Highlight[]> {
@@ -888,8 +891,14 @@ export function saveHighlight(input: SaveHighlightInput): Promise<Highlight> {
     translation: input.translation ?? null,
     explanation: input.explanation ?? null,
     question: input.question ?? null,
+    closeReading: input.closeReading ?? null,
     color: input.color ?? "yellow",
   });
+}
+
+/** Saves a close reading on a highlight that already exists (高亮在前、精读在后). */
+export function attachCloseReading(id: string, closeReading: CloseReading): Promise<boolean> {
+  return invoke<boolean>("attach_close_reading", { id, closeReading });
 }
 
 export function attachAnnotation(
@@ -914,9 +923,41 @@ export interface TextAnnotation {
   explanation: string;
 }
 
+/** One word or term that made the sentence hard. */
+export interface HardWord {
+  w: string;
+  pos: string;
+  meaning: string;
+}
+
+/** How the sentence is built and how that construction can be reused. */
+export interface WritingNotes {
+  technique: string;
+  pattern: string;
+  rewrite: string;
+  tip: string;
+}
+
+/** 精读：难句拆解（主干 → 难点 → 译文）+ 论文写法学习。 */
+export interface CloseReading {
+  /** From the main clause outward, one step per item. */
+  structure: string[];
+  words: HardWord[];
+  translation: string;
+  writing: WritingNotes;
+}
+
 /** 划词标注：一次调用拿到译文 + 解释（后端按内容指纹缓存）。 */
 export function annotateText(text: string): Promise<TextAnnotation> {
   return invoke<TextAnnotation>("annotate_text", { text });
+}
+
+/**
+ * 精读一个难句：拆结构、挑难词、给译文，并讲这句话的写法与可复用句型。
+ * `context` 是页面上这句话前后的文字；同一句话按内容指纹缓存。
+ */
+export function closeReadText(sentence: string, context?: string): Promise<CloseReading> {
+  return invoke<CloseReading>("close_read_text", { sentence, context: context ?? null });
 }
 
 export function translateText(text: string): Promise<string> {
@@ -964,6 +1005,30 @@ export function highlightsToMarkdown(title: string, highlights: Highlight[]): st
       lines.push(`> ${h.text.replace(/\n/g, " ")}`, "");
       if (h.section) lines.push(`- 位置：§${h.section} · p.${page}`);
       if (h.note) lines.push(`- 笔记：${h.note.replace(/\n/g, " ")}`);
+      const reading = h.closeReading;
+      if (reading) {
+        lines.push("");
+        lines.push("### 精读", "");
+        if (reading.structure?.length) {
+          lines.push("结构拆解：", "");
+          for (const step of reading.structure) lines.push(`- ${step}`);
+          lines.push("");
+        }
+        if (reading.words?.length) {
+          lines.push("难点：", "");
+          for (const w of reading.words) lines.push(`- **${w.w}**${w.pos ? ` ${w.pos}` : ""} — ${w.meaning}`);
+          lines.push("");
+        }
+        if (reading.translation) lines.push(`译文：${reading.translation}`, "");
+        const w = reading.writing;
+        if (w) {
+          lines.push("写法学习：", "");
+          if (w.technique) lines.push(`- 手法：${w.technique}`);
+          if (w.pattern) lines.push(`- 句型：\`${w.pattern}\``);
+          if (w.rewrite) lines.push(`- 仿写：${w.rewrite}`);
+          if (w.tip) lines.push(`- 何时用：${w.tip}`);
+        }
+      }
       lines.push("");
     }
   }

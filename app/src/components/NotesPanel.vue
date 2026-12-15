@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Notes tab: every highlight of the current paper, grouped by page. Each entry
 // can carry a note; the whole list exports as Markdown to the clipboard.
-import { computed, ref } from "vue";
+import { computed, reactive, ref } from "vue";
 import { highlightsToMarkdown, Highlight } from "../api";
 import { useHighlightsStore } from "../stores/highlights";
 import { useCoursesStore } from "../stores/courses";
@@ -13,6 +13,12 @@ const store = useHighlightsStore();
 const courses = useCoursesStore();
 const copied = ref(false);
 const editing = ref<Record<string, string>>({});
+/** Which saved close readings are expanded; folded by default to keep the list short. */
+const readingOpen = reactive<Record<string, boolean>>({});
+
+function toggleReading(id: string) {
+  readingOpen[id] = !readingOpen[id];
+}
 
 const groups = computed(() => [...store.byPage.entries()]);
 const total = computed(() => store.items.length);
@@ -79,6 +85,26 @@ async function exportMarkdown() {
       <article v-for="h in items" :key="h.id" class="note-item" :data-note-id="h.id">
         <blockquote :class="`quote-${h.color}`">{{ h.text }}</blockquote>
         <p v-if="h.section" class="where">§{{ h.section }} · p.{{ h.pdfPage }}</p>
+        <div v-if="h.closeReading" class="reading" data-role="highlight-reading">
+          <button type="button" class="reading-head" data-action="toggle-reading" @click="toggleReading(h.id)">
+            <span class="chev" :class="{ open: !!readingOpen[h.id] }">▸</span>精读
+          </button>
+          <div v-if="readingOpen[h.id]" class="reading-body" data-role="reading-body">
+            <ol class="steps">
+              <li v-for="(step, i) in h.closeReading.structure" :key="i">{{ step }}</li>
+            </ol>
+            <p v-for="word in h.closeReading.words" :key="word.w" class="word">
+              <strong>{{ word.w }}</strong><span v-if="word.pos">{{ word.pos }}</span> — {{ word.meaning }}
+            </p>
+            <p v-if="h.closeReading.translation" class="translation">译文：{{ h.closeReading.translation }}</p>
+            <template v-if="h.closeReading.writing">
+              <p v-if="h.closeReading.writing.technique" class="writing">手法：{{ h.closeReading.writing.technique }}</p>
+              <p v-if="h.closeReading.writing.pattern" class="writing">句型：<code>{{ h.closeReading.writing.pattern }}</code></p>
+              <p v-if="h.closeReading.writing.rewrite" class="writing rewrite">{{ h.closeReading.writing.rewrite }}</p>
+              <p v-if="h.closeReading.writing.tip" class="writing">何时用：{{ h.closeReading.writing.tip }}</p>
+            </template>
+          </div>
+        </div>
         <textarea
           data-role="note-input"
           rows="2"
@@ -168,6 +194,56 @@ blockquote {
   margin: 0 0 6px;
   font-size: 11px;
   color: var(--fg-dim);
+}
+.reading {
+  margin: 0 0 6px;
+  border-left: 2px solid var(--accent);
+  padding-left: 8px;
+  font-size: 12px;
+}
+.reading-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+  user-select: none;
+}
+.reading .chev {
+  display: inline-block;
+  font-size: 10px;
+  transition: transform 0.12s ease;
+}
+.reading .chev.open {
+  transform: rotate(90deg);
+}
+.reading-body {
+  margin-top: 4px;
+}
+.reading ol.steps {
+  margin: 0 0 4px;
+  padding-left: 18px;
+}
+.reading .word {
+  margin: 0 0 2px;
+}
+.reading .translation {
+  margin: 0 0 4px;
+}
+.reading .writing {
+  margin: 0 0 2px;
+  color: var(--fg-dim);
+}
+.reading .rewrite {
+  color: var(--fg);
+}
+.reading code {
+  color: var(--accent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 textarea {
   width: 100%;

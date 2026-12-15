@@ -22,7 +22,7 @@ import NotesPanel from "./components/NotesPanel.vue";
 import FormulaPanel from "./components/FormulaPanel.vue";
 import Divider from "./components/Divider.vue";
 import EpisodePicker from "./components/EpisodePicker.vue";
-import { paperInsights, annotateText, importNotebookPaper, loadIndex, type PaperNotebook } from "./api";
+import { paperInsights, annotateText, closeReadText, importNotebookPaper, loadIndex, type PaperNotebook } from "./api";
 import { looksChinese } from "./lib/textDetect";
 import type { Citation, Course, Derivation, PaperSummary, FormulaExplanation, FormulaLevel } from "./api";
 import ModelPicker from "./components/ModelPicker.vue";
@@ -42,6 +42,7 @@ import SubtitlePanel from "./components/SubtitlePanel.vue";
 import { loadTranscriptLines, type SubtitleLine } from "./api";
 import { subtitleRowHeight } from "./lib/subtitles";
 import { textActionPrompt, type TextAction } from "./lib/paperPrompts";
+import type { ReadingState } from "./components/PdfViewer.vue";
 import type { Section, SectionLocation } from "./lib/segmentQuery";
 import { nearestVideoLocation } from "./lib/segmentQuery";
 import { resolveAsset, onAutoChapters, autoChapters, dubEpisode, listDubbed, onDubProgress, type AutoChaptersEvent, type DubProgress } from "./api";
@@ -534,6 +535,44 @@ type AnnotationState = {
 const selectionAnnotation = ref<AnnotationState>({ status: "idle", translation: "", explanation: "" });
 let translationSeq = 0;
 
+// ── 精读 (close reading) of the selected paper sentence ───────────────────
+const IDLE_READING: ReadingState = { status: "idle", reading: null, error: "" };
+const selectionReading = ref<ReadingState>({ ...IDLE_READING });
+let readingSeq = 0;
+
+/** The passage the reading belongs to, so a stale answer is never shown. */
+let readingText = "";
+
+async function closeReadSelection(text: string) {
+  const sentence = text.trim();
+  if (sentence.length < 2 || looksChinese(sentence)) return;
+  const seq = ++readingSeq;
+  readingText = sentence;
+  selectionReading.value = { status: "loading", reading: null, error: "" };
+  try {
+    // One sentence either side, so the model can tell what the sentence is doing.
+    const context = pdfViewerRef.value?.contextAround(sentence) || "";
+    const reading = await closeReadText(sentence, context || undefined);
+    if (seq !== readingSeq || readingText !== sentence) return;
+    selectionReading.value = { status: "ready", reading, error: "" };
+    // Already a highlight for this passage? Keep the reading with it.
+    const existing = activeHighlightId.value;
+    if (existing && !highlights.forPage(Math.max(1, linkage.pdfPage)).find((h) => h.id === existing)?.closeReading) {
+      void highlights.attachReading(existing, reading);
+    }
+  } catch (err) {
+    if (seq !== readingSeq || readingText !== sentence) return;
+    const message = err instanceof Error ? err.message : String(err);
+    selectionReading.value = { status: "error", reading: null, error: message };
+  }
+}
+
+function closeSelectionReading() {
+  readingSeq += 1;
+  readingText = "";
+  selectionReading.value = { ...IDLE_READING };
+}
+
 /** Passage currently picked in the PDF, reused when saving a personal note. */
 const activeSelection = ref<{ text: string; rect: { x: number; y: number; width: number; height: number } } | null>(null);
 const activeHighlightId = ref<string | null>(null);
@@ -547,6 +586,7 @@ async function onPdfTextSelect(payload: {
   rect?: { x: number; y: number; width: number; height: number };
 }) {
   const text = payload.text.trim();
+  closeSelectionReading();
   activeSelection.value = payload.rect ? { text, rect: payload.rect } : null;
   // Reuse the highlight already saved for this exact passage so the note field
   // edits the existing entry instead of creating duplicates.
@@ -612,6 +652,9 @@ async function saveSelectionHighlight(
     note,
     question,
     ...currentAnnotation(),
+    ...(selectionReading.value.status === "ready" && selectionReading.value.reading
+      ? { closeReading: selectionReading.value.reading }
+      : {}),
   });
   if (record) {
     activeHighlightId.value = record.id;
@@ -1014,6 +1057,10 @@ function askAboutDerivation(derivation: Derivation) {
 // Selecting text inside the PDF opens a small bar (解释/翻译/追问): we just
 // prefill the chat input, so the user can edit before sending.
 function onPdfTextAction(payload: { action: TextAction; text: string }) {
+  if (payload.action === "reading") {
+    void closeReadSelection(payload.text);
+    return;
+  }
   const prompt = textActionPrompt(payload.action, payload.text, Math.max(1, linkage.pdfPage));
   if (!prompt) return;
   chat.setDraft(prompt);
@@ -1958,6 +2005,9 @@ async function reloadLlm() {
             :annotation="selectionAnnotation"
             :note="selectionNote"
             :annotation-text="activeSelection?.text ?? ''"
+            :reading="selectionReading"
+            :paper="isPaper"
+            @close-reading="closeSelectionReading"
             :translated="isPaper && pdfTranslated"
             :section-target="paperSection"
             @note="onPdfNote"

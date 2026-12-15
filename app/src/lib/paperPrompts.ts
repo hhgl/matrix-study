@@ -2,7 +2,8 @@
 // Kept in one place so PdfViewer/App stay presentation-only and the wording is
 // covered by tests.
 
-export type TextAction = "explain" | "translate" | "ask";
+/** 精读 is a real call whose result stays in the margin card, not a chat draft. */
+export type TextAction = "explain" | "translate" | "ask" | "reading";
 
 export function textActionPrompt(action: TextAction, text: string, page: number): string {
   const quote = text.replace(/\s+/g, " ").trim();
@@ -15,5 +16,7 @@ export function textActionPrompt(action: TextAction, text: string, page: number)
       return `把这段原文翻译成中文（${where}），专业术语保留英文并括注：\n「${quote}」`;
     case "ask":
       return `关于这段原文（${where}）：\n「${quote}」\n\n`;
+    case "reading":
+      return "";
   }
 }

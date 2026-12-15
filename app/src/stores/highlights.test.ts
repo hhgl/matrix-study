@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { useHighlightsStore, type HighlightsBackend } from "./highlights";
-import type { Highlight } from "../api";
+import { highlightsToMarkdown, type Highlight } from "../api";
 
 function sample(overrides: Partial<Highlight> = {}): Highlight {
   return {
@@ -111,5 +111,45 @@ describe("highlights store", () => {
     );
     expect(store.items[0].translation).toBe("滑动窗口注意力");
     expect(store.items[0].explanation).toBe("限制注意力范围。");
+  });
+
+  it("keeps a close reading on its highlight and saves it for later", async () => {
+    const attachReading = vi.fn().mockResolvedValue(true);
+    const store = useHighlightsStore();
+    store.bindBackend(fakeBackend({ attachCloseReading: attachReading }));
+    await store.load("paper");
+    const target = store.items[0];
+    const reading = {
+      structure: ["主干：We propose X"],
+      words: [],
+      translation: "我们提出 X。",
+      writing: { technique: "", pattern: "We propose X", rewrite: "", tip: "" },
+    };
+    await store.attachReading(target.id, reading);
+    expect(attachReading).toHaveBeenCalledWith(target.id, reading);
+    expect(store.items[0].closeReading?.writing.pattern).toBe("We propose X");
+  });
+
+  it("carries the close reading into the saved highlight and the Markdown export", () => {
+    const reading = {
+      structure: ["主干：We propose X", "in which 从句修饰 X"],
+      words: [{ w: "hedge", pos: "v.", meaning: "规避" }],
+      translation: "我们提出 X，其中 Y。",
+      writing: {
+        technique: "先结论后展开",
+        pattern: "We propose X, in which Y",
+        rewrite: "We propose a light encoder, in which attention is sparse.",
+        tip: "写方法段先说提出什么",
+      },
+    };
+    const md = highlightsToMarkdown("Attention", [
+      sample({ text: "We propose X, in which Y.", closeReading: reading }),
+    ]);
+    expect(md).toContain("### 精读");
+    expect(md).toContain("- 主干：We propose X");
+    expect(md).toContain("**hedge** v. — 规避");
+    expect(md).toContain("译文：我们提出 X，其中 Y。");
+    expect(md).toContain("- 句型：`We propose X, in which Y`");
+    expect(md).toContain("- 仿写：We propose a light encoder, in which attention is sparse.");
   });
 });

@@ -208,6 +208,79 @@ describe("PdfViewer", () => {
   });
 });
 
+describe("PdfViewer 精读 toolbar", () => {
+  const READING = {
+    structure: ["主干：We propose X"],
+    words: [],
+    translation: "我们提出 X。",
+    writing: { technique: "", pattern: "We propose X", rewrite: "", tip: "" },
+  };
+
+  /** Drives a selection inside the text layer the way a mouse drag leaves it. */
+  function fakeSelection(textLayer: Element, text: string) {
+    const rect = { left: 40, top: 60, right: 120, bottom: 74, width: 80, height: 14, x: 40, y: 60 };
+    const range = {
+      commonAncestorContainer: textLayer,
+      getBoundingClientRect: () => rect,
+    };
+    vi.spyOn(textLayer, "getBoundingClientRect").mockReturnValue({ ...rect, left: 0, top: 0, width: 800, height: 1000, right: 800, bottom: 1000 } as DOMRect);
+    Object.defineProperty(window, "getSelection", {
+      configurable: true,
+      value: () => ({ isCollapsed: false, rangeCount: 1, getRangeAt: () => range, toString: () => text, removeAllRanges: () => {} }),
+    });
+  }
+
+  it("offers 精读 in the selection bar for a paper and asks the parent to read it", async () => {
+    const doc = makeFakeDoc(1, PARAGRAPHS);
+    setDoc(doc);
+    const w = mount(PdfViewer, { props: { src: "asset://paper.pdf", page: 1, paper: true } });
+    await settleFrames();
+    const layer = w.find('[data-test="text-layer"]').element;
+    fakeSelection(layer, "We propose a new simple architecture,");
+    await w.find('[data-test="text-layer"]').trigger("mouseup");
+    await flushPromises();
+
+    const bar = w.find('[data-test="text-actions"]');
+    expect(bar.exists()).toBe(true);
+    const reading = bar.find('[data-action="text-reading"]');
+    expect(reading.exists()).toBe(true);
+    await reading.trigger("click");
+    // a partial-line selection is widened to the sentence before it is annotated
+    expect(w.emitted("textAction")?.[0]).toEqual([
+      { action: "reading", text: "We propose a new simple architecture, the Transformer, based solely on attention." },
+    ]);
+    // the margin card picks the reading up once the parent reports progress
+    await w.setProps({ reading: { status: "loading", reading: null, error: "" } });
+    expect(w.find('[data-role="fold-reading"]').exists()).toBe(true);
+    expect(w.find('[data-role="reading-loading"]').exists()).toBe(true);
+  });
+
+  it("hides 精读 for a textbook and shows the finished reading in the margin", async () => {
+    const doc = makeFakeDoc(1, PARAGRAPHS);
+    setDoc(doc);
+    const w = mount(PdfViewer, { props: { src: "asset://book.pdf", page: 1 } });
+    await settleFrames();
+    const layer = w.find('[data-test="text-layer"]').element;
+    fakeSelection(layer, "We propose a new simple architecture,");
+    await w.find('[data-test="text-layer"]').trigger("mouseup");
+    await flushPromises();
+    expect(w.find('[data-action="text-reading"]').exists()).toBe(false);
+
+    await w.setProps({ paper: true, reading: { status: "ready", reading: READING, error: "" } });
+    expect(w.find('[data-role="reading-step"]').text()).toBe("主干：We propose X");
+  });
+
+  it("exposes the paragraph around a sentence for the reading prompt", async () => {
+    const doc = makeFakeDoc(1, PARAGRAPHS);
+    setDoc(doc);
+    const w = mount(PdfViewer, { props: { src: "asset://paper.pdf", page: 1, paper: true } });
+    await settleFrames();
+    const ctx = (w.vm as unknown as { contextAround: (s: string) => string }).contextAround("We propose a new simple architecture,");
+    expect(ctx).toContain("We propose a new simple architecture,");
+    expect(ctx).toContain("the Transformer, based solely on attention.");
+  });
+});
+
 describe("PdfViewer box-select", () => {
   it("renders the selection overlay layer when selectionMode is true", async () => {
     const doc = makeFakeDoc(10);

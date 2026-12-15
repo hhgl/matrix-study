@@ -27,7 +27,7 @@ describe("margin annotation", () => {
 
   it("widens the selection to the surrounding sentence", () => {
     const src = viewer();
-    expect(src).toContain('import { expandToSentence } from "../lib/sentence"');
+    expect(src).toMatch(/import \{[^}]*expandToSentence[^}]*\} from "\.\.\/lib\/sentence"/);
     expect(src).toMatch(/expandToSentence\(pageText\.value, picked\)/);
   });
 
