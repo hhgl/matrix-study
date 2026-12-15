@@ -1,10 +1,9 @@
 <script setup lang="ts">
-// Margin note for the 划词 annotation. Collapsible parts — 原文 / 翻译 /
-// AI 理解 / 精读 / 我的批注 — collapsed by default so the card stays small.
-// 精读 (close reading) only appears for a paper sentence once it was asked
-// for: it takes the sentence apart and explains how to write like it.
+// Margin note for the 划词 annotation, the way Word shows a comment in the
+// margin. Collapsible parts — 原文 / 翻译 / AI 理解 / 我的批注 — collapsed by
+// default so the card stays small. 精读 (the grammar / terminology study of
+// the sentence) is not here: it has its own tab, ReadingPanel.
 import { computed, reactive, ref, watch } from "vue";
-import type { CloseReading } from "../api";
 
 const props = withDefaults(
   defineProps<{
@@ -14,18 +13,11 @@ const props = withDefaults(
     text?: string;
     pinned?: boolean;
     note?: string;
-    /** 精读 state; `idle` hides the section entirely. */
-    readingStatus?: "idle" | "loading" | "ready" | "error";
-    closeReading?: CloseReading | null;
-    readingError?: string;
   }>(),
   {
     pinned: false,
     note: "",
     text: "",
-    readingStatus: "idle",
-    closeReading: null,
-    readingError: "",
   },
 );
 
@@ -34,7 +26,6 @@ const emit = defineEmits<{
   (e: "pin"): void;
   (e: "unpin"): void;
   (e: "save", payload: { note: string }): void;
-  (e: "retryReading"): void;
 }>();
 
 const open = reactive({
@@ -42,28 +33,8 @@ const open = reactive({
   // 翻译 is what the reader picked the sentence to see: it starts open.
   translation: true,
   understanding: false,
-  // 结构拆解 and 写法学习 are what the reader asked for, so they start open.
-  reading: true,
-  readingWords: false,
-  readingTranslation: false,
-  writing: true,
   note: false,
 });
-
-const reading = computed(() => props.closeReading);
-// The 精读 section exists as soon as a reading was requested.
-const hasReading = computed(() => props.readingStatus !== "idle" || !!props.closeReading);
-
-// A new sentence resets the folds that the previous reading left open.
-watch(
-  () => props.text,
-  () => {
-    open.reading = true;
-    open.readingWords = false;
-    open.readingTranslation = false;
-    open.writing = true;
-  },
-);
 
 const noteDraft = ref(props.note);
 const saved = ref(false);
@@ -175,65 +146,6 @@ async function copy() {
         </template>
       </div>
     </section>
-
-    <template v-if="hasReading">
-      <section class="fold" :class="{ open: open.reading }" data-role="fold-reading">
-        <button type="button" class="fold-head" data-action="toggle-reading" @mousedown.prevent @click="toggle('reading')">
-          <span class="chev">▸</span><span class="name">精读 · 结构拆解</span>
-          <span class="hint">{{
-            readingStatus === "loading"
-              ? "拆解中…"
-              : readingStatus === "error"
-                ? "拆解失败"
-                : preview(reading?.structure?.[0])
-          }}</span>
-        </button>
-        <div v-if="open.reading" class="body">
-          <p v-if="readingStatus === 'loading'" class="state" data-role="reading-loading">正在拆解句子结构…</p>
-          <p v-else-if="readingStatus === 'error' && !reading" class="state error" data-role="reading-error">
-            {{ readingError || "精读失败" }}
-            <button type="button" class="copy" data-action="retry-reading" @mousedown.prevent @click="emit('retryReading')">重试</button>
-          </p>
-          <ol v-else class="steps" data-role="reading-steps">
-            <li v-for="(step, i) in reading?.structure ?? []" :key="i" class="step" data-role="reading-step">{{ step }}</li>
-          </ol>
-        </div>
-      </section>
-
-      <section class="fold" :class="{ open: open.readingWords }" data-role="fold-reading-words">
-        <button type="button" class="fold-head" data-action="toggle-reading-words" @mousedown.prevent @click="toggle('readingWords')">
-          <span class="chev">▸</span><span class="name">难点</span>
-          <span class="hint">{{ readingStatus === "loading" ? "生成中…" : reading?.words?.length ? `${reading.words.length} 个词` : "（无）" }}</span>
-        </button>
-        <ul v-if="open.readingWords && reading?.words?.length" class="words" data-role="reading-words">
-          <li v-for="word in reading.words" :key="word.w" class="word" data-role="reading-word">
-            <strong>{{ word.w }}</strong><span v-if="word.pos" class="pos">{{ word.pos }}</span>
-            <span class="meaning">{{ word.meaning }}</span>
-          </li>
-        </ul>
-      </section>
-
-      <section class="fold" :class="{ open: open.readingTranslation }" data-role="fold-reading-translation">
-        <button type="button" class="fold-head" data-action="toggle-reading-translation" @mousedown.prevent @click="toggle('readingTranslation')">
-          <span class="chev">▸</span><span class="name">精读 · 译文</span>
-          <span class="hint">{{ readingStatus === "loading" ? "生成中…" : preview(reading?.translation) }}</span>
-        </button>
-        <p v-if="open.readingTranslation && reading?.translation" class="body translation" data-role="reading-translation">{{ reading.translation }}</p>
-      </section>
-
-      <section class="fold" :class="{ open: open.writing }" data-role="fold-writing">
-        <button type="button" class="fold-head" data-action="toggle-writing" @mousedown.prevent @click="toggle('writing')">
-          <span class="chev">▸</span><span class="name">写法学习</span>
-          <span class="hint">{{ readingStatus === "loading" ? "生成中…" : preview(reading?.writing?.pattern) }}</span>
-        </button>
-        <div v-if="open.writing && reading?.writing" class="body writing" data-role="reading-writing">
-          <p v-if="reading.writing.technique" class="explanation"><span class="k">手法</span>{{ reading.writing.technique }}</p>
-          <p v-if="reading.writing.pattern" class="pattern"><span class="k">句型</span><code>{{ reading.writing.pattern }}</code></p>
-          <p v-if="reading.writing.rewrite" class="rewrite"><span class="k">仿写</span>{{ reading.writing.rewrite }}</p>
-          <p v-if="reading.writing.tip" class="explanation"><span class="k">何时用</span>{{ reading.writing.tip }}</p>
-        </div>
-      </section>
-    </template>
 
     <section class="fold" :class="{ open: open.note }" data-role="fold-note">
       <button type="button" class="fold-head" data-action="toggle-note" @mousedown.prevent @click="toggle('note')">
@@ -383,60 +295,6 @@ header {
 }
 .state.error {
   color: var(--danger);
-}
-.steps {
-  margin: 0 0 6px;
-  padding-left: 18px;
-}
-.step {
-  margin: 0 0 2px;
-  color: var(--fg);
-  font-size: 12px;
-  line-height: 1.5;
-}
-.words {
-  margin: 0 0 6px;
-  padding: 0;
-  list-style: none;
-}
-.word {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 6px;
-  margin: 0 0 3px;
-  font-size: 12px;
-}
-.word strong {
-  color: var(--accent);
-}
-.pos {
-  color: var(--fg-dim);
-  font-size: 11px;
-}
-.meaning {
-  color: var(--fg);
-}
-.writing p {
-  margin: 0 0 5px;
-  font-size: 12px;
-  line-height: 1.5;
-}
-.writing .k {
-  display: inline-block;
-  min-width: 3.5em;
-  color: var(--fg-dim);
-  font-size: 11px;
-}
-.writing .pattern code {
-  color: var(--accent);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
-}
-.writing .rewrite {
-  color: var(--fg);
-  border-left: 2px solid var(--accent);
-  padding-left: 8px;
 }
 .copy {
   background: transparent;

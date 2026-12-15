@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { expandToSentence, sentenceContext } from "./sentence";
+import { expandToSentence, sentenceContext, markTerms } from "./sentence";
 
 describe("expandToSentence", () => {
   const page =
@@ -52,5 +52,35 @@ describe("sentenceContext", () => {
 
   it("gives up cleanly when the sentence is not on the page", () => {
     expect(sentenceContext("Some text.", "Something else.")).toBe("");
+  });
+});
+
+describe("markTerms", () => {
+  it("splits the sentence into plain and marked pieces, matching terms case-insensitively", () => {
+    const got = markTerms("Sliding window attention reduces the KV cache.", ["KV cache", "sliding window attention"]);
+    expect(got).toEqual([
+      { text: "Sliding window attention", term: "sliding window attention" },
+      { text: " reduces the " },
+      { text: "KV cache", term: "KV cache" },
+      { text: "." },
+    ]);
+  });
+
+  it("does not mark a term inside a longer word", () => {
+    expect(markTerms("attentive attention attends", ["attention"])).toEqual([
+      { text: "attentive " },
+      { text: "attention", term: "attention" },
+      { text: " attends" },
+    ]);
+  });
+
+  it("prefers the longer term when two overlap and keeps plain text as one piece", () => {
+    expect(markTerms("a b a", ["a", "a b"])).toEqual([
+      { text: "a b", term: "a b" },
+      { text: " " },
+      { text: "a", term: "a" },
+    ]);
+    expect(markTerms("nothing here", ["term"])).toEqual([{ text: "nothing here" }]);
+    expect(markTerms("", ["term"])).toEqual([]);
   });
 });

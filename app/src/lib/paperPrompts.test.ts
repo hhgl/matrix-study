@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { textActionPrompt } from "./paperPrompts";
 
 describe("textActionPrompt", () => {
-  it("does not draft anything for 精读 (the answer goes to the margin card, not the chat box)", () => {
+  it("does not draft anything for 精读 (the answer goes to the 精读 tab, not the chat box)", () => {
     expect(textActionPrompt("reading", "We propose X, in which Y.", 3)).toBe("");
   });
 

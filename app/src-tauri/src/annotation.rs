@@ -82,8 +82,8 @@ pub const CLOSE_READING_SYSTEM: &str = "你是学术英语精读教练。用户�
 请帮读者既读懂这句话，也学会这种写法。只输出一个 JSON 对象，不要加代码块或任何其他文字：\
 {\"structure\":[\"主干：…\",\"…\"],\"words\":[{\"w\":\"…\",\"pos\":\"v.\",\"meaning\":\"…\"}],\
 \"translation\":\"…\",\"writing\":{\"technique\":\"…\",\"pattern\":\"…\",\"rewrite\":\"…\",\"tip\":\"…\"}}。\
-structure 从主句主干开始一层层往外剥，每条一行，指出从句/短语修饰谁；words 只收真正难懂或容易误读的词（最多 6 个），\
-不收常见词；translation 准确通畅，术语首次出现括注英文；writing 说明这句话的写作手法和可复用句型，\
+structure 是语法拆解：从主句主干开始一层层往外剥，每条一行，标出每个从句或短语的类型（定语从句、状语从句、宾语从句、分词短语、介词短语等）以及它修饰谁；\
+words 收句中的专业术语（按这篇论文的语境解释含义，pos 填 \"term\"）和真正难懂或容易误读的词（最多 6 条），不收常见词；translation 准确通畅，术语首次出现括注英文；writing 说明这句话的写作手法和可复用句型，\
 pattern 用 X/Y/Z 代替可变部分，rewrite 用同一句型、论文所属领域的内容另写一句完整的英文，tip 一句话说什么时候用。\
 全部用中文解释，引用原文保留英文。";
 
@@ -157,6 +157,13 @@ mod tests {
         assert!(prompt.contains("Intro sentence."), "{prompt}");
         assert!(prompt.contains("Closing sentence."), "{prompt}");
         assert!(CLOSE_READING_SYSTEM.contains("另写一句"), "the system prompt asks for a rewrite: {CLOSE_READING_SYSTEM}");
+    }
+
+    #[test]
+    fn close_reading_prompt_covers_grammar_and_terminology() {
+        assert!(CLOSE_READING_SYSTEM.contains("术语"), "the system prompt asks for terms: {CLOSE_READING_SYSTEM}");
+        assert!(CLOSE_READING_SYSTEM.contains("\"term\""), "terms are tagged so the panel can tell them from hard words: {CLOSE_READING_SYSTEM}");
+        assert!(CLOSE_READING_SYSTEM.contains("从句"), "the system prompt asks for clause types: {CLOSE_READING_SYSTEM}");
     }
 
     #[test]

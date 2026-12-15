@@ -224,17 +224,17 @@ function fakeSelectionFor(textLayer: Element, text: string) {
 }
 
 describe("PdfViewer 精读 toolbar", () => {
-  const READING = {
-    structure: ["主干：We propose X"],
-    words: [],
-    translation: "我们提出 X。",
-    writing: { technique: "", pattern: "We propose X", rewrite: "", tip: "" },
-  };
-
   it("offers 精读 in the selection bar for a paper and asks the parent to read it", async () => {
     const doc = makeFakeDoc(1, PARAGRAPHS);
     setDoc(doc);
-    const w = mount(PdfViewer, { props: { src: "asset://paper.pdf", page: 1, paper: true } });
+    const w = mount(PdfViewer, {
+      props: {
+        src: "asset://paper.pdf",
+        page: 1,
+        paper: true,
+        annotation: { status: "ready", translation: "译文", explanation: "" },
+      },
+    });
     await settleFrames();
     const layer = w.find('[data-test="text-layer"]').element;
     fakeSelectionFor(layer, "We propose a new simple architecture,");
@@ -250,13 +250,14 @@ describe("PdfViewer 精读 toolbar", () => {
     expect(w.emitted("textAction")?.[0]).toEqual([
       { action: "reading", text: "We propose a new simple architecture, the Transformer, based solely on attention." },
     ]);
-    // the margin card picks the reading up once the parent reports progress
-    await w.setProps({ reading: { status: "loading", reading: null, error: "" } });
-    expect(w.find('[data-role="fold-reading"]').exists()).toBe(true);
-    expect(w.find('[data-role="reading-loading"]').exists()).toBe(true);
+    // the reading is answered in the 精读 tab, so the margin never opens for it;
+    // the anchor stays so the strip still marks the sentence when the reader returns
+    expect(w.find('[data-role="margin-note"]').exists()).toBe(false);
+    expect(w.find('[data-role="note-strip"]').exists()).toBe(true);
+    expect(w.find('[data-test="text-actions"]').exists()).toBe(false);
   });
 
-  it("hides 精读 for a textbook and shows the finished reading in the margin", async () => {
+  it("hides 精读 for a textbook", async () => {
     const doc = makeFakeDoc(1, PARAGRAPHS);
     setDoc(doc);
     const w = mount(PdfViewer, { props: { src: "asset://book.pdf", page: 1 } });
@@ -266,9 +267,6 @@ describe("PdfViewer 精读 toolbar", () => {
     await w.find('[data-test="text-layer"]').trigger("mouseup");
     await flushPromises();
     expect(w.find('[data-action="text-reading"]').exists()).toBe(false);
-
-    await w.setProps({ paper: true, reading: { status: "ready", reading: READING, error: "" } });
-    expect(w.find('[data-role="reading-step"]').text()).toBe("主干：We propose X");
   });
 
   it("exposes the paragraph around a sentence for the reading prompt", async () => {
@@ -315,8 +313,9 @@ describe("PdfViewer margin note strip", () => {
     expect(w.find('[data-role="annotation-translation"]').text()).toBe("滑动窗口注意力减小缓存");
     expect(w.find('[data-role="annotation-explanation"]').exists()).toBe(false);
     await w.find('[data-action="close-note"]').trigger("click");
-    expect(w.emitted("closeReading")).toBeTruthy();
+    // closing the comment says nothing about the 精读 tab: it is not the card's
     expect(w.find('[data-role="margin-note"]').exists()).toBe(false);
+    expect(w.find('[data-role="note-strip"]').exists()).toBe(false);
   });
 
   it("offers only 追问 / 精读 / 高亮 / ✕ — the translation lives in the strip alone", async () => {
@@ -338,14 +337,6 @@ describe("PdfViewer margin note strip", () => {
     const strip = w.find('[data-role="note-strip"]');
     expect(strip.exists()).toBe(true);
     expect(strip.find(".strip-status.busy").exists()).toBe(true);
-  });
-
-  it("opens by itself when a close reading starts", async () => {
-    const w = await mountWithSelection();
-    expect(w.find('[data-role="margin-note"]').exists()).toBe(false);
-    await w.setProps({ reading: { status: "loading", reading: null, error: "" } });
-    expect(w.find('[data-role="margin-note"]').exists()).toBe(true);
-    expect(w.find('[data-role="reading-loading"]').exists()).toBe(true);
   });
 
   it("collapses to a pinned strip when the selection goes away, and reopens", async () => {

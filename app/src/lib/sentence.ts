@@ -106,3 +106,46 @@ export function sentenceContext(page: string, sentence: string, maxChars = 700):
     .trim()
     .slice(0, maxChars);
 }
+
+export interface TermSegment {
+  text: string;
+  /** The term this piece of text is an occurrence of; absent for plain text. */
+  term?: string;
+}
+
+const isLetter = (ch: string | undefined) => !!ch && /[A-Za-z]/.test(ch);
+
+/**
+ * Splits `text` where any of `terms` occurs (case-insensitive, whole words only)
+ * so the caller can mark each occurrence. Longer terms win over shorter ones
+ * they overlap with; plain text between matches is kept as single pieces.
+ */
+export function markTerms(text: string, terms: string[]): TermSegment[] {
+  const hay = text.toLowerCase();
+  const ranges: { start: number; end: number; term: string }[] = [];
+  for (const raw of terms) {
+    const term = raw.trim();
+    const needle = term.toLowerCase();
+    if (!needle) continue;
+    let from = 0;
+    while (from < hay.length) {
+      const at = hay.indexOf(needle, from);
+      if (at < 0) break;
+      const end = at + needle.length;
+      if (!isLetter(text[at - 1]) && !isLetter(text[end])) ranges.push({ start: at, end, term });
+      from = Math.max(end, at + 1);
+    }
+  }
+  // Earlier first, and on the same start the longer one first.
+  ranges.sort((a, b) => a.start - b.start || b.end - a.end);
+  const out: TermSegment[] = [];
+  let cursor = 0;
+  for (const r of ranges) {
+    if (r.start < cursor) continue; // inside a match already taken
+    if (r.start > cursor) out.push({ text: text.slice(cursor, r.start) });
+    out.push({ text: text.slice(r.start, r.end), term: r.term });
+    cursor = r.end;
+  }
+  if (cursor < text.length) out.push({ text: text.slice(cursor) });
+  return out;
+}

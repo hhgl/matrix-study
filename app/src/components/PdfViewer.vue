@@ -18,14 +18,6 @@ import type { Rect } from "../lib/pdfCoords";
 import type { Section } from "../lib/segmentQuery";
 import type { Highlight } from "../api";
 import MarginNote from "./MarginNote.vue";
-import type { CloseReading } from "../api";
-
-/** 精读 of the passage the reader selected. */
-export interface ReadingState {
-  status: "idle" | "loading" | "ready" | "error";
-  reading: CloseReading | null;
-  error: string;
-}
 
 /** Translation + explanation of the selected sentence, from the parent. */
 export interface AnnotationState {
@@ -58,8 +50,6 @@ const props = defineProps<{
   highlights?: Highlight[];
   /** Margin annotation (translation + explanation) for the current selection. */
   annotation?: { status: "idle" | "loading" | "ready" | "error"; translation: string; explanation: string };
-  /** 精读 of the current selection (papers only); `idle` keeps the section hidden. */
-  reading?: ReadingState | null;
   /** The user's own note for the highlighted passage, if one was saved. */
   note?: string;
   /** The selected passage text, shown as the first (collapsed) section. */
@@ -76,7 +66,6 @@ const emit = defineEmits<{
   (e: "select", rect: Rect): void;
   (e: "selectCancel"): void;
   (e: "textAction", payload: { action: TextAction; text: string }): void;
-  (e: "closeReading"): void;
   (e: "textSelect", payload: { text: string; flipped: boolean; rect: { x: number; y: number; width: number; height: number } }): void;
   (
     e: "note",
@@ -710,7 +699,6 @@ function clearTextSelection() {
   textSel.value = null;
   noteOpen.value = false;
   actionsVisible.value = false;
-  emit("closeReading");
 }
 
 function saveHighlightFromSelection() {
@@ -724,12 +712,13 @@ function saveHighlightFromSelection() {
 }
 
 // Translation and explanation are comments in the margin strip (Word-style),
-// never bar buttons; only 追问 and 精读 leave the viewer.
+// never bar buttons; only 追问 and 精读 leave the viewer. 精读 is answered in
+// its own tab, which hides the page: the anchor is kept so the strip still
+// marks the sentence when the reader comes back.
 function textAction(action: TextAction) {
   const sel = textSel.value;
   if (!sel) return;
   emit("textAction", { action, text: sel.text });
-  // 精读 answers in the margin card, so the anchor has to survive the click;
   // 追问 drafts a chat message and the selection can go.
   if (action !== "reading") {
     textSel.value = null;
@@ -761,7 +750,6 @@ const pinned = ref<{
   page: number;
   box: { left: number; top: number; width: number; height: number };
   note: NoteSource;
-  reading?: ReadingState;
   text?: string;
 } | null>(null);
 
@@ -779,19 +767,7 @@ const activeBox = computed(() => {
   if (!selectionOnThisPage.value) return null;
   return textSel.value?.box ?? null;
 });
-const IDLE_READING: ReadingState = { status: "idle", reading: null, error: "" };
-const liveReading = computed<ReadingState | null>(() =>
-  props.reading && selectionOnThisPage.value ? props.reading : null,
-);
-const readingSource = computed<ReadingState>(() => {
-  if (pinned.value && pinned.value.page === props.page) return pinned.value.reading ?? IDLE_READING;
-  return liveReading.value ?? IDLE_READING;
-});
-const noteVisible = computed(
-  () =>
-    !!activeBox.value &&
-    (noteSource.value.status !== "idle" || readingSource.value.status !== "idle"),
-);
+const noteVisible = computed(() => !!activeBox.value && noteSource.value.status !== "idle");
 
 const dockedRef = ref<HTMLDivElement | null>(null);
 /**
@@ -799,14 +775,6 @@ const dockedRef = ref<HTMLDivElement | null>(null);
  * it. Closed, it covers 36px of the margin; open, it is the full card.
  */
 const noteOpen = ref(false);
-
-/** A reading the reader asked for: open the card so the answer is not missed. */
-watch(
-  () => props.reading?.status,
-  (status) => {
-    if (status === "loading" || status === "ready") noteOpen.value = true;
-  },
-);
 
 /** Persistent blue mark so the picked words stay highlighted after focus moves. */
 const markBox = computed(() => (noteVisible.value ? activeBox.value : null));
@@ -884,7 +852,6 @@ function pinNote() {
     page: props.page,
     box: { ...box },
     note: { ...note },
-    reading: readingSource.value.status === "idle" ? undefined : { ...readingSource.value },
     text: textSel.value?.text ?? props.annotationText ?? "",
   };
 }
@@ -900,12 +867,6 @@ function closeNote() {
   textSel.value = null;
   noteOpen.value = false;
   actionsVisible.value = false;
-  emit("closeReading");
-}
-
-function retryReading() {
-  const text = pinned.value?.text ?? textSel.value?.text ?? props.annotationText ?? "";
-  if (text) emit("textAction", { action: "reading", text });
 }
 
 /** Keep the leader anchored while the user scrolls the page. */
@@ -1416,13 +1377,13 @@ onBeforeUnmount(() => {
           :style="stripStyle"
           data-role="note-strip"
           :aria-expanded="false"
-          :title="noteSource.status === 'loading' || readingSource.status === 'loading' ? '正在翻译…' : '点击展开'"
+          :title="noteSource.status === 'loading' ? '正在翻译…' : '点击展开'"
           @click="toggleNote"
         >
           <!-- 钉 / 译 / · : pin mark, what this is, and a live dot while loading -->
           <span class="strip-pin" v-if="isPinned">钉</span>
           <span class="strip-label">译</span>
-          <span class="strip-status" :class="{ busy: noteSource.status === 'loading' || readingSource.status === 'loading' }"></span>
+          <span class="strip-status" :class="{ busy: noteSource.status === 'loading' }"></span>
         </button>
         <div
           v-else
@@ -1438,14 +1399,10 @@ onBeforeUnmount(() => {
             :pinned="isPinned"
             :note="props.note ?? ''"
             :text="props.annotationText ?? ''"
-            :reading-status="readingSource.status"
-            :close-reading="readingSource.reading"
-            :reading-error="readingSource.error"
             @save="saveNote"
             @pin="pinNote"
             @unpin="unpinNote"
             @close="closeNote"
-            @retry-reading="retryReading"
           />
         </div>
       </div>

@@ -20,6 +20,7 @@ import DerivationPanel from "./components/DerivationPanel.vue";
 import PaperInsightsPanel from "./components/PaperInsightsPanel.vue";
 import NotesPanel from "./components/NotesPanel.vue";
 import FormulaPanel from "./components/FormulaPanel.vue";
+import ReadingPanel, { type ReadingState } from "./components/ReadingPanel.vue";
 import Divider from "./components/Divider.vue";
 import EpisodePicker from "./components/EpisodePicker.vue";
 import { paperInsights, annotateText, closeReadText, importNotebookPaper, loadIndex, type PaperNotebook } from "./api";
@@ -42,7 +43,6 @@ import SubtitlePanel from "./components/SubtitlePanel.vue";
 import { loadTranscriptLines, type SubtitleLine } from "./api";
 import { subtitleRowHeight } from "./lib/subtitles";
 import { textActionPrompt, type TextAction } from "./lib/paperPrompts";
-import type { ReadingState } from "./components/PdfViewer.vue";
 import type { Section, SectionLocation } from "./lib/segmentQuery";
 import { nearestVideoLocation } from "./lib/segmentQuery";
 import { resolveAsset, onAutoChapters, autoChapters, dubEpisode, listDubbed, onDubProgress, type AutoChaptersEvent, type DubProgress } from "./api";
@@ -461,7 +461,7 @@ async function captureVideoFrame() {
 // Middle-pane tabs: the textbook and the derivations read from captured
 // frames. Both stay mounted (v-show) so switching back does not reload the
 // PDF or lose scroll state.
-const centerTab = ref<"pdf" | "derivations" | "insights" | "formulas" | "notes" | "textbook-notes">("pdf");
+const centerTab = ref<"pdf" | "derivations" | "reading" | "insights" | "formulas" | "notes" | "textbook-notes">("pdf");
 
 /// Papers have no video pane: the center column takes the whole width.
 const isPaper = computed(() => (courses.active?.kind ?? "") === "paper");
@@ -540,6 +540,9 @@ const IDLE_READING: ReadingState = { status: "idle", reading: null, error: "" };
 const selectionReading = ref<ReadingState>({ ...IDLE_READING });
 let readingSeq = 0;
 
+/** The sentence the 精读 tab is about, with the page it sits on. */
+const readingPassage = ref<{ sentence: string; context: string; page: number } | null>(null);
+
 /** The passage the reading belongs to, so a stale answer is never shown. */
 let readingText = "";
 
@@ -548,10 +551,13 @@ async function closeReadSelection(text: string) {
   if (sentence.length < 2 || looksChinese(sentence)) return;
   const seq = ++readingSeq;
   readingText = sentence;
+  // One sentence either side, so the model can tell what the sentence is doing.
+  const context = pdfViewerRef.value?.contextAround(sentence) || "";
+  readingPassage.value = { sentence, context, page: Math.max(1, linkage.pdfPage) };
   selectionReading.value = { status: "loading", reading: null, error: "" };
+  // The reading is studied in its own tab, not in the margin card.
+  centerTab.value = "reading";
   try {
-    // One sentence either side, so the model can tell what the sentence is doing.
-    const context = pdfViewerRef.value?.contextAround(sentence) || "";
     const reading = await closeReadText(sentence, context || undefined);
     if (seq !== readingSeq || readingText !== sentence) return;
     selectionReading.value = { status: "ready", reading, error: "" };
@@ -570,8 +576,12 @@ async function closeReadSelection(text: string) {
 function closeSelectionReading() {
   readingSeq += 1;
   readingText = "";
+  readingPassage.value = null;
   selectionReading.value = { ...IDLE_READING };
 }
+
+// Another document: the sentence under study is gone with it.
+watch(pdfSrc, closeSelectionReading);
 
 /** Passage currently picked in the PDF, reused when saving a personal note. */
 const activeSelection = ref<{ text: string; rect: { x: number; y: number; width: number; height: number } } | null>(null);
@@ -1869,6 +1879,18 @@ async function reloadLlm() {
                 derivations.items.length
               }}</span>
             </button>
+            <button
+              v-if="isPaper"
+              type="button"
+              role="tab"
+              data-tab="reading"
+              :class="{ active: centerTab === 'reading' }"
+              :aria-selected="centerTab === 'reading'"
+              @click="centerTab = 'reading'"
+            >
+              精读
+              <span v-if="readingPassage && selectionReading.status === 'ready'" class="tab-count">1</span>
+            </button>
             <button v-if="!isDocument && courses.active" type="button" role="tab"
               data-tab="textbook-notes" :class="{ active: centerTab === 'textbook-notes' }"
               :aria-selected="centerTab === 'textbook-notes'" @click="exitCropModes(); centerTab = 'textbook-notes'">
@@ -2005,9 +2027,7 @@ async function reloadLlm() {
             :annotation="selectionAnnotation"
             :note="selectionNote"
             :annotation-text="activeSelection?.text ?? ''"
-            :reading="selectionReading"
             :paper="isPaper"
-            @close-reading="closeSelectionReading"
             :translated="isPaper && pdfTranslated"
             :section-target="paperSection"
             @note="onPdfNote"
@@ -2029,6 +2049,16 @@ async function reloadLlm() {
             @ask="askAboutDerivation"
             @retry="retryDerivation"
             @cancel="() => derivations.cancel()"
+          />
+          <ReadingPanel
+            v-if="isPaper"
+            v-show="centerTab === 'reading'"
+            :sentence="readingPassage?.sentence ?? ''"
+            :context="readingPassage?.context ?? ''"
+            :page="readingPassage?.page ?? 0"
+            :state="selectionReading"
+            @retry="readingPassage && closeReadSelection(readingPassage.sentence)"
+            @back="centerTab = 'pdf'"
           />
           <FormulaPanel
             v-if="isPaper"
