@@ -222,7 +222,7 @@ describe("LibraryPanel", () => {
     const item = w.find('[data-kind="spec"]');
     expect(item.text()).toContain("3GPP TS 38.331");
     expect(item.text()).toContain("676 节 · 协议 ✓");
-    expect(w.find('[data-action="library-add-spec"]').text()).toContain("查找并导入协议");
+    expect(w.find('[data-action="library-add-spec"]').text()).toContain("添加协议");
     expect(w.find('[data-action="library-add-course"]').exists()).toBe(false);
     expect(w.find('[data-action="library-add-paper"]').exists()).toBe(false);
     expect(w.find('[data-action="library-discover"]').exists()).toBe(false);

@@ -10,8 +10,6 @@ const loadPaperNotebooks = vi.fn();
 const queueNotebookPapers = vi.fn();
 const probePaper = vi.fn();
 const importPaper = vi.fn();
-const probeSpec = vi.fn();
-const importSpec = vi.fn();
 const searchBilibili = vi.fn();
 const probeBilibili = vi.fn();
 const importBilibili = vi.fn();
@@ -32,8 +30,6 @@ vi.mock("../api", async (importOriginal) => {
     probePaper: (...a: unknown[]) => probePaper(...a),
     importPaper: (...a: unknown[]) => importPaper(...a),
     onPaperProgress: vi.fn(() => Promise.resolve(() => undefined)),
-    probeSpec: (...a: unknown[]) => probeSpec(...a),
-    importSpec: (...a: unknown[]) => importSpec(...a),
     searchBilibili: (...a: unknown[]) => searchBilibili(...a),
     bilibiliThumb: (...a: unknown[]) => bilibiliThumb(...a),
     translateMany: (...a: unknown[]) => translateMany(...a),
@@ -41,7 +37,6 @@ vi.mock("../api", async (importOriginal) => {
     probeBilibili: (...a: unknown[]) => probeBilibili(...a),
     importBilibili: (...a: unknown[]) => importBilibili(...a),
     onBilibiliProgress: vi.fn(() => Promise.resolve(() => undefined)),
-    onSpecProgress: vi.fn(() => Promise.resolve(() => undefined)),
   };
 });
 
@@ -85,17 +80,6 @@ const COURSE: Course = {
   kind: "paper",
 };
 
-/** 38.331 as the archive lists it: Rel-16 is the default release. */
-const SPEC_PREVIEW = {
-  meta: { number: "38.331", title: "NR; Radio Resource Control (RRC) protocol specification", release: 16, version: "16.22.0", code: "gm0", published: "2026/06/30", url: "https://www.3gpp.org/ftp/Specs/archive/38_series/38.331/38331-gm0.zip" },
-  versions: [
-    { code: "fu0", version: "15.30.0", release: 15, frozen: true, date: "2025/10/10", size: "1886,9 KB" },
-    { code: "gm0", version: "16.22.0", release: 16, frozen: true, date: "2026/06/30", size: "2.1 MB" },
-    { code: "gl1", version: "16.21.1", release: 16, frozen: false, date: "2026/05/01", size: "2.0 MB" },
-  ],
-  recommended: { code: "gm0", version: "16.22.0", release: 16, frozen: true, date: "2026/06/30", size: "2.1 MB" },
-};
-const SPEC_COURSE: Course = { ...COURSE, id: "spec-38-331", title: "3GPP TS 38.331 V15.30.0", kind: "spec" };
 // 宋浩老师's 39-part course: 105,121 s in total, reported by the API as "1752:1".
 const BILI_HITS: BilibiliHit[] = [
   { bvid: "BV1d7wAzsE8V", title: "《线性代数》教学视频 3.0版｜宋浩老师", author: "宋浩老师官方", durationSec: 105121, play: 9615525, pic: "//i2.hdslb.com/a.jpg", pubdate: 1617891782, description: "" },
@@ -148,12 +132,6 @@ describe("DiscoverView", () => {
     );
     probeBilibili.mockReset().mockResolvedValue(BILI_PREVIEW);
     importBilibili.mockReset().mockResolvedValue(BILI_COURSE);
-    // the real API answers with the canonical number it was asked about
-    probeSpec.mockReset().mockImplementation(async (input: string, release: number) => {
-      const number = input.replace(/\s+/g, "").replace(/^TS/i, "").includes(".") ? input.trim() : `${input.slice(0, 2)}.${input.slice(2)}`;
-      return { ...SPEC_PREVIEW, meta: { ...SPEC_PREVIEW.meta, number, release } };
-    });
-    importSpec.mockReset().mockResolvedValue(SPEC_COURSE);
   });
 
   it("loads the newest papers of a category when shown", async () => {
@@ -515,65 +493,5 @@ describe("DiscoverView", () => {
     await flushPromises();
     expect(w.find('[data-role="bili-error"]').text()).toContain("请求错误");
     expect(w.find('[data-role="bili-empty"]').exists()).toBe(false);
-  });
-
-  it("opens on 3GPP when asked, listing only the 5G common specs and probing on click", async () => {
-    const w = mount(DiscoverView, { props: { visible: true, source: "spec" }, attachTo: document.body });
-    await flushPromises();
-    expect(discoverPapers).not.toHaveBeenCalled();
-    expect(w.find('[data-role="discover-kind"]').text()).toBe("3GPP 规范");
-    const specs = w.findAll("[data-spec]");
-    expect(specs.map((li) => li.attributes("data-spec"))).toContain("38.331");
-    expect(specs.map((li) => li.attributes("data-spec") ?? "")).toEqual(
-      specs.map(() => expect.stringMatching(/^38\./)),
-    );
-    expect(w.find('[data-role="spec-meta"]').text()).toContain("Rel-16");
-    expect((w.find('[data-role="spec-release"]').element as HTMLSelectElement).value).toBe("16");
-
-    await w.find('[data-action="pick-spec"][data-spec="38.331"], [data-spec="38.331"] [data-action="pick-spec"]').trigger("click");
-    await flushPromises();
-    expect(probeSpec).toHaveBeenCalledWith("38.331", 16);
-    expect(w.find('[data-role="spec-preview-pane"]').text()).toContain("TS 38.331");
-    expect(w.find('[data-role="spec-status"]').text()).toContain("16.22.0");
-    const versions = w.findAll('[data-action="choose-version"]');
-    expect(versions).toHaveLength(3);
-    expect(versions[0].text()).toContain("冻结");
-    // recommended on top, the rest newest first
-    expect(versions.map((b) => b.attributes("data-version")).slice(0, 3)).toEqual(["gm0", "gl1", "fu0"]);
-    expect(versions[1].text()).toContain("草案");
-    expect(w.find('[data-action="import-spec"]').text()).toBe("导入并阅读");
-  });
-
-  it("re-probes when the release changes and imports the chosen spec version", async () => {
-    const w = mount(DiscoverView, { props: { visible: true, source: "spec" }, attachTo: document.body });
-    await flushPromises();
-    const input = w.find('[data-role="spec-number"]');
-    await input.setValue("38.321");
-    await w.find("form[data-role=\"spec-search\"]").trigger("submit");
-    await flushPromises();
-    expect(probeSpec).toHaveBeenLastCalledWith("38.321", 16);
-
-    await w.find('[data-role="spec-release"]').setValue("15");
-    await flushPromises();
-    expect(probeSpec).toHaveBeenLastCalledWith("38.321", 15);
-
-    // an explicit draft pick wins over the recommended frozen version (the
-    // chosen code is sent as-is; the release stays what the picker shows)
-    await w.findAll('[data-action="choose-version"]')[1].trigger("click");
-    await w.find('[data-action="import-spec"]').trigger("click");
-    await flushPromises();
-    expect(importSpec).toHaveBeenCalledWith("38.321", 15, "gl1");
-    expect(w.emitted("imported")?.[0]).toEqual([SPEC_COURSE]);
-    expect(w.find('[data-action="import-spec"]').text()).toBe("已导入 · 打开阅读");
-  });
-
-  it("shows the 3GPP error in the spec pane", async () => {
-    probeSpec.mockRejectedValue(new Error("https://www.3gpp.org/ 里没有找到 99.999 的版本（规范号是否正确？）"));
-    const w = mount(DiscoverView, { props: { visible: true, source: "spec" }, attachTo: document.body });
-    await flushPromises();
-    await w.find('[data-spec="38.300"] [data-action="pick-spec"]').trigger("click");
-    await flushPromises();
-    expect(w.find('[data-role="spec-error"]').text()).toContain("规范号是否正确");
-    expect(w.find('[data-role="spec-preview-pane"]').exists()).toBe(true);
   });
 });

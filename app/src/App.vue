@@ -27,6 +27,8 @@ import { looksChinese } from "./lib/textDetect";
 import type { Citation, Course, Derivation, PaperSummary, FormulaExplanation, FormulaLevel } from "./api";
 import ModelPicker from "./components/ModelPicker.vue";
 import AddCourseDialog from "./components/AddCourseDialog.vue";
+import AddPaperDialog from "./components/AddPaperDialog.vue";
+import AddSpecDialog from "./components/AddSpecDialog.vue";
 import DiscoverView from "./components/DiscoverView.vue";
 import LibraryPanel, { type LibraryFocus } from "./components/LibraryPanel.vue";
 import SpecReader from "./components/SpecReader.vue";
@@ -150,7 +152,7 @@ function openResearch(sourceIds?: string[], notebookId?: string, question?: stri
   if (sourceIds) researchRef.value?.setSources(sourceIds, notebookId, question);
 }
 /** Which catalogue the 探索 page opens on; each library column sends the user to its own one. */
-const discoverSource = ref<"arxiv" | "spec" | "bilibili">("arxiv");
+const discoverSource = ref<"arxiv" | "bilibili">("arxiv");
 const selectedNotebookId = ref("");
 const discoverNotebookId = ref("");
 const notebookUpdate = ref<PaperNotebook>();
@@ -203,7 +205,7 @@ async function runNotebookImports(id: string, paperIds: string[]) {
   }
 }
 
-function openPapers(source: "arxiv" | "spec" | "bilibili" = "arxiv") {
+function openPapers(source: "arxiv" | "bilibili" = "arxiv") {
   discoverNotebookId.value = "";
   discoverSource.value = source;
   mainView.value = "papers";
@@ -240,7 +242,7 @@ function courseCategory(course: Course): LibraryFocus {
 const lastRead: Partial<Record<LibraryFocus, string>> = {};
 const emptyLibrary = ref<LibraryFocus>();
 const emptyLibraryText: Record<LibraryFocus, string> = {
-  spec: "还没有协议，可从左侧探索 3GPP 并导入。",
+  spec: "还没有协议，点「📑 添加协议」从 3GPP 下载。",
   course: "还没有课程，可从左侧添加课程。",
   paper: "还没有论文，可从左侧探索 arXiv 并导入。",
 };
@@ -278,12 +280,13 @@ function toggleLibrary(focus: LibraryFocus) {
   });
 }
 
-/** Which form the dialog shows first: a course (video) or a paper (arXiv). */
-const courseDialogTab = ref<"course" | "paper">("course");
+/** Three dialogs, one per kind of material, so each shows only its own form. */
+const paperDialogOpen = ref(false);
+const specDialogOpen = ref(false);
 
-function openCourseDialog(tab: "course" | "paper") {
-  courseDialogTab.value = tab;
-  courseDialogOpen.value = true;
+function openCourseDialog(kind: "course" | "paper") {
+  if (kind === "paper") paperDialogOpen.value = true;
+  else courseDialogOpen.value = true;
 }
 
 // ---- subtitles ----------------------------------------------------------
@@ -1401,6 +1404,8 @@ async function openNotebookSource(id: string, page?: number, section?: string) {
 
 async function onCourseAdded(course: { id: string }) {
   courseDialogOpen.value = false;
+  paperDialogOpen.value = false;
+  specDialogOpen.value = false;
   try {
     await courses.switchTo(course.id);
   } catch {
@@ -1625,7 +1630,7 @@ async function reloadLlm() {
       @switched="onCourseSwitched"
       @add="openCourseDialog('course')"
       @add-paper="openCourseDialog('paper')"
-      @add-spec="openPapers('spec')"
+      @add-spec="specDialogOpen = true"
       @discover="openPapers('arxiv')"
       @discover-bili="openPapers('bilibili')"
     />
@@ -1685,10 +1690,15 @@ async function reloadLlm() {
       >↻</span>
       <AddCourseDialog
         :visible="courseDialogOpen"
-        :initial-tab="courseDialogTab"
         @close="courseDialogOpen = false"
         @added="onCourseAdded"
       />
+      <AddPaperDialog
+        :visible="paperDialogOpen"
+        @close="paperDialogOpen = false"
+        @added="onCourseAdded"
+      />
+      <AddSpecDialog :visible="specDialogOpen" @close="specDialogOpen = false" @imported="onPaperImported" />
       <span
         class="layout-readout"
         title="点击把布局状态写入日志"

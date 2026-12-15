@@ -4,7 +4,7 @@ import SideRail from "./SideRail.vue";
 
 type Focus = "course" | "paper" | "spec";
 function mountRail(
-  props: Partial<{ papersPage: boolean; libraryOpen: boolean; libraryFocus: Focus; topicLibraryOpen: boolean; discoverSource: "arxiv" | "spec" }> = {},
+  props: Partial<{ papersPage: boolean; libraryOpen: boolean; libraryFocus: Focus; topicLibraryOpen: boolean }> = {},
 ) {
   return mount(SideRail, { props: { papersPage: false, libraryOpen: false, libraryFocus: "course", ...props } });
 }
@@ -27,13 +27,6 @@ describe("SideRail", () => {
     await w.setProps({ topicLibraryOpen: true });
     expect(entry.attributes("aria-current")).toBe("page");
     expect(w.get('[data-rail="paper"]').attributes("aria-pressed")).toBe("false");
-  });
-
-  it("marks 协议 active while the full-page 3GPP 探索 is showing", () => {
-    const w = mountRail({ papersPage: true, discoverSource: "spec", libraryOpen: true, libraryFocus: "course" });
-    expect(w.find('[data-rail="spec"]').attributes("aria-pressed")).toBe("true");
-    expect(w.find('[data-rail="paper"]').attributes("aria-pressed")).toBe("false");
-    expect(w.find('[data-rail="course"]').attributes("aria-pressed")).toBe("false");
   });
 
   it("marks 论文 active while the full-page arXiv 探索 is showing", () => {

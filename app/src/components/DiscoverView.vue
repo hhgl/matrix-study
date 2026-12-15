@@ -10,20 +10,14 @@ import { abstractHead } from "../lib/abstractHead";
 import {
   BILIBILI_ORDERS,
   bilibiliThumb,
-  COMMON_SPECS,
-  DEFAULT_SPEC_RELEASE,
-  SPEC_RELEASES,
   discoverPapers,
   importBilibili,
   importPaper,
-  importSpec,
   onBilibiliProgress,
   onPaperProgress,
-  onSpecProgress,
   probeBilibili,
   translateMany,
   probePaper,
-  probeSpec,
   searchBilibili,
   type BilibiliHit,
   type BilibiliOrder,
@@ -35,13 +29,12 @@ import {
   loadPaperNotebooks,
   queueNotebookPapers,
   type PaperPreview,
-  type SpecPreview,
-  type SpecVersion,
 } from "../api";
 
 const props = defineProps<{ visible: boolean; source?: DiscoverSource; targetNotebookId?: string }>();
-/** Which catalogue the page shows: arXiv papers, 3GPP specs or B 站 courses. */
-export type DiscoverSource = "arxiv" | "spec" | "bilibili";
+/** Which catalogue the page shows: arXiv papers or B 站 courses. 3GPP specs
+ *  have their own dialog (AddSpecDialog). */
+export type DiscoverSource = "arxiv" | "bilibili";
 const emit = defineEmits<{
   (event: "close"): void;
   (event: "imported", course: Course): void;
@@ -61,7 +54,6 @@ const PAGE = 24;
 const SOURCE_LABELS: Record<DiscoverSource, string> = {
   bilibili: "B 站课程",
   arxiv: "arXiv 论文",
-  spec: "3GPP 规范",
 };
 /** Saved searches, so the page opens on what you were tracking last time. */
 const SOURCES_KEY = "matrixstudy.discover.sources";
@@ -420,8 +412,7 @@ async function importSelected(paper: FeedPaper | null = selected.value) {
   }
 }
 
-// ---- 3GPP -----------------------------------------------------------------
-/** The page opens on arXiv unless the caller asks for specs (e.g. the 协议 column). */
+/** Which catalogue is open; arXiv unless the caller asks for B 站 courses. */
 const source = ref<DiscoverSource>(props.source ?? "arxiv");
 watch(
   () => props.source,
@@ -429,7 +420,6 @@ watch(
     if (!next || next === source.value) return;
     source.value = next;
     error.value = "";
-    specError.value = "";
     biliError.value = "";
   },
 );
@@ -439,91 +429,6 @@ watch(
     if (next) source.value = next;
   },
 );
-const specInput = ref("");
-const specRelease = ref(DEFAULT_SPEC_RELEASE);
-const specPreview = ref<SpecPreview | null>(null);
-const specProbing = ref(false);
-const specError = ref("");
-const specImporting = ref(false);
-const specStage = ref("");
-const specImportedId = ref("");
-/** The version the user picked explicitly; null = the release's recommended one. */
-const specChosen = ref<SpecVersion | null>(null);
-/**
- * The archive lists 100+ versions oldest first. Show the recommended one on
- * top, then the rest newest first, so the default is always in view.
- */
-const specVersions = computed(() => {
-  const all = [...(specPreview.value?.versions ?? [])];
-  const rec = specPreview.value?.recommended;
-  all.sort((a, b) => (a.code === rec?.code ? -1 : b.code === rec?.code ? 1 : 0));
-  const rest = all.filter((v) => v.code !== rec?.code).sort((a, b) => b.code.localeCompare(a.code));
-  return rec ? [rec, ...rest] : rest;
-});
-const specActive = computed(() => specChosen.value ?? specPreview.value?.recommended ?? null);
-const specBusy = computed(() => importing.value || specImporting.value);
-
-async function probeSpecNumber(input: string) {
-  const text = input.trim();
-  if (!text || specProbing.value) return;
-  specProbing.value = true;
-  specError.value = "";
-  specPreview.value = null;
-  specChosen.value = null;
-  specImportedId.value = "";
-  try {
-    specPreview.value = await probeSpec(text, specRelease.value);
-    specInput.value = specPreview.value.meta.number;
-  } catch (e) {
-    specError.value = message(e);
-  } finally {
-    specProbing.value = false;
-  }
-}
-
-async function probeCommonSpec(number: string) {
-  specInput.value = number;
-  await probeSpecNumber(number);
-}
-
-async function changeSpecRelease() {
-  // Re-probe so `recommended` follows the release; keep an explicit choice
-  // only when it belongs to the new release. Nothing to re-probe before a
-  // spec has been chosen.
-  if (!specPreview.value) return;
-  const chosen = specChosen.value;
-  const number = specInput.value.trim() || specPreview.value.meta.number;
-  await probeSpecNumber(number);
-  if (chosen && chosen.release === specRelease.value) specChosen.value = chosen;
-}
-
-async function importSpecSelected() {
-  const preview = specPreview.value;
-  if (!preview || specImporting.value) return;
-  specImporting.value = true;
-  specStage.value = "读取 3GPP 版本列表…";
-  specError.value = "";
-  let stop: (() => void) | undefined;
-  try {
-    stop = await onSpecProgress((event) => {
-      specStage.value = event.detail || event.stage;
-    });
-  } catch {
-    stop = undefined;
-  }
-  try {
-    const course = await importSpec(preview.meta.number, specRelease.value, specChosen.value?.code);
-    specImportedId.value = course.id;
-    emit("imported", course);
-  } catch (e) {
-    specError.value = message(e);
-  } finally {
-    stop?.();
-    specImporting.value = false;
-    specStage.value = "";
-  }
-}
-
 // ---- B 站课程探索 -----------------------------------------------------------
 const biliText = ref("");
 const biliOrder = ref<BilibiliOrder>("totalrank");
@@ -678,7 +583,7 @@ function message(e: unknown): string {
 }
 
 function onKey(event: KeyboardEvent) {
-  if (event.key === "Escape" && !specBusy.value && !biliImporting.value) emit("close");
+  if (event.key === "Escape" && !importing.value && !biliImporting.value) emit("close");
 }
 
 watch(
@@ -713,10 +618,6 @@ defineExpose({
   load,
   pick,
   source,
-  specPreview,
-  specImporting,
-  specImportedId,
-  probeSpecNumber,
 });
 </script>
 
@@ -843,93 +744,6 @@ defineExpose({
     </div>
     </template>
 
-    <template v-else-if="source === 'spec'">
-    <form class="search" data-role="spec-search" @submit.prevent="probeSpecNumber(specInput)">
-      <span class="search-icon">📐</span>
-      <input
-        v-model="specInput"
-        type="search"
-        spellcheck="false"
-        placeholder="规范号，例如 38.331（NR RRC）"
-        aria-label="3GPP 规范号"
-        data-role="spec-number"
-      />
-      <select v-model="specRelease" class="cat" aria-label="Release" data-role="spec-release" @change="changeSpecRelease">
-        <option v-for="r in SPEC_RELEASES" :key="r.release" :value="r.release">
-          Rel-{{ r.release }}{{ r.note ? ` · ${r.note}` : "" }}
-        </option>
-      </select>
-      <button type="submit" class="go" :disabled="specProbing" data-action="spec-probe">
-        {{ specProbing ? "查询…" : "查版本" }}
-      </button>
-    </form>
-
-    <p class="meta" data-role="spec-meta">
-      5G（38 系列）常用规范 · 默认 <b>Rel-16</b> 的最新冻结版；也可输入其它规范号。
-    </p>
-    <p v-if="specError" class="error" data-role="spec-error">{{ specError }}</p>
-
-    <div class="body">
-      <ul class="cards specs" data-role="spec-list">
-        <li
-          v-for="[number, title] in COMMON_SPECS"
-          :key="number"
-          class="card spec"
-          :class="{ selected: specPreview?.meta.number === number }"
-          :data-spec="number"
-        >
-          <button type="button" class="card-main" data-action="pick-spec" @click="probeCommonSpec(number)">
-            <span class="card-title"><span class="tag">TS {{ number }}</span> {{ title }}</span>
-            <span class="card-tags"><span>5G · 38 系列</span></span>
-          </button>
-        </li>
-      </ul>
-
-      <aside class="preview" data-role="spec-preview-pane">
-        <template v-if="specPreview">
-          <h2>TS {{ specPreview.meta.number }}</h2>
-          <p class="preview-authors">{{ specPreview.meta.title }}</p>
-          <p class="preview-tags">
-            <span class="tag">3GPP</span>
-            <span>Rel-{{ specPreview.meta.release }}</span>
-            <a class="link" :href="specPreview.meta.url" target="_blank" rel="noreferrer" data-action="open-3gpp">3GPP ↗</a>
-          </p>
-          <p class="preview-status" data-role="spec-status">
-            共 {{ specVersions.length }} 个版本 · 推荐
-            <b>{{ specActive?.version }}</b>
-            <span v-if="specActive" class="dim">{{ specActive.frozen ? "冻结版" : "草案" }} · {{ specActive.date }}</span>
-          </p>
-          <div v-if="specProbing" class="dim" data-role="spec-loading">读取版本列表…</div>
-          <ul v-else class="versions" data-role="spec-versions">
-            <li v-for="v in specVersions.slice(0, 12)" :key="v.code">
-              <button
-                type="button"
-                class="version"
-                :class="{ active: specActive?.code === v.code }"
-                :data-version="v.code"
-                data-action="choose-version"
-                @click="specChosen = v"
-              >
-                <span class="v-num">V{{ v.version }}</span>
-                <span class="v-flag" :class="{ draft: !v.frozen }">{{ v.frozen ? "冻结" : "草案" }}</span>
-                <span class="v-date">{{ v.date }}</span>
-                <span class="v-size dim">{{ v.size }}</span>
-              </button>
-            </li>
-          </ul>
-          <button
-            type="button"
-            class="import"
-            :disabled="specImporting"
-            data-action="import-spec"
-            @click="importSpecSelected"
-          >{{ specImporting ? specStage || "导入中…" : specImportedId ? "已导入 · 打开阅读" : "导入并阅读" }}</button>
-          <p class="dim small">下载 docx 并用 pandoc 转成可检索的章节，约 15–30 秒。</p>
-        </template>
-        <p v-else class="dim" data-role="preview-empty">点一个常用规范，或输入规范号查版本。</p>
-      </aside>
-    </div>
-    </template>
 
     <template v-else>
     <form class="search" data-role="discover-search" @submit.prevent="submitSearch">
@@ -1157,14 +971,14 @@ defineExpose({
   justify-content: space-between;
   margin-bottom: 10px;
 }
-/* catalogue switch: arXiv papers | 3GPP specs */
+/* catalogue switch: arXiv papers | B 站 courses */
 .page-kind {
   font-size: 13px;
   font-weight: 600;
   color: var(--fg-dim);
   letter-spacing: 0.02em;
 }
-/* 3GPP version list: newest first, frozen versions emphasised */
+/* B 站 episode list of the chosen course */
 .versions {
   margin: 8px 0 12px;
   padding: 0;
@@ -1201,19 +1015,6 @@ defineExpose({
 .v-num {
   font-weight: 600;
 }
-.v-flag {
-  font-size: 11px;
-  color: var(--fg-dim);
-}
-.v-flag.draft {
-  color: var(--danger);
-}
-.specs .card-title {
-  display: flex;
-  gap: 8px;
-  align-items: baseline;
-}
-
 /* the papers already imported sit above the arXiv feed: one page, two halves */
 h1 {
   margin: 0;

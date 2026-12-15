@@ -45,50 +45,6 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
 }));
 
 const listCourses = vi.fn();
-const probePaper = vi.fn();
-const importPaper = vi.fn();
-const onPaperProgress = vi.fn();
-const discoverPapers = vi.fn();
-const FEED_PAPERS = [
-  {
-    arxivId: "2611.24778v1",
-    version: "2611.24778",
-    title: "Counterfactual World Models",
-    authors: ["Randall Balestriero", "Yann LeCun", "Kerda Varaku"],
-    abstract: "Learning a world model from what-if questions.",
-    published: "2026-11-18",
-    primaryCategory: "cs.LG",
-    categories: ["cs.LG"],
-    comment: "12 pages",
-    journalRef: "",
-    doi: "",
-  },
-  {
-    arxivId: "2610.39302v1",
-    version: "2610.39302",
-    title: "Platonic Representation Hypothesis",
-    authors: ["Randall Balestriero", "Yann LeCun"],
-    abstract: "Proving the hypothesis.",
-    published: "2026-10-29",
-    primaryCategory: "cs.LG",
-    categories: ["cs.LG"],
-    comment: "",
-    journalRef: "Nature",
-    doi: "",
-  },
-];
-
-const PAPER = {
-  arxivId: "2310.06825",
-  title: "Mistral 7B",
-  authors: ["Jiang, Albert Q.", "Sablayre", "Mensch, Arthur", "Bamford, Chris"],
-  abstract: "We introduce Mistral 7B.",
-  year: 2023,
-  venue: "",
-  sourceUrl: "https://arxiv.org/abs/2310.06825",
-  hasHtml: true,
-};
-
 const PREVIEW = {
   title: "矩阵论 2022 春",
   episodes: [
@@ -133,23 +89,15 @@ vi.mock("../api", async (importOriginal) => {
     importOcw: (...a: unknown[]) => importOcw(...a),
     onOcwProgress: (...a: unknown[]) => onOcwProgress(...a),
     cancelTask: (...a: unknown[]) => cancelTask(...a),
-    discoverPapers: (...a: unknown[]) => discoverPapers(...a),
-    probePaper: (...a: unknown[]) => probePaper(...a),
-    importPaper: (...a: unknown[]) => importPaper(...a),
-    onPaperProgress: (...a: unknown[]) => onPaperProgress(...a),
   };
 });
 
 let pinia: ReturnType<typeof createPinia>;
 
 beforeEach(() => {
-  discoverPapers.mockReset().mockResolvedValue({ query: "cat:cs.LG", total: 242, papers: FEED_PAPERS });
   pinia = createPinia();
   setActivePinia(pinia);
   localStorage.clear();
-  probePaper.mockReset().mockResolvedValue(PAPER);
-  importPaper.mockReset().mockResolvedValue({ ...COURSE, id: "paper-1", title: "Mistral 7B", kind: "paper" });
-  onPaperProgress.mockReset().mockResolvedValue(() => {});
   openFolder.mockReset().mockResolvedValue("/media/physics");
   listCourses.mockReset().mockResolvedValue({ activeCourseId: "", courses: [] });
   scanCourse.mockReset().mockResolvedValue(SCAN);
@@ -176,9 +124,9 @@ beforeEach(() => {
   cancelTask.mockReset().mockResolvedValue(undefined);
 });
 
-function mountDialog(visible = true, initialTab: "course" | "paper" = "course") {
+function mountDialog(visible = true) {
   return mount(AddCourseDialog, {
-    props: { visible, initialTab },
+    props: { visible },
     global: { plugins: [pinia] },
   });
 }
@@ -195,13 +143,9 @@ function shown(w: ReturnType<typeof mountDialog>, selector: string): boolean {
   return true;
 }
 
-/** Switch the visible form the way a user would (course → source / paper). */
+/** Switch the visible course source the way a user would. */
 async function showSource(w: ReturnType<typeof mountDialog>, id: "bili" | "ocw" | "local") {
   await w.find(`[data-source="${id}"]`).trigger("click");
-}
-
-async function showPaper(w: ReturnType<typeof mountDialog>) {
-  await w.find('[data-action="import-tab-paper"]').trigger("click");
 }
 
 describe("AddCourseDialog", () => {
@@ -481,23 +425,15 @@ describe("AddCourseDialog", () => {
     );
   });
 
-  it("opens on the course tab with only the Bilibili form visible", () => {
+  it("shows only course forms: papers and specs have their own dialogs", () => {
     const w = mountDialog();
-    expect(w.find('[data-action="import-tab-course"]').attributes("aria-selected")).toBe("true");
+    expect(w.find("h2").text()).toBe("添加课程");
     expect(shown(w, '[data-role="bilibili-url"]')).toBe(true);
     expect(shown(w, '[data-role="ocw-url"]')).toBe(false);
     expect(shown(w, '[data-role="course-path"]')).toBe(false);
-    expect(shown(w, '[data-role="paper-input"]')).toBe(false);
-  });
-
-  it("opens on the paper tab when asked to and hides every course form", () => {
-    const w = mountDialog(true, "paper");
-    expect(w.find('[data-action="import-tab-paper"]').attributes("aria-selected")).toBe("true");
-    expect(w.find("h2").text()).toBe("添加论文");
-    expect(shown(w, '[data-role="paper-input"]')).toBe(true);
-    expect(shown(w, '[data-role="bilibili-url"]')).toBe(false);
-    expect(shown(w, '[data-role="ocw-url"]')).toBe(false);
-    expect(shown(w, '[data-role="course-path"]')).toBe(false);
+    expect(w.find('[data-role="paper-input"]').exists()).toBe(false);
+    expect(w.find('[data-role="spec-number"]').exists()).toBe(false);
+    expect(w.find('[role="tablist"][aria-label="要添加什么"]').exists()).toBe(false);
   });
 
   it("switches between the three course sources without showing the others", async () => {
@@ -513,17 +449,6 @@ describe("AddCourseDialog", () => {
     await showSource(w, "bili");
     expect(shown(w, '[data-action="confirm-add-course"]')).toBe(false);
   });
-
-  it("hands off to the discover page instead of listing papers inline", async () => {
-    const w = mountDialog();
-    await showPaper(w);
-    await flushPromises();
-    expect(discoverPapers).not.toHaveBeenCalled();
-    expect(w.find('[data-role="feed-list"]').exists()).toBe(false);
-    await w.find('[data-action="open-discover"]').trigger("click");
-    expect(w.emitted("discover")).toHaveLength(1);
-  });
-
 
   it("emits close from the cancel button", async () => {
     const w = mountDialog();
@@ -558,37 +483,5 @@ describe("AddCourseDialog", () => {
     const warnings = w.find('[data-role="summary-warnings"]').text();
     expect(warnings).toContain("9/14");
     expect(warnings).toContain("没有教材 PDF");
-  });
-
-  it("previews an arXiv paper before importing it", async () => {
-    const w = mountDialog();
-    await showPaper(w);
-    await flushPromises();
-    await w.find("[data-role='paper-input']").setValue("2310.06825");
-    await w.find("[data-action='probe-paper']").trigger("click");
-    await flushPromises();
-
-    expect(probePaper).toHaveBeenCalledWith("2310.06825");
-    const preview = w.find("[data-role='paper-preview']");
-    expect(preview.text()).toContain("Mistral 7B");
-    expect(preview.text()).toContain("2023");
-    expect(preview.text()).toContain("HTML");
-  });
-
-  it("imports a paper with the chosen folder", async () => {
-    const w = mountDialog();
-    await showPaper(w);
-    await w.find("[data-role='paper-input']").setValue("https://arxiv.org/abs/2310.06825");
-    await w.find("[data-action='probe-paper']").trigger("click");
-    await flushPromises();
-    await w.find("[data-role='paper-base']").setValue("/papers");
-    await w.find("[data-action='import-paper']").trigger("click");
-    await flushPromises();
-
-    expect(importPaper).toHaveBeenCalledWith(
-      "https://arxiv.org/abs/2310.06825",
-      "/papers",
-    );
-    expect(w.find('[data-role="import-summary"]').exists()).toBe(true);
   });
 });
