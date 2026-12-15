@@ -56,13 +56,13 @@ describe("MarginNote", () => {
     expect(w.emitted("retryReading")).toHaveLength(1);
   });
 
-  it("keeps all four parts collapsed by default", () => {
+  it("opens the translation by default and keeps the other parts collapsed", () => {
     const w = mount(MarginNote, {
       props: { status: "ready", translation: "译文", explanation: "解释", text: "原文段落" },
     });
     expect(w.find('[data-role="original-text"]').exists()).toBe(false);
-    expect(w.find('[data-role="annotation-translation"]').exists()).toBe(false);
-    expect(w.find('[data-role="annotation-translation"]').exists()).toBe(false);
+    expect(w.find('[data-role="annotation-translation"]').text()).toBe("译文");
+    expect(w.find('[data-role="annotation-explanation"]').exists()).toBe(false);
     expect(w.find('[data-role="personal-note"]').exists()).toBe(false);
     expect(w.findAll("[data-action^='toggle-']").length).toBe(4);
   });
@@ -92,11 +92,11 @@ describe("MarginNote", () => {
     expect(w.find('[data-role="original-text"]').text()).toBe("原文段落");
   });
 
-  it("puts the translation in its own section", async () => {
+  it("puts the translation in its own section", () => {
     const w = mount(MarginNote, {
       props: { status: "ready", translation: "译文内容", explanation: "解释内容" },
     });
-    await open(w, "translation");
+    // the translation is open by default; it is the thing the reader asked for
     expect(w.find('[data-role="annotation-translation"]').text()).toBe("译文内容");
     expect(w.find('[data-role="annotation-explanation"]').exists()).toBe(false);
   });

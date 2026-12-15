@@ -9,6 +9,7 @@ async function settleFrames(frames = 3) {
   await flushPromises();
 }
 import PdfViewer from "./PdfViewer.vue";
+import type { AnnotationState } from "./PdfViewer.vue";
 
 // A fake pdf.js document: 3 pages, each render() records its call.
 function makeFakeDoc(numPages: number, items: unknown[] = []) {
@@ -208,6 +209,20 @@ describe("PdfViewer", () => {
   });
 });
 
+/** Drives a selection inside the text layer the way a mouse drag leaves it. */
+function fakeSelectionFor(textLayer: Element, text: string) {
+  const rect = { left: 40, top: 60, right: 120, bottom: 74, width: 80, height: 14, x: 40, y: 60 };
+  const range = {
+    commonAncestorContainer: textLayer,
+    getBoundingClientRect: () => rect,
+  };
+  vi.spyOn(textLayer, "getBoundingClientRect").mockReturnValue({ ...rect, left: 0, top: 0, width: 800, height: 1000, right: 800, bottom: 1000 } as DOMRect);
+  Object.defineProperty(window, "getSelection", {
+    configurable: true,
+    value: () => ({ isCollapsed: false, rangeCount: 1, getRangeAt: () => range, toString: () => text, removeAllRanges: () => {} }),
+  });
+}
+
 describe("PdfViewer 精读 toolbar", () => {
   const READING = {
     structure: ["主干：We propose X"],
@@ -216,27 +231,13 @@ describe("PdfViewer 精读 toolbar", () => {
     writing: { technique: "", pattern: "We propose X", rewrite: "", tip: "" },
   };
 
-  /** Drives a selection inside the text layer the way a mouse drag leaves it. */
-  function fakeSelection(textLayer: Element, text: string) {
-    const rect = { left: 40, top: 60, right: 120, bottom: 74, width: 80, height: 14, x: 40, y: 60 };
-    const range = {
-      commonAncestorContainer: textLayer,
-      getBoundingClientRect: () => rect,
-    };
-    vi.spyOn(textLayer, "getBoundingClientRect").mockReturnValue({ ...rect, left: 0, top: 0, width: 800, height: 1000, right: 800, bottom: 1000 } as DOMRect);
-    Object.defineProperty(window, "getSelection", {
-      configurable: true,
-      value: () => ({ isCollapsed: false, rangeCount: 1, getRangeAt: () => range, toString: () => text, removeAllRanges: () => {} }),
-    });
-  }
-
   it("offers 精读 in the selection bar for a paper and asks the parent to read it", async () => {
     const doc = makeFakeDoc(1, PARAGRAPHS);
     setDoc(doc);
     const w = mount(PdfViewer, { props: { src: "asset://paper.pdf", page: 1, paper: true } });
     await settleFrames();
     const layer = w.find('[data-test="text-layer"]').element;
-    fakeSelection(layer, "We propose a new simple architecture,");
+    fakeSelectionFor(layer, "We propose a new simple architecture,");
     await w.find('[data-test="text-layer"]').trigger("mouseup");
     await flushPromises();
 
@@ -261,7 +262,7 @@ describe("PdfViewer 精读 toolbar", () => {
     const w = mount(PdfViewer, { props: { src: "asset://book.pdf", page: 1 } });
     await settleFrames();
     const layer = w.find('[data-test="text-layer"]').element;
-    fakeSelection(layer, "We propose a new simple architecture,");
+    fakeSelectionFor(layer, "We propose a new simple architecture,");
     await w.find('[data-test="text-layer"]').trigger("mouseup");
     await flushPromises();
     expect(w.find('[data-action="text-reading"]').exists()).toBe(false);
@@ -278,6 +279,78 @@ describe("PdfViewer 精读 toolbar", () => {
     const ctx = (w.vm as unknown as { contextAround: (s: string) => string }).contextAround("We propose a new simple architecture,");
     expect(ctx).toContain("We propose a new simple architecture,");
     expect(ctx).toContain("the Transformer, based solely on attention.");
+  });
+});
+
+describe("PdfViewer margin note strip", () => {
+  const ANNOTATION: AnnotationState = { status: "ready", translation: "滑动窗口注意力减小缓存", explanation: "解释" };
+
+  /** Mounts with a sentence already picked, the way the reader leaves it. */
+  async function mountWithSelection(props: Record<string, unknown> = {}) {
+    const doc = makeFakeDoc(1, PARAGRAPHS);
+    setDoc(doc);
+    const w = mount(PdfViewer, {
+      props: { src: "asset://paper.pdf", page: 1, paper: true, annotation: ANNOTATION, ...props },
+    });
+    await settleFrames();
+    fakeSelectionFor(w.find('[data-test="text-layer"]').element, "We propose a new simple architecture,");
+    await w.find('[data-test="text-layer"]').trigger("mouseup");
+    await settleFrames();
+    return w;
+  }
+
+  it("starts as a narrow strip on the right edge and opens the card on click", async () => {
+    const w = await mountWithSelection();
+
+    const strip = w.find('[data-role="note-strip"]');
+    expect(strip.exists()).toBe(true);
+    expect(strip.text()).toContain("译");
+    // the full card is not in the DOM until the strip is opened
+    expect(w.find('[data-role="margin-note"]').exists()).toBe(false);
+    expect(w.find('[data-role="annotation-leader"]').exists()).toBe(false);
+
+    await strip.trigger("click");
+    expect(w.find('[data-role="margin-note"]').exists()).toBe(true);
+    // the translation is the thing the reader picked the sentence for: open
+    expect(w.find('[data-role="annotation-translation"]').text()).toBe("滑动窗口注意力减小缓存");
+    expect(w.find('[data-role="annotation-explanation"]').exists()).toBe(false);
+    await w.find('[data-action="close-note"]').trigger("click");
+    expect(w.emitted("closeReading")).toBeTruthy();
+    expect(w.find('[data-role="margin-note"]').exists()).toBe(false);
+  });
+
+  it("shows the strip while the translation is loading", async () => {
+    const w = await mountWithSelection({ annotation: { status: "loading", translation: "", explanation: "" } });
+    const strip = w.find('[data-role="note-strip"]');
+    expect(strip.exists()).toBe(true);
+    expect(strip.find(".strip-status.busy").exists()).toBe(true);
+  });
+
+  it("opens by itself when a close reading starts", async () => {
+    const w = await mountWithSelection();
+    expect(w.find('[data-role="margin-note"]').exists()).toBe(false);
+    await w.setProps({ reading: { status: "loading", reading: null, error: "" } });
+    expect(w.find('[data-role="margin-note"]').exists()).toBe(true);
+    expect(w.find('[data-role="reading-loading"]').exists()).toBe(true);
+  });
+
+  it("collapses to a pinned strip when the selection goes away, and reopens", async () => {
+    const w = await mountWithSelection();
+    await w.find('[data-role="note-strip"]').trigger("click");
+    await w.find('[data-action="pin-note"]').trigger("click");
+    // the reader clicks elsewhere on the page: the selection is gone
+    Object.defineProperty(window, "getSelection", {
+      configurable: true,
+      value: () => ({ isCollapsed: true, rangeCount: 0, getRangeAt: () => { throw new Error("none"); }, toString: () => "", removeAllRanges: () => {} }),
+    });
+    await w.find('[data-test="text-layer"]').trigger("mouseup");
+    await settleFrames();
+    expect(w.find('[data-role="margin-note"]').exists()).toBe(false);
+    const strip = w.find('[data-role="note-strip"]');
+    expect(strip.exists()).toBe(true);
+    expect(strip.text()).toContain("钉");
+    await strip.trigger("click");
+    expect(w.find('[data-role="margin-note"]').exists()).toBe(true);
   });
 });
 

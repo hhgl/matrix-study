@@ -26,6 +26,13 @@ export interface ReadingState {
   reading: CloseReading | null;
   error: string;
 }
+
+/** Translation + explanation of the selected sentence, from the parent. */
+export interface AnnotationState {
+  status: "idle" | "loading" | "ready" | "error";
+  translation: string;
+  explanation: string;
+}
 import { expandToSentence, sentenceContext } from "../lib/sentence";
 import { fitScale } from "../lib/pdfFit";
 import { translateDocument } from "../api";
@@ -629,8 +636,14 @@ function onTextMouseUp() {
   const sel = window.getSelection();
   if (!el || !sel || sel.isCollapsed || sel.rangeCount === 0) {
     actionsVisible.value = false;
-    // Keep the anchor while a note is displayed so the mark does not blink out.
-    if (!noteVisible.value) textSel.value = null;
+    // A pinned note keeps its own anchor; a live one has nothing left to hold
+    // once the browser selection is gone.
+    if (!pinned.value) {
+      textSel.value = null;
+    }
+    // Wherever the click lands, the card folds back into the strip: the
+    // reader has moved on from reading it.
+    noteOpen.value = false;
     return;
   }
   const picked = sel.toString().replace(/\s+/g, " ").trim();
@@ -688,6 +701,15 @@ function onTextMouseUp() {
     // Let the parent kick off the automatic translation next to the selection.
     emit("textSelect", { text: textSel.value.text, flipped, rect: textSel.value.rect });
   }
+}
+
+/** ✕ on the selection bar: drop the pick, and the note that hung on it. */
+function clearTextSelection() {
+  pinned.value = null;
+  textSel.value = null;
+  noteOpen.value = false;
+  actionsVisible.value = false;
+  emit("closeReading");
 }
 
 function saveHighlightFromSelection() {
@@ -769,75 +791,58 @@ const noteVisible = computed(
 );
 
 const dockedRef = ref<HTMLDivElement | null>(null);
-const cardPos = ref<{ top: number; right: number } | null>(null);
-const dragging = ref<{ startX: number; startY: number; top: number; right: number } | null>(null);
+/**
+ * The note lives on the right edge as a narrow strip until the reader opens
+ * it. Closed, it covers 36px of the margin; open, it is the full card.
+ */
+const noteOpen = ref(false);
+
+/** A reading the reader asked for: open the card so the answer is not missed. */
+watch(
+  () => props.reading?.status,
+  (status) => {
+    if (status === "loading" || status === "ready") noteOpen.value = true;
+  },
+);
 
 /** Persistent blue mark so the picked words stay highlighted after focus moves. */
 const markBox = computed(() => (noteVisible.value ? activeBox.value : null));
 
-const dockStyle = computed(() => {
+/** Width of the collapsed strip; the open card is CARD_WIDTH wide. */
+const STRIP_WIDTH = 36;
+const STRIP_HEIGHT = 72;
+
+/** Vertical position shared by the strip and the card, centred on the sentence. */
+function anchorTop(height: number) {
   const box = activeBox.value;
-  if (!box) return {};
-  const width = Math.min(CARD_WIDTH, Math.max(200, layerSize.value.width - DOCK_MARGIN * 2));
+  if (!box) return DOCK_MARGIN;
   const anchorY = pageOffset.value.top + box.top + box.height / 2;
-  // The layer lives inside the scroller: keep the card header inside the part
-  // that is on screen right now, so 展开后的关闭按钮 always stays reachable.
+  // The layer lives inside the scroller: keep the top inside the part that is
+  // on screen right now, so the strip and the close button stay reachable.
   const visibleTop = wrapScrollTop.value + DOCK_MARGIN;
   const visibleBottom = wrapScrollTop.value + (wrapSize.value.height || layerSize.value.height);
   const minTop = visibleTop;
-  const maxTop = Math.max(minTop, visibleBottom - 220);
-  const naturalTop = Math.min(Math.max(minTop, anchorY - 24), maxTop);
-  const top = cardPos.value?.top ?? naturalTop;
-  const right = cardPos.value?.right ?? DOCK_MARGIN;
-  return {
-    width: `${width}px`,
-    top: `${top}px`,
-    left: `${Math.max(0, layerWidth.value - right - width)}px`,
-  };
-});
-
-function onCardPointerDown(event: PointerEvent) {
-  const target = event.target as HTMLElement | null;
-  // Drag only from the card chrome: form controls must keep focus and caret.
-  if (target?.closest("button, textarea, input, select, a, [contenteditable='true']")) return;
-  const el = dockedRef.value;
-  const body = bodyRef.value;
-  if (!el || !body) return;
-  const cardRect = el.getBoundingClientRect();
-  const bodyRect = body.getBoundingClientRect();
-  dragging.value = {
-    startX: event.clientX,
-    startY: event.clientY,
-    top: cardRect.top - bodyRect.top,
-    right: bodyRect.right - cardRect.right,
-  };
-  cardPos.value = { top: dragging.value.top, right: dragging.value.right };
-  el.setPointerCapture(event.pointerId);
-  event.preventDefault();
+  const maxTop = Math.max(minTop, visibleBottom - height - DOCK_MARGIN);
+  return Math.min(Math.max(minTop, anchorY - height / 2), maxTop);
 }
 
-function onCardPointerMove(event: PointerEvent) {
-  const drag = dragging.value;
-  const body = bodyRef.value;
-  if (!drag || !body) return;
-  const maxTop = Math.max(0, layerSize.value.height - 80);
-  const maxRight = Math.max(0, layerSize.value.width - 160);
-  cardPos.value = {
-    top: Math.min(Math.max(0, drag.top + event.clientY - drag.startY), maxTop),
-    right: Math.min(Math.max(4, drag.right - (event.clientX - drag.startX)), maxRight),
-  };
-}
+const stripStyle = computed(() => ({ top: `${anchorTop(STRIP_HEIGHT)}px`, right: `${DOCK_MARGIN}px`, width: `${STRIP_WIDTH}px` }));
 
-function onCardPointerUp(event: PointerEvent) {
-  if (!dragging.value) return;
-  dragging.value = null;
-  dockedRef.value?.releasePointerCapture?.(event.pointerId);
+/** Strip and card live in the same box; only the width changes when it opens. */
+const stackStyle = computed(() => ({
+  width: `${Math.min(CARD_WIDTH, Math.max(200, layerSize.value.width - DOCK_MARGIN * 2))}px`,
+  top: `${anchorTop(STRIP_HEIGHT)}px`,
+  right: `${DOCK_MARGIN}px`,
+}));
+
+function toggleNote() {
+  noteOpen.value = !noteOpen.value;
 }
 
 /** Point on the page where the leader starts (pdf-body coordinates). */
 const anchorPoint = computed(() => {
   const box = activeBox.value;
-  if (!box) return null;
+  if (!box || !noteOpen.value) return null;
   return {
     x: Math.min(pageOffset.value.left + box.left + box.width, pageOffset.value.left + pageWidth.value - 2) + 2,
     y: pageOffset.value.top + box.top + box.height / 2,
@@ -848,11 +853,13 @@ const anchorPoint = computed(() => {
 const leaderPath = computed(() => {
   const anchor = anchorPoint.value;
   if (!anchor) return "";
-  const cardLeft = parseFloat(String(dockStyle.value.left)) || 0;
-  const cardTop = parseFloat(String(dockStyle.value.top)) || DOCK_MARGIN;
+  const cardLeft = parseFloat(String(stackStyle.value.width)) || CARD_WIDTH;
+  const cardRight = DOCK_MARGIN;
+  const cardLeftOnPage = Math.max(0, layerWidth.value - cardRight - cardLeft);
+  const cardTop = anchorTop(STRIP_HEIGHT);
   const endY = cardTop + 18;
   const elbowX = pageOffset.value.left + pageWidth.value + 8;
-  return `M ${anchor.x.toFixed(1)} ${anchor.y.toFixed(1)} L ${elbowX.toFixed(1)} ${anchor.y.toFixed(1)} L ${elbowX.toFixed(1)} ${endY.toFixed(1)} L ${cardLeft.toFixed(1)} ${endY.toFixed(1)}`;
+  return `M ${anchor.x.toFixed(1)} ${anchor.y.toFixed(1)} L ${elbowX.toFixed(1)} ${anchor.y.toFixed(1)} L ${elbowX.toFixed(1)} ${endY.toFixed(1)} L ${cardLeftOnPage.toFixed(1)} ${endY.toFixed(1)}`;
 });
 
 function saveNote(payload: { note: string }) {
@@ -881,11 +888,14 @@ function pinNote() {
 
 function unpinNote() {
   pinned.value = null;
+  // Without the pin there is nothing to keep open once the selection is gone.
+  if (!textSel.value) noteOpen.value = false;
 }
 
 function closeNote() {
   pinned.value = null;
   textSel.value = null;
+  noteOpen.value = false;
   actionsVisible.value = false;
   emit("closeReading");
 }
@@ -1119,16 +1129,15 @@ watch(
   () => props.page,
   () => {
     actionsVisible.value = false;
-    cardPos.value = null;
+    noteOpen.value = false;
   },
 );
 
-// A fresh selection re-anchors the card next to it, unless the note was dragged
-// and pinned on purpose.
+// A fresh selection is a new sentence: its note starts closed, as a strip.
 watch(
   () => textSel.value?.text,
   () => {
-    if (!pinned.value) cardPos.value = null;
+    if (!pinned.value) noteOpen.value = false;
   },
 );
 
@@ -1201,6 +1210,7 @@ watch(
     pinned.value = null;
     textSel.value = null;
     textSelPage.value = null;
+    noteOpen.value = false;
     actionsVisible.value = false;
     numPages.value = 0;
     releaseDocument();
@@ -1281,7 +1291,7 @@ onBeforeUnmount(() => {
             <button data-action="text-ask" @mousedown.prevent @click="textAction('ask')">追问</button>
             <button v-if="paper" data-action="text-reading" @mousedown.prevent @click="textAction('reading')">精读</button>
             <button data-action="text-highlight" @mousedown.prevent @click="saveHighlightFromSelection">高亮</button>
-            <button data-action="text-clear" @mousedown.prevent @click="textSel = null">✕</button>
+            <button data-action="text-clear" @mousedown.prevent @click="clearTextSelection">✕</button>
           </div>
           <div
             v-if="selectionMode"
@@ -1374,9 +1384,10 @@ onBeforeUnmount(() => {
         v-if="noteVisible && !sourceHidden"
         class="annotation-layer"
         data-role="annotation-layer"
-        :style="{ width: `${layerWidth}px`, height: `${contentSize.height}px` }"
+        :style="{ width: `${layerSize.width || layerWidth}px`, height: `${contentSize.height}px` }"
       >
         <svg
+          v-if="noteOpen"
           class="leader-overlay"
           :width="layerWidth"
           :height="contentSize.height"
@@ -1397,16 +1408,27 @@ onBeforeUnmount(() => {
           />
           <circle v-if="anchorPoint" :cx="anchorPoint.x" :cy="anchorPoint.y" r="3" fill="var(--accent)" />
         </svg>
+        <button
+          v-if="!noteOpen"
+          type="button"
+          class="note-strip"
+          :style="stripStyle"
+          data-role="note-strip"
+          :aria-expanded="false"
+          :title="noteSource.status === 'loading' || readingSource.status === 'loading' ? '正在翻译…' : '点击展开'"
+          @click="toggleNote"
+        >
+          <!-- 钉 / 译 / · : pin mark, what this is, and a live dot while loading -->
+          <span class="strip-pin" v-if="isPinned">钉</span>
+          <span class="strip-label">译</span>
+          <span class="strip-status" :class="{ busy: noteSource.status === 'loading' || readingSource.status === 'loading' }"></span>
+        </button>
         <div
+          v-else
           ref="dockedRef"
           class="docked-note"
-          :class="{ dragging: !!dragging }"
-          :style="dockStyle"
+          :style="stackStyle"
           data-role="docked-note"
-          @pointerdown="onCardPointerDown"
-          @pointermove="onCardPointerMove"
-          @pointerup="onCardPointerUp"
-          @pointercancel="onCardPointerUp"
         >
           <MarginNote
             :status="noteSource.status"
@@ -1670,13 +1692,53 @@ canvas {
 }
 .docked-note {
   position: absolute;
-  right: 12px;
   pointer-events: auto;
-  cursor: grab;
-  touch-action: none;
 }
-.docked-note.dragging {
-  cursor: grabbing;
+.note-strip {
+  position: absolute;
+  right: 12px;
+  width: 36px;
+  padding: 8px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  background: var(--bg-elev);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  color: var(--accent);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  pointer-events: auto;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+.note-strip:hover {
+  background: var(--accent-soft);
+}
+.note-strip .strip-pin {
+  font-size: 11px;
+  opacity: 0.8;
+}
+.note-strip .strip-status {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.45;
+}
+.note-strip .strip-status.busy {
+  opacity: 1;
+  animation: strip-pulse 1.1s ease-in-out infinite;
+}
+@keyframes strip-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
 }
 .sel-mark {
   position: absolute;

@@ -12,17 +12,11 @@ describe("margin annotation", () => {
     expect(src).toContain("const markBox = computed");
   });
 
-  it("lets the docked card be dragged inside the reading area", () => {
+  it("is no longer draggable: the strip and the card are docked on the right edge", () => {
     const src = viewer();
-    expect(src).toContain('@pointerdown="onCardPointerDown"');
-    expect(src).toContain('@pointermove="onCardPointerMove"');
-    expect(src).toContain('@pointerup="onCardPointerUp"');
-    expect(src).toContain("function onCardPointerDown");
-  });
-
-  it("keeps form controls out of the drag handler", () => {
-    const src = viewer();
-    expect(src).toMatch(/closest\("button, textarea, input, select/);
+    expect(src).not.toContain("onCardPointerDown");
+    expect(src).not.toContain("cardPos");
+    expect(src).toMatch(/const STRIP_WIDTH = 36;/);
   });
 
   it("widens the selection to the surrounding sentence", () => {
@@ -31,10 +25,11 @@ describe("margin annotation", () => {
     expect(src).toMatch(/expandToSentence\(pageText\.value, picked\)/);
   });
 
-  it("clamps the card header into the visible scroll area", () => {
+  it("clamps the strip and the card into the visible scroll area", () => {
     const src = viewer();
     expect(src).toContain("wrapScrollTop");
-    expect(src).toMatch(/visibleBottom - 220/);
+    expect(src).toMatch(/function anchorTop\(height: number\)/);
+    expect(src).toMatch(/visibleBottom - height - DOCK_MARGIN/);
   });
 
   it("ties the note to the page the words came from", () => {
@@ -44,9 +39,10 @@ describe("margin annotation", () => {
     expect(src).toMatch(/watch\(\s*\(\) => props\.page/);
   });
 
-  it("docks the card against the right edge so it cannot be clipped", () => {
+  it("docks the strip and the card against the right edge so they cannot be clipped", () => {
     const src = viewer();
-    expect(src).toMatch(/\.docked-note\s*\{[^}]*right:\s*12px/);
+    expect(src).toMatch(/\.note-strip\s*\{[^}]*right:\s*12px/);
+    expect(src).toMatch(/right: `\$\{DOCK_MARGIN\}px`/);
     expect(src).toMatch(/\.annotation-layer\s*\{[^}]*position:\s*absolute/);
   });
 });

@@ -39,7 +39,8 @@ const emit = defineEmits<{
 
 const open = reactive({
   original: false,
-  translation: false,
+  // 翻译 is what the reader picked the sentence to see: it starts open.
+  translation: true,
   understanding: false,
   // 结构拆解 and 写法学习 are what the reader asked for, so they start open.
   reading: true,
