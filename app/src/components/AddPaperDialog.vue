@@ -1,10 +1,13 @@
 <script setup lang="ts">
-// "Add paper" dialog: paste an arXiv id or link, preview it, import it as
-// one paper course. Courses and specs have their own dialogs.
+// "Add paper" dialog. Two sources: paste an arXiv id or link (preview, then
+// import), or pick a PDF that is already on disk. Both end up as one paper
+// course. Courses and specs have their own dialogs.
 import { computed, ref, watch } from "vue";
+import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import {
   probePaper,
   importPaper,
+  importLocalPaper,
   onPaperProgress,
   cancelTask,
   courseStatus,
@@ -19,6 +22,8 @@ const summary = ref<{ course: Course; status: CourseStatus | null } | null>(null
 const summaryLoading = ref(false);
 const emit = defineEmits<{ close: []; added: [course: Course] }>();
 
+/** Which source is showing; `arxiv` is the default. */
+const tab = ref<"arxiv" | "local">("arxiv");
 const paperInput = ref("");
 const paperBase = ref("");
 const paperPreview = ref<PaperPreview | null>(null);
@@ -27,12 +32,15 @@ const paperImporting = ref(false);
 const paperStage = ref("");
 const cancelling = ref(false);
 const error = ref("");
+/** The PDF the user picked for the local tab: its path and file name. */
+const localPdf = ref<{ path: string; name: string } | null>(null);
 
 watch(
   () => props.visible,
   (visible) => {
     if (!visible) return;
     summary.value = null;
+    tab.value = "arxiv";
     paperInput.value = "";
     paperBase.value = "";
     paperPreview.value = null;
@@ -41,6 +49,7 @@ watch(
     paperStage.value = "";
     cancelling.value = false;
     error.value = "";
+    localPdf.value = null;
   },
 );
 
@@ -105,12 +114,28 @@ async function probePaperInfo() {
   }
 }
 
-async function importPaperCourse() {
-  if (!paperPreview.value || paperImporting.value) return;
+async function pickLocalPdf() {
+  if (paperImporting.value) return;
+  error.value = "";
+  try {
+    const picked = await openFileDialog({
+      multiple: false,
+      filters: [{ name: "PDF", extensions: ["pdf"] }],
+    });
+    if (typeof picked !== "string") return; // cancelled
+    localPdf.value = { path: picked, name: picked.split("/").pop() || picked };
+  } catch (e) {
+    error.value = message(e);
+  }
+}
+
+/** Runs one import while showing the backend's stage messages. */
+async function runImport(start: string, job: () => Promise<Course>) {
+  if (paperImporting.value) return;
   paperImporting.value = true;
   cancelling.value = false;
   error.value = "";
-  paperStage.value = "读取 arXiv 元数据…";
+  paperStage.value = start;
   let stop: (() => void) | undefined;
   try {
     stop = await onPaperProgress((event) => {
@@ -120,10 +145,7 @@ async function importPaperCourse() {
     stop = undefined;
   }
   try {
-    const course = await importPaper(
-      paperInput.value.trim(),
-      paperBase.value.trim() || undefined,
-    );
+    const course = await job();
     paperStage.value = "";
     await finishImport(course);
   } catch (e) {
@@ -133,6 +155,21 @@ async function importPaperCourse() {
     paperImporting.value = false;
   }
 }
+
+function importPaperCourse() {
+  if (!paperPreview.value) return Promise.resolve();
+  return runImport("读取 arXiv 元数据…", () =>
+    importPaper(paperInput.value.trim(), paperBase.value.trim() || undefined),
+  );
+}
+
+function importLocalCourse() {
+  const picked = localPdf.value;
+  if (!picked) return Promise.resolve();
+  return runImport(`正在复制 ${picked.name}…`, () =>
+    importLocalPaper(picked.path, paperBase.value.trim() || undefined),
+  );
+}
 </script>
 
 <template>
@@ -140,7 +177,7 @@ async function importPaperCourse() {
     <div class="dialog" role="dialog" aria-label="添加论文">
       <header class="head">
         <h2>添加论文</h2>
-        <p class="head-sub">一篇 arXiv 论文 · 粘贴编号或链接</p>
+        <p class="head-sub">arXiv 编号或链接，或者电脑里已有的 PDF</p>
         <button type="button" class="close" data-action="close-add-paper" @click="emit('close')">
           ✕
         </button>
@@ -182,7 +219,30 @@ async function importPaperCourse() {
         </div>
       </section>
 
-      <section class="block">
+      <nav class="tabs" role="tablist" aria-label="论文来源">
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="tab === 'arxiv'"
+          :class="{ active: tab === 'arxiv' }"
+          data-action="paper-tab-arxiv"
+          @click="tab = 'arxiv'"
+        >
+          arXiv 链接
+        </button>
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="tab === 'local'"
+          :class="{ active: tab === 'local' }"
+          data-action="paper-tab-local"
+          @click="tab = 'local'"
+        >
+          本地 PDF
+        </button>
+      </nav>
+
+      <section v-if="tab === 'arxiv'" class="block">
         <h3>粘贴 arXiv 编号 / 链接</h3>
         <div class="row">
           <input
@@ -204,16 +264,6 @@ async function importPaperCourse() {
             {{ paperProbing ? "读取中…" : "读取" }}
           </button>
         </div>
-        <div class="row">
-          <input
-            v-model="paperBase"
-            type="text"
-            spellcheck="false"
-            placeholder="保存位置（默认 ~/Documents/MatrixStudy-Papers）"
-            data-role="paper-base"
-            :disabled="paperImporting"
-          />
-        </div>
         <div v-if="paperPreview" class="preview" data-role="paper-preview">
           <strong>{{ paperPreview.title }}</strong>
           <span v-if="paperPreview.authors.length">
@@ -231,16 +281,58 @@ async function importPaperCourse() {
           >
             {{ paperImporting ? "导入中…" : "导入论文" }}
           </button>
+        </div>
+      </section>
+
+      <section v-else class="block" data-role="local-paper-form">
+        <div class="row">
           <button
-            v-if="paperImporting"
             type="button"
             class="secondary"
-            data-action="cancel-import"
-            @click="stopImport"
+            :disabled="paperImporting"
+            data-action="pick-local-pdf"
+            @click="pickLocalPdf"
           >
-            {{ cancelling ? "取消中…" : "取消" }}
+            选择 PDF…
+          </button>
+          <span v-if="localPdf" class="file" data-role="local-pdf-name">{{ localPdf.name }}</span>
+          <span v-else class="file dim">还没有选择文件</span>
+        </div>
+        <p class="hint">
+          文件会复制到课程文件夹；标题和作者从首页识别，章节来自 PDF 书签（没有书签就按页分节）。
+        </p>
+      </section>
+
+      <section class="block">
+        <div class="row">
+          <input
+            v-model="paperBase"
+            type="text"
+            spellcheck="false"
+            placeholder="保存位置（默认 ~/Documents/MatrixStudy-Papers）"
+            data-role="paper-base"
+            :disabled="paperImporting"
+          />
+          <button
+            v-if="tab === 'local'"
+            type="button"
+            class="primary"
+            :disabled="!localPdf || paperImporting"
+            data-action="import-local-paper"
+            @click="importLocalCourse"
+          >
+            {{ paperImporting ? "导入中…" : "导入论文" }}
           </button>
         </div>
+        <button
+          v-if="paperImporting"
+          type="button"
+          class="secondary"
+          data-action="cancel-import"
+          @click="stopImport"
+        >
+          {{ cancelling ? "取消中…" : "取消" }}
+        </button>
         <p v-if="paperStage" class="hint" data-role="paper-progress">{{ paperStage }}</p>
       </section>
 
@@ -293,6 +385,36 @@ async function importPaperCourse() {
   color: var(--fg-dim);
   font-size: 16px;
   cursor: pointer;
+}
+.tabs {
+  display: flex;
+  gap: 4px;
+  margin: 0 0 12px;
+  border-bottom: 1px solid var(--line);
+}
+.tabs button {
+  padding: 7px 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  color: var(--fg-dim);
+}
+.tabs button.active {
+  border-bottom-color: var(--accent);
+  color: var(--fg);
+  font-weight: 600;
+}
+.file {
+  align-self: center;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file.dim {
+  color: var(--fg-dim);
 }
 .row {
   display: flex;

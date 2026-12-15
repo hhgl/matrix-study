@@ -25,7 +25,7 @@ pub mod models;
 pub mod ocw;
 pub mod paper;
 mod paths;
-mod pdf_outline;
+pub mod pdf_outline;
 mod paper_notebooks;
 mod notebooklm;
 mod research;
@@ -146,6 +146,7 @@ pub fn run() {
             commands::probe_paper,
             commands::discover_papers,
             commands::import_paper,
+            commands::import_local_paper,
             commands::probe_spec,
             commands::import_spec,
             commands::spec_html,

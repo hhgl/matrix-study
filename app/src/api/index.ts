@@ -596,6 +596,11 @@ export function importPaper(input: string, baseDir?: string): Promise<Course> {
   return invoke<Course>("import_paper", { input, baseDir: baseDir || null });
 }
 
+/** A PDF already on disk becomes a paper course (no network needed). */
+export function importLocalPaper(pdfPath: string, baseDir?: string): Promise<Course> {
+  return invoke<Course>("import_local_paper", { pdfPath, baseDir: baseDir || null });
+}
+
 /** One row of the arXiv discovery feed (what the「探索」tab lists). */
 export interface FeedPaper {
   arxivId: string;

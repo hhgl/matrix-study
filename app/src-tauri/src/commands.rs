@@ -1584,6 +1584,26 @@ impl From<crate::paper::PaperMeta> for PaperPreview {
     }
 }
 
+/// Where paper courses live unless the user picks another folder.
+fn paper_base_dir() -> std::path::PathBuf {
+    dirs::document_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("MatrixStudy-Papers")
+}
+
+/// `<base>/<stem>`, or `<base>/<stem> (2)`, `(3)`… when that folder exists.
+fn unique_course_dir(base: &std::path::Path, stem: &str) -> std::path::PathBuf {
+    let candidate = base.join(stem);
+    if !candidate.exists() {
+        return candidate;
+    }
+    (2..)
+        .map(|n| base.join(format!("{stem} ({n})")))
+        .find(|candidate| !candidate.exists())
+        .unwrap_or(candidate)
+}
+
 fn paper_id_or_error(input: &str) -> Result<String, String> {
     crate::paper::arxiv_id(input).ok_or_else(|| {
         "无法识别 arXiv 编号：请粘贴 2310.06825 或 https://arxiv.org/abs/2310.06825".to_string()
@@ -1682,14 +1702,7 @@ pub(crate) async fn import_arxiv_paper(
     let html = crate::paper::fetch_html(&client, &id).await?;
     meta.has_html = html.is_some();
 
-    let base = base_dir
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            dirs::document_dir()
-                .or_else(dirs::home_dir)
-                .unwrap_or_else(|| std::path::PathBuf::from("."))
-                .join("MatrixStudy-Papers")
-        });
+    let base = base_dir.map(std::path::PathBuf::from).unwrap_or_else(paper_base_dir);
     let dir = base.join(format!("arXiv-{}", id.replace('/', "-")));
     std::fs::create_dir_all(dir.join("data")).map_err(|e| format!("无法创建论文目录：{e}"))?;
 
@@ -2336,3 +2349,118 @@ pub fn delete_highlight(state: tauri::State<'_, AppState>, id: String) -> Result
     state.open_store()?.delete_highlight(&id)
 }
 
+
+/// Imports a PDF the user already has on disk as a paper course. The file is
+/// copied next to the arXiv imports (`<base>/<file stem>/paper.pdf`) so the
+/// library only ever deals with self-contained course folders.
+///
+/// `pdf_path` is the source file; `base_dir` is optional and defaults to the
+/// same folder `import_paper` uses.
+#[tauri::command]
+pub async fn import_local_paper(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pdf_path: String,
+    base_dir: Option<String>,
+) -> Result<crate::courses::Course, String> {
+    import_local_paper_impl(&app, &state, &pdf_path, base_dir).await
+}
+
+pub(crate) async fn import_local_paper_impl(
+    app: &AppHandle,
+    state: &AppState,
+    pdf_path: &str,
+    base_dir: Option<String>,
+) -> Result<crate::courses::Course, String> {
+    static LOCAL_IMPORT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let src = std::path::Path::new(pdf_path);
+    let file_name = src
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "请选择一个 PDF 文件".to_string())?;
+    if !src.is_file() {
+        return Err(format!("找不到文件：{file_name}"));
+    }
+    let is_pdf = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+    if !is_pdf {
+        return Err("只支持 PDF 文件".to_string());
+    }
+    let _permit = LOCAL_IMPORT_LOCK.lock().await;
+
+    let base = base_dir
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(paper_base_dir);
+    let stem = src
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("paper")
+        .trim()
+        .to_string();
+    let dir = unique_course_dir(&base, &stem);
+    let data = dir.join("data");
+    std::fs::create_dir_all(&data).map_err(|e| format!("无法创建论文目录：{e}"))?;
+
+    let progress = |stage: &str, detail: String| {
+        let _ = app.emit(
+            "paper-progress",
+            serde_json::json!({ "stage": stage, "detail": detail }),
+        );
+    };
+    progress("pdf", format!("正在复制 {file_name}…"));
+    let pdf_path = dir.join(crate::paper::PDF_FILE);
+    std::fs::copy(src, &pdf_path).map_err(|e| format!("无法复制 PDF：{e}"))?;
+
+    progress("text", "正在抽取页面文字…".to_string());
+    let extract_path = pdf_path.clone();
+    let pages = tauri::async_runtime::spawn_blocking(move || crate::paper::pdf_page_texts(&extract_path))
+        .await
+        .map_err(|e| format!("解析 PDF 失败：{e}"))??;
+    let outline_src = pdf_path.clone();
+    let outline = tauri::async_runtime::spawn_blocking(move || crate::pdf_outline::pdf_outline(&outline_src, 64))
+        .await
+        .map_err(|e| format!("读取目录失败：{e}"))?;
+
+    let meta = crate::paper::local_paper_meta(&pages, &stem);
+    progress(
+        "index",
+        format!("正在整理 {} 页正文…", pages.len()),
+    );
+    let (index, sections) = crate::paper::compose_local(&meta, &pages, &outline);
+    std::fs::write(
+        data.join("index.json"),
+        serde_json::to_string_pretty(&index).map_err(|e| format!("无法生成索引：{e}"))?,
+    )
+    .map_err(|e| format!("无法写入索引：{e}"))?;
+    crate::paper::write_text(&data, &sections)?;
+    crate::paper::write_meta(&data, &meta)?;
+    std::fs::write(
+        dir.join(crate::courses::COURSE_FILE),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "title": meta.title,
+            "instructor": meta.authors.join(", "),
+            "source": meta.source_url,
+            "kind": "paper",
+        }))
+        .map_err(|e| format!("无法生成论文信息：{e}"))?,
+    )
+    .map_err(|e| format!("无法写入论文信息：{e}"))?;
+
+    progress(
+        "register",
+        format!(
+            "{} 章 / {} 节，{} 页",
+            index.chapters.len(),
+            index.chapters.iter().map(|c| c.sections.len()).sum::<usize>(),
+            pages.len(),
+        ),
+    );
+    let instructor = if meta.authors.is_empty() {
+        None
+    } else {
+        Some(meta.authors.join(", "))
+    };
+    register_course(app, state, &dir, Some(meta.title.clone()), instructor, "paper")
+}

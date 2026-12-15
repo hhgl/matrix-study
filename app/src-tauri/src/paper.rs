@@ -1148,6 +1148,193 @@ pub fn compose(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Local papers: a PDF the user already has, without an arXiv page
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// The first page of a paper, as `pdf_page_texts` returns it: the title is
+/// the largest text on top, then the authors, then the abstract. Plain text
+/// extraction loses the font sizes, so the title is read as the lines above
+/// the first author line — a line joined by "and"/","/"·" that is followed by
+/// an affiliation, an email or an "Abstract" marker.
+pub fn local_paper_meta(pages: &[String], file_stem: &str) -> PaperMeta {
+    let first = pages.first().map(String::as_str).unwrap_or("");
+    let lines: Vec<&str> = first.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let abstract_at = lines
+        .iter()
+        .position(|line| {
+            let lower = line.to_ascii_lowercase();
+            lower.starts_with("abstract") || lower.starts_with("a b s t r a c t")
+        })
+        .unwrap_or(lines.len());
+    // Where the author block starts: the first line that looks like names
+    // (several word tokens, an "and"/","/"·" separator, at most one email).
+    let author_at = lines
+        .iter()
+        .take(abstract_at)
+        .enumerate()
+        .filter(|(_, line)| !line.starts_with("arXiv:"))
+        .find(|(_, line)| looks_like_author_line(line))
+        .map(|(idx, _)| idx)
+        .unwrap_or(abstract_at.min(1));
+    let title = lines[..author_at]
+        .iter()
+        .filter(|line| !line.starts_with("arXiv:") && !line.contains("arXiv:"))
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" ");
+    // when nothing is left above the authors, the whole page is the title
+    // candidate again (scanned PDFs, no author line found)
+    let mut authors: Vec<String> = Vec::new();
+    for line in &lines[author_at..abstract_at] {
+        if !authors.is_empty() && (is_affiliation_line(line) || !looks_like_author_line(line)) {
+            break;
+        }
+        authors.extend(split_author_names(line));
+    }
+    authors.dedup();
+    // drop the "Abstract"/"Abstract—"/"A B S T R A C T" marker line itself,
+    // but keep the text that follows it on the same line
+    let body = lines[abstract_at..].join(" ");
+    let abstract_ = body
+        .trim()
+        .strip_prefix("A B S T R A C T")
+        .or_else(|| body.trim().strip_prefix("Abstract"))
+        .unwrap_or(body.trim())
+        .trim_start_matches(['—', '–', ':', '-', ' ', '.'])
+        .trim()
+        .to_string();
+    PaperMeta {
+        arxiv_id: String::new(),
+        title: if title.is_empty() {
+            file_stem.to_string()
+        } else {
+            title
+        },
+        authors: authors.into_iter().filter(|a| !a.is_empty()).collect(),
+        abstract_,
+        year: None,
+        venue: String::new(),
+        source_url: String::new(),
+        has_html: false,
+    }
+}
+
+/// True for a line of person names: at least two capitalized words and a
+/// name separator, without sentence punctuation. Used to find where the
+/// author block of a title page begins.
+fn looks_like_author_line(line: &str) -> bool {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    if tokens.len() < 2 || tokens.len() > 40 || line.ends_with(['.', '!', '?']) {
+        return false;
+    }
+    // people are listed with separators: commas, "and", middots
+    let separators = line
+        .chars()
+        .filter(|c| matches!(c, ',' | '·' | '、' | ';'))
+        .count()
+        + line.matches(" and ").count();
+    let capitalized = tokens
+        .iter()
+        .filter(|t| t.chars().next().is_some_and(char::is_uppercase))
+        .count();
+    let has_email = line.contains('@');
+    let has_affiliation_keyword = {
+        let lower = line.to_ascii_lowercase();
+        ["university", "institute", "department", "laboratory", "school", "college", "center", "centre"]
+            .iter()
+            .any(|k| lower.contains(k))
+    };
+    (separators >= 1 && capitalized >= 2 && capitalized * 2 >= tokens.len()) || has_email || has_affiliation_keyword
+}
+
+/// An affiliation (not names): a named organisation, or an e-mail address
+/// on a line of its own.
+fn is_affiliation_line(line: &str) -> bool {
+    if line.contains('@') {
+        return true;
+    }
+    let lower = line.to_ascii_lowercase();
+    ["university", "institute", "department", "laboratory", "school", "college", "center", "centre", "research", "inc.", "corp", "gmbh", "academy"]
+        .iter()
+        .any(|k| lower.contains(k))
+}
+
+/// Splits an author line into individual names, dropping affiliations and
+/// e-mail addresses.
+fn split_author_names(line: &str) -> Vec<String> {
+    line.split(['·', '、', ';'])
+        .flat_map(|part| part.split(" and "))
+        .flat_map(|part| part.split(','))
+        .map(|name| name.trim_matches(|c: char| c.is_ascii_digit() || c == '*' || c == '†' || c == '‡' || c.is_whitespace()))
+        .filter(|name| {
+            !name.is_empty()
+                && !name.contains('@')
+                && !name.contains("University")
+                && !name.contains("Institute")
+                && name.chars().any(char::is_alphabetic)
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+/// Builds the reading tree of a local paper: one section per PDF page,
+/// unless the PDF carries a bookmark outline (some papers do), in which
+/// case the outline supplies the headings and page anchors.
+pub fn compose_local(meta: &PaperMeta, pages: &[String], outline: &[(usize, String, u32)]) -> (Index, Vec<SectionText>) {
+    let mut sections = if outline.is_empty() {
+        sections_from_pages(pages)
+    } else {
+        outline
+            .iter()
+            .filter(|(_, title, _)| !title.trim().is_empty())
+            .map(|(_, title, page)| {
+                let page = i64::from((*page).max(1));
+                let text = pages
+                    .get(usize::try_from(page - 1).unwrap_or(0))
+                    .cloned()
+                    .unwrap_or_default();
+                SectionText {
+                    number: String::new(),
+                    title: title.trim().to_string(),
+                    text,
+                    page,
+                }
+            })
+            .collect()
+    };
+    if !outline.is_empty() {
+        renumber_outline(&mut sections, outline);
+    }
+    let meta = meta.clone();
+    (build_index(&meta, &sections), sections)
+}
+
+/// Gives every outline entry a `N` / `N.M` / `N.M.K` number from its depth,
+/// so `build_index` can nest them (it groups by the number of dots). A title
+/// that already starts with a number keeps it, and resets the counters of
+/// the levels below it.
+fn renumber_outline(sections: &mut [SectionText], outline: &[(usize, String, u32)]) {
+    // counters[depth] = last number used at that outline depth
+    let mut counters: Vec<usize> = Vec::new();
+    for (section, (depth, _, _)) in sections.iter_mut().zip(outline) {
+        let (number, rest) = split_number(&section.title);
+        let (number, title) = if number.is_empty() {
+            let level = *depth;
+            if counters.len() <= level {
+                counters.resize(level + 1, 0);
+            }
+            counters[level] += 1;
+            counters.truncate(level + 1);
+            (counters[..=level].iter().map(usize::to_string).collect::<Vec<_>>().join("."), section.title.clone())
+        } else {
+            (number, rest)
+        };
+        section.number = number;
+        section.title = title;
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Discover: the arXiv API feed (what alphaXiv's "探索" page is built from)
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -1576,6 +1763,100 @@ pub(crate) fn urlencode(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn page(text: &str) -> String {
+        text.to_string()
+    }
+
+    #[test]
+    fn local_paper_meta_reads_title_authors_and_abstract_from_the_first_page() {
+        let pages = vec![page(
+            "arXiv:2310.06825v1 [cs.CL] 12 Oct 2023\n\
+             Mixture-of-Loops Transformer:\n\
+             A Zero-Shot Video Loop Composer\n\
+             Lianghui Zhu, Shijie Wang, Xinggang Wang, Jinze Bai, Bo Wang, Xiang Bai\n\
+             Huazhong University of Science & Technology, ByteDance Seed\n\
+             Abstract\n\
+             Video loops are short clips that repeat seamlessly. We compose them.",
+        )];
+        let meta = local_paper_meta(&pages, "loop");
+        assert_eq!(meta.title, "Mixture-of-Loops Transformer: A Zero-Shot Video Loop Composer");
+        assert_eq!(
+            meta.authors,
+            vec!["Lianghui Zhu", "Shijie Wang", "Xinggang Wang", "Jinze Bai", "Bo Wang", "Xiang Bai"]
+        );
+        assert!(meta.abstract_.starts_with("Video loops are short clips"));
+        assert!(meta.abstract_.ends_with("We compose them."), "{}", meta.abstract_);
+        assert_eq!(meta.arxiv_id, "");
+    }
+
+    #[test]
+    fn local_paper_meta_falls_back_to_the_file_name_for_a_blank_first_page() {
+        let meta = local_paper_meta(&["".to_string()], "scanned-paper");
+        assert_eq!(meta.title, "scanned-paper");
+        assert!(meta.authors.is_empty());
+    }
+
+    #[test]
+    fn local_paper_meta_ignores_the_arxiv_stamp_when_picking_the_title() {
+        let pages = vec![page(
+            "Attention Is All You Need\n\
+             Ashish Vaswani, Noam Shazeer, Niki Parmar and Jakob Uszkoreit\n\
+             Google Brain\n\
+             Abstract\n\
+             The dominant sequence transduction models are based on complex recurrent",
+        )];
+        let meta = local_paper_meta(&pages, "x");
+        assert_eq!(meta.title, "Attention Is All You Need");
+        assert_eq!(meta.authors, vec!["Ashish Vaswani", "Noam Shazeer", "Niki Parmar", "Jakob Uszkoreit"]);
+    }
+
+    #[test]
+    fn compose_local_without_outline_lists_one_section_per_page() {
+        let meta = PaperMeta { title: "Local".into(), ..Default::default() };
+        let pages = vec![page("First page text"), page("Second page text")];
+        let (index, sections) = compose_local(&meta, &pages, &[]);
+        assert_eq!(sections.len(), 2);
+        assert_eq!(index.textbook.pdf_file, PDF_FILE);
+        assert_eq!(index.chapters.len(), 2, "each page is its own chapter when unnumbered");
+    }
+
+    #[test]
+    fn compose_local_with_outline_nests_numbered_subsections() {
+        let meta = PaperMeta { title: "Local".into(), ..Default::default() };
+        let pages = vec![page("t"), page("1 Introduction"), page("2 Method"), page("2.1 Setup"), page("3 Results")];
+        let outline = vec![
+            (0usize, "1 Introduction".to_string(), 2u32),
+            (0, "2 Method".to_string(), 3),
+            (1, "2.1 Setup".to_string(), 4),
+            (0, "3 Results".to_string(), 5),
+        ];
+        let (index, sections) = compose_local(&meta, &pages, &outline);
+        assert_eq!(sections.len(), 4);
+        assert_eq!(sections[2].text, "2.1 Setup");
+        let titles: Vec<&str> = index.chapters.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["Introduction", "Method", "Results"]);
+        let subs: Vec<&str> = index.chapters[1].sections.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(subs, ["Setup"]);
+        assert_eq!(index.chapters[1].sections[0].pdf_page, 4);
+        // chapters without subsections still get a clickable row
+        assert_eq!(index.chapters[0].sections[0].title, "Introduction");
+        assert_eq!(index.chapters[0].sections[0].pdf_page, 2);
+    }
+
+    #[test]
+    fn compose_local_with_unnumbered_outline_numbers_the_entries() {
+        let meta = PaperMeta { title: "Local".into(), ..Default::default() };
+        let outline = vec![
+            (0usize, "Introduction".to_string(), 1u32),
+            (0, "Experiments".to_string(), 3),
+            (1, "Datasets".to_string(), 3),
+        ];
+        let (index, sections) = compose_local(&meta, &[page("a"), page("b"), page("c")], &outline);
+        assert_eq!(sections[0].number, "1");
+        assert_eq!(sections[2].number, "2.1", "nested under the preceding top-level entry");
+        assert_eq!(index.chapters[1].title, "Experiments");
+    }
 
     #[test]
     fn radio_map_question_builds_an_arxiv_metadata_query() {
