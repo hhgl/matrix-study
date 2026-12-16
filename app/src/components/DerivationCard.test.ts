@@ -46,6 +46,19 @@ describe("DerivationCard", () => {
     expect(wrapper.html()).toContain("katex");
   });
 
+  it("renders the symbols table with KaTeX instead of raw LaTeX text", async () => {
+    const wrapper = mount(DerivationCard, {
+      props: { derivation: sample({ symbols: [{ name: "$x_t$", meaning: "状态" }, { name: "u_t", meaning: "输入" }] }) },
+    });
+    await wrapper.vm.$nextTick();
+    const cells = wrapper.findAll(".symbol-name");
+    expect(cells.length).toBe(2);
+    expect(cells[0].html()).toContain("katex");
+    expect(cells[0].text()).not.toContain("$x_t$");
+    expect(cells[1].find(".katex").exists()).toBe(true);
+    expect(cells[1].find(".katex-html").exists()).toBe(true);
+  });
+
   it("flags a low-confidence reading", () => {
     const wrapper = mount(DerivationCard, {
       props: { derivation: sample({ confidence: "low" }) },

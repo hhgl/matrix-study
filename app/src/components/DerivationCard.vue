@@ -56,6 +56,12 @@ function latexBlock(latex: string): string {
   return `$$\n${text}\n$$`;
 }
 
+function symbolHtml(name: string): string {
+  const text = name.trim();
+  if (!text) return "";
+  return renderMarkdown(text.includes("$") ? text : `$${text}$`);
+}
+
 function stepHtml(text: string, latex: string): string {
   const parts: string[] = [];
   if (text.trim()) parts.push(renderMarkdown(text));
@@ -156,7 +162,8 @@ async function copy(kind: "latex" | "markdown") {
     <table v-if="derivation.symbols.length" class="symbols">
       <tbody>
         <tr v-for="symbol in derivation.symbols" :key="symbol.name">
-          <td class="symbol-name">{{ symbol.name }}</td>
+          <!-- eslint-disable-next-line vue/no-v-html -->
+          <td class="symbol-name" v-html="symbolHtml(symbol.name)" />
           <td class="symbol-meaning">{{ symbol.meaning }}</td>
         </tr>
       </tbody>
