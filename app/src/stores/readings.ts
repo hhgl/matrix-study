@@ -18,6 +18,8 @@ export interface PatternGroup {
 
 export interface WordGroup {
   word: string;
+  /** The first phonetic any card gave the word ("" when none did). */
+  phonetic: string;
   pos: string;
   /** Every gloss the cards gave for this word, in order of appearance. */
   meanings: string[];
@@ -55,7 +57,8 @@ export function groupWords(cards: ReadingCard[]): WordGroup[] {
       const word = normalize(w.w);
       if (!word) continue;
       const key = wordKey(word);
-      const group = groups.get(key) ?? { word, pos: w.pos, meanings: [], cards: [] };
+      const group = groups.get(key) ?? { word, phonetic: "", pos: w.pos, meanings: [], cards: [] };
+      if (!group.phonetic && w.phonetic?.trim()) group.phonetic = w.phonetic.trim();
       const meaning = normalize(w.meaning);
       if (meaning && !group.meanings.includes(meaning)) group.meanings.push(meaning);
       if (!group.cards.includes(card)) group.cards.push(card);

@@ -8,6 +8,7 @@ import { useCoursesStore } from "../stores/courses";
 import { useReadingsStore } from "../stores/readings";
 import type { ReadingCard } from "../api";
 import ReadingPanel from "./ReadingPanel.vue";
+import SpeakButton from "./SpeakButton.vue";
 
 const props = defineProps<{
   /** The paper whose tab is open; 「仅本篇」 lists only its cards. */
@@ -144,7 +145,13 @@ async function exportVault() {
 
         <template v-else-if="view === 'words'">
           <section v-for="group in readings.words" :key="group.word" class="group" data-role="word-group">
-            <h3><strong>{{ group.word }}</strong><span v-if="group.pos" class="pos" :class="{ term: group.pos.toLowerCase() === 'term' }">{{ group.pos.toLowerCase() === "term" ? "术语" : group.pos }}</span><span class="n">{{ group.cards.length }} 句</span></h3>
+            <h3>
+              <strong>{{ group.word }}</strong>
+              <SpeakButton :text="group.word" />
+              <span v-if="group.phonetic" class="phonetic" data-role="word-phonetic">{{ group.phonetic }}</span>
+              <span v-if="group.pos" class="pos" :class="{ term: group.pos.toLowerCase() === 'term' }">{{ group.pos.toLowerCase() === "term" ? "术语" : group.pos }}</span>
+              <span class="n">{{ group.cards.length }} 句</span>
+            </h3>
             <p v-if="group.meanings.length" class="meanings">{{ group.meanings.join("；") }}</p>
             <ul>
               <li v-for="card in group.cards" :key="card.id">
@@ -331,6 +338,11 @@ h2 {
   margin: 0 0 6px;
   font-size: 13px;
   font-weight: 500;
+}
+.phonetic {
+  color: var(--fg-dim);
+  font-size: 12px;
+  font-weight: 400;
 }
 .group h3 code {
   font-size: 13px;

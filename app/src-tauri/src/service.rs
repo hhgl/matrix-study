@@ -2277,12 +2277,25 @@ impl AppState {
         let store = self.open_store()?;
         let key = crate::derivation::fingerprint(trimmed.as_bytes());
         if let Some(cached) = store.cached_annotation(&key)? {
-            if let Some(reading) = cached.close_reading {
+            if let Some(mut reading) = cached.close_reading {
+                // 精读早于音标：老结果只补音标，不重做整张卡。
+                if !crate::annotation::missing_phonetics(&reading).is_empty()
+                    && self.complete_phonetics(endpoint, &mut reading).await.is_ok()
+                {
+                    store.store_annotation(
+                        &key,
+                        trimmed,
+                        &cached.translation,
+                        &cached.explanation,
+                        &endpoint.model,
+                        Some(&reading),
+                    )?;
+                }
                 return Ok(reading);
             }
         }
 
-        let budget = 2400;
+        let budget = 2600;
         let raw = crate::llm::complete(
             endpoint,
             crate::annotation::CLOSE_READING_SYSTEM,
@@ -2290,7 +2303,9 @@ impl AppState {
             budget,
         )
         .await?;
-        let reading = crate::annotation::parse_close_reading(&raw)?;
+        let mut reading = crate::annotation::parse_close_reading(&raw)?;
+        // 音标是辅助：补不到也照常交卡。
+        let _ = self.complete_phonetics(endpoint, &mut reading).await;
 
         // Keep whatever translation/explanation the passage already has, so
         // the margin card's other two sections do not flash empty.
@@ -2304,6 +2319,83 @@ impl AppState {
             Some(&reading),
         )?;
         Ok(reading)
+    }
+
+    /// 音标：每个词问一次模型，一次最多 [`crate::annotation::PHONETICS_CHUNK`] 个词。
+    pub async fn fill_phonetics(
+        &self,
+        endpoint: &ChatEndpoint,
+        words: &[String],
+    ) -> Result<std::collections::BTreeMap<String, String>, String> {
+        let mut table = std::collections::BTreeMap::new();
+        for chunk in words.chunks(crate::annotation::PHONETICS_CHUNK) {
+            let budget = ((chunk.len() as u32) * 24 + 160).clamp(200, 1600);
+            let raw = crate::llm::complete(
+                endpoint,
+                crate::annotation::PHONETICS_SYSTEM,
+                &crate::annotation::phonetics_prompt(chunk),
+                budget,
+            )
+            .await?;
+            table.extend(crate::annotation::parse_phonetics(&raw)?);
+        }
+        Ok(table)
+    }
+
+    /// 把精读里缺的音标补上。音标只是辅助：补不到也不影响精读本身。
+    pub async fn complete_phonetics(
+        &self,
+        endpoint: &ChatEndpoint,
+        reading: &mut crate::annotation::CloseReading,
+    ) -> Result<(), String> {
+        let missing = crate::annotation::missing_phonetics(reading);
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let table = self.fill_phonetics(endpoint, &missing).await?;
+        crate::annotation::apply_phonetics(reading, &table);
+        Ok(())
+    }
+
+    /// 知识库里早于音标的卡片：一次把缺的词补齐并写回卡片，最新的卡片优先。
+    /// 没配模型就什么都不做；一次最多补 [`BACKFILL_WORDS`] 个词，剩下的下次再补。
+    pub async fn backfill_reading_phonetics(&self) -> Result<usize, String> {
+        let Ok(endpoint) = self.chat_endpoint() else {
+            return Ok(0);
+        };
+        self.backfill_reading_phonetics_with(&endpoint).await
+    }
+
+    pub async fn backfill_reading_phonetics_with(
+        &self,
+        endpoint: &ChatEndpoint,
+    ) -> Result<usize, String> {
+        let store = self.open_store()?;
+        let cards = store.list_readings(None, None)?;
+        let mut words: Vec<String> = Vec::new();
+        for card in &cards {
+            for w in crate::annotation::missing_phonetics(&card.reading) {
+                let key = crate::annotation::word_key(&w);
+                if !words.iter().any(|x| crate::annotation::word_key(x) == key) {
+                    words.push(w);
+                }
+            }
+        }
+        words.truncate(BACKFILL_WORDS);
+        if words.is_empty() {
+            return Ok(0);
+        }
+        let table = self.fill_phonetics(endpoint, &words).await?;
+        let mut updated = 0;
+        for card in &cards {
+            let mut reading = card.reading.clone();
+            crate::annotation::apply_phonetics(&mut reading, &table);
+            if reading != card.reading {
+                store.update_reading(card.id, &reading)?;
+                updated += 1;
+            }
+        }
+        Ok(updated)
     }
 
     pub fn save_manual_override(&self, ov: &ManualOverride) -> Result<LlmConfig, String> {
@@ -2451,6 +2543,9 @@ impl AppState {
         self.last_selection.lock().ok().and_then(|g| g.clone())
     }
 }
+
+/// 一次补齐音标最多问多少个词（新卡片优先，剩下的下次再补）。
+const BACKFILL_WORDS: usize = 120;
 
 #[cfg(test)]
 mod tests {
@@ -4659,6 +4754,175 @@ mod tests {
         assert!(crate::derivation::DERIVATION_PROMPT.contains("不要代码块"));
     }
 
+    // ── 音标 (phonetics) ──────────────────────────────────────────────────
+
+    fn canned(text: &str) -> String {
+        serde_json::json!({ "content": [{ "type": "text", "text": text }] }).to_string()
+    }
+
+    /// Answers each request with the next (status, body); a request past the
+    /// last one finds the socket closed, so an extra call fails the test.
+    async fn spawn_mock_json_server_sequence(bodies: Vec<(&'static str, String)>) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for (status, body) in bodies {
+                let (mut socket, _) = match listener.accept().await {
+                    Ok(pair) => pair,
+                    Err(_) => break,
+                };
+                use tokio::io::AsyncBufReadExt;
+                let reader = tokio::io::BufReader::new(&mut socket);
+                let mut lines = reader.lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if line.is_empty() {
+                        break;
+                    }
+                }
+                drop(lines);
+                let response = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                use tokio::io::AsyncWriteExt;
+                let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.flush().await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    fn endpoint(base_url: String) -> ChatEndpoint {
+        ChatEndpoint {
+            base_url,
+            auth_token: "token".into(),
+            model: "model".into(),
+            system: "system".into(),
+            vision: false,
+        }
+    }
+
+    const READING_WITHOUT_PHONETIC: &str =
+        r#"{"structure":["主干：We hedge"],"translation":"我们规避了风险。","words":[{"w":"hedge","pos":"v.","meaning":"规避"},{"w":"the hedge","pos":"n.","meaning":"树篱"}],"writing":{"technique":"","pattern":"","rewrite":"","tip":""}}"#;
+
+    #[tokio::test]
+    async fn close_reading_fills_in_the_phonetic_the_model_left_out() {
+        let f = setup();
+        let base_url = spawn_mock_json_server_sequence(vec![
+            ("200 OK", canned(READING_WITHOUT_PHONETIC)),
+            (
+                "200 OK",
+                canned(r#"[{"w":"hedge","phonetic":"ˈhɛdʒ"},{"w":"the hedge","phonetic":"/ðə hɛdʒ/"}]"#),
+            ),
+        ])
+        .await;
+        let ep = endpoint(base_url);
+        let reading = f
+            .state
+            .close_read_text_with(&ep, "We hedge the risk.", None)
+            .await
+            .unwrap();
+        assert_eq!(reading.words[0].phonetic, "/ˈhɛdʒ/");
+        assert_eq!(reading.words[1].phonetic, "/ðə hɛdʒ/");
+        // The cached reading carries them too, so the next ask is free.
+        let key = crate::derivation::fingerprint(b"We hedge the risk.");
+        let cached = f.state.open_store().unwrap().cached_annotation(&key).unwrap().unwrap();
+        assert_eq!(cached.close_reading.unwrap().words[0].phonetic, "/ˈhɛdʒ/");
+    }
+
+    #[tokio::test]
+    async fn a_phonetics_failure_never_costs_the_reading() {
+        let f = setup();
+        let base_url = spawn_mock_json_server_sequence(vec![
+            ("200 OK", canned(READING_WITHOUT_PHONETIC)),
+            ("500 Internal Server Error", r#"{"error":"boom"}"#.into()),
+        ])
+        .await;
+        let ep = endpoint(base_url);
+        let reading = f
+            .state
+            .close_read_text_with(&ep, "We hedge the risk.", None)
+            .await
+            .unwrap();
+        assert_eq!(reading.words[0].w, "hedge");
+        assert_eq!(reading.words[0].phonetic, "");
+        assert_eq!(reading.translation, "我们规避了风险。");
+    }
+
+    #[tokio::test]
+    async fn a_cached_reading_from_before_phonetics_is_completed_not_redone() {
+        let f = setup();
+        let sentence = "We hedge the risk.";
+        let key = crate::derivation::fingerprint(sentence.as_bytes());
+        let old = crate::annotation::parse_close_reading(READING_WITHOUT_PHONETIC).unwrap();
+        let store = f.state.open_store().unwrap();
+        store
+            .store_annotation(&key, sentence, "我们规避了风险。", "解释", "old-model", Some(&old))
+            .unwrap();
+        // Only one answer is served: asking for the whole reading again would fail.
+        let base_url = spawn_mock_json_server_sequence(vec![(
+            "200 OK",
+            canned(r#"[{"w":"hedge","phonetic":"/hɛdʒ/"},{"w":"the hedge","phonetic":"/hɛdʒ/"}]"#),
+        )])
+        .await;
+        let ep = endpoint(base_url);
+        let reading = f
+            .state
+            .close_read_text_with(&ep, sentence, None)
+            .await
+            .unwrap();
+        assert_eq!(reading.translation, "我们规避了风险。", "the old reading is kept");
+        assert_eq!(reading.words[0].phonetic, "/hɛdʒ/");
+        let cached = store.cached_annotation(&key).unwrap().unwrap();
+        assert_eq!(cached.translation, "我们规避了风险。", "the margin card's translation survives");
+        assert_eq!(cached.close_reading.unwrap().words[0].phonetic, "/hɛdʒ/");
+    }
+
+    #[tokio::test]
+    async fn old_cards_get_their_phonetics_once_and_the_backfill_then_goes_quiet() {
+        let f = setup();
+        let src = crate::reading::ReadingSource {
+            course_id: "paper".into(),
+            pdf_page: 3,
+            section: None,
+            context: String::new(),
+        };
+        let a = crate::annotation::parse_close_reading(READING_WITHOUT_PHONETIC).unwrap();
+        let mut b = crate::annotation::parse_close_reading(
+            r#"{"structure":["主干：It was a coup"],"translation":"那是一场政变。","words":[{"w":"Hedge","pos":"n.","meaning":"树篱"},{"w":"coup","pos":"n.","meaning":"政变"}],"writing":{"technique":"","pattern":"","rewrite":"","tip":""}}"#,
+        )
+        .unwrap();
+        b.words[0].phonetic = "/hɛdʒ/".into();
+        let saved_a = f.state.save_reading(&src, "We hedge the risk.", &a).unwrap();
+        let saved_b = f.state.save_reading(&src, "It was a coup.", &b).unwrap();
+        // hedge appears twice (once with a phonetic, once without): one ask covers both.
+        let base_url = spawn_mock_json_server_sequence(vec![(
+            "200 OK",
+            canned(r#"[{"w":"hedge","phonetic":"/hɛdʒ/"},{"w":"the hedge","phonetic":"/hɛdʒ/"},{"w":"coup","phonetic":"/kuː/"}]"#),
+        )])
+        .await;
+        let ep = endpoint(base_url);
+        let filled = f.state.backfill_reading_phonetics_with(&ep).await.unwrap();
+        assert_eq!(filled, 2);
+        let cards = f.state.open_store().unwrap().list_readings(None, None).unwrap();
+        for card in &cards {
+            assert!(
+                crate::annotation::missing_phonetics(&card.reading).is_empty(),
+                "{} still misses a phonetic",
+                card.sentence
+            );
+        }
+        let after = cards.iter().find(|c| c.id == saved_a.id).unwrap();
+        assert_eq!(after.reading.words[1].phonetic, "/hɛdʒ/");
+        assert_eq!(after.sentence, "We hedge the risk.");
+        assert_eq!(after.updated_at, saved_a.updated_at, "filling in a phonetic is not a new reading");
+        assert_eq!(cards.iter().find(|c| c.id == saved_b.id).unwrap().reading.words[1].phonetic, "/kuː/");
+        // Nothing is missing any more: no request is made.
+        let dead = endpoint("http://127.0.0.1:1".into());
+        assert_eq!(f.state.backfill_reading_phonetics_with(&dead).await.unwrap(), 0);
+    }
 }
 
 /// Turns a provider-side "this model cannot read images" rejection into an

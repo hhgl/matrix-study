@@ -200,6 +200,9 @@ pub fn apply_phonetics(reading: &mut CloseReading, table: &BTreeMap<String, Stri
 // 音标 (phonetics): a separate ask, for words that came back without one
 // ---------------------------------------------------------------------------
 
+/// The most words one phonetics ask carries.
+pub const PHONETICS_CHUNK: usize = 40;
+
 pub const PHONETICS_SYSTEM: &str = "你是英语发音词典。用户会给出一个英文词或术语的列表，请给出每一个的美式 IPA 音标。\
 只输出一个 JSON 数组，不要加代码块或任何其他文字：[{\"w\":\"…\",\"phonetic\":\"/…\"}]。\
 phonetic 用 / / 包住；多词术语给整个短语的连读音标；w 原样照抄用户给出的写法，顺序不变，一个都不漏。";

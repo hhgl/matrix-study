@@ -943,6 +943,8 @@ export interface HardWord {
   w: string;
   pos: string;
   meaning: string;
+  /** American IPA, as `/…/`; absent on cards saved before phonetics existed. */
+  phonetic?: string;
 }
 
 /** How the sentence is built and how that construction can be reused. */

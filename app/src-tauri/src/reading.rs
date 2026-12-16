@@ -216,6 +216,8 @@ struct PatternGroup<'a> {
 
 struct WordGroup<'a> {
     word: String,
+    /// The first phonetic any card gave the word (empty when none did).
+    phonetic: String,
     pos: String,
     meanings: Vec<String>,
     cards: Vec<&'a ReadingCard>,
@@ -249,10 +251,14 @@ fn group_words<'a>(cards: &[&'a ReadingCard]) -> Vec<WordGroup<'a>> {
             let meaning = normalize_space(&w.meaning);
             let group = groups.entry(key).or_insert_with(|| WordGroup {
                 word: word.clone(),
+                phonetic: String::new(),
                 pos: w.pos.clone(),
                 meanings: Vec::new(),
                 cards: Vec::new(),
             });
+            if group.phonetic.is_empty() && !w.phonetic.is_empty() {
+                group.phonetic = w.phonetic.clone();
+            }
             if !meaning.is_empty() && !group.meanings.contains(&meaning) {
                 group.meanings.push(meaning);
             }
@@ -402,12 +408,21 @@ pub fn export_obsidian(
     // 词汇
     for group in &words {
         let path = &word_file[&word_key(&group.word)];
+        let phonetic_line = if group.phonetic.is_empty() {
+            String::new()
+        } else {
+            format!("phonetic: {}\n", yaml_str(&group.phonetic))
+        };
+        let heading = if group.phonetic.is_empty() {
+            link_label(&group.word)
+        } else {
+            format!("{} {}", link_label(&group.word), group.phonetic)
+        };
         let mut body = format!(
-            "---\n{MARKER}\ntype: 词汇\nword: {}\npos: {}\nexamples: {}\n---\n# {}\n\n",
+            "---\n{MARKER}\ntype: 词汇\nword: {}\n{phonetic_line}pos: {}\nexamples: {}\n---\n# {heading}\n\n",
             yaml_str(&group.word),
             yaml_str(&group.pos),
             group.cards.len(),
-            link_label(&group.word)
         );
         if !group.meanings.is_empty() {
             body.push_str("**释义**：\n");
@@ -501,7 +516,16 @@ pub fn export_obsidian(
     }
     index.push_str("\n## 词汇\n");
     for group in &words {
-        index.push_str(&format!("- {}（{}）\n", link(&word_file[&word_key(&group.word)], &group.word), group.cards.len()));
+        let phonetic = if group.phonetic.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", group.phonetic)
+        };
+        index.push_str(&format!(
+            "- {}{phonetic}（{}）\n",
+            link(&word_file[&word_key(&group.word)], &group.word),
+            group.cards.len()
+        ));
     }
     index.push_str("\n## 按论文\n");
     for (course_id, notes) in &paper_notes {
@@ -655,6 +679,28 @@ mod tests {
         let index = std::fs::read_to_string(vault.join("首页.md")).unwrap();
         assert!(index.contains("3 句 · 2 个句型 · 4 个词"));
         assert!(index.contains("### 《Aroua 2026: Hybrid AI》（2）"));
+    }
+
+    #[test]
+    fn a_word_keeps_its_phonetic_when_exported_and_the_first_one_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut first = reading("We propose X", "甲", &[("hybrid", "term", "混合的")]);
+        first.words[0].phonetic = "/ˈhaɪbrɪd/".into();
+        let second = reading("Y guarantees Z", "乙", &[("hybrid", "n.", "混合")]);
+        let cards = vec![card(1, "p1", 3, "A hybrid.", first), card(2, "p1", 4, "A hybrid again.", second)];
+        let titles = |id: &str| id.to_string();
+        export_obsidian(dir.path(), &cards, &titles).unwrap();
+        let vault = dir.path().join(VAULT_DIR);
+        let note = std::fs::read_to_string(vault.join("词汇/hybrid.md")).unwrap();
+        assert!(note.contains("phonetic: \"/ˈhaɪbrɪd/\"\n"), "{note}");
+        assert!(note.contains("# hybrid /ˈhaɪbrɪd/"), "{note}");
+        let index = std::fs::read_to_string(vault.join("首页.md")).unwrap();
+        assert!(index.contains("/ˈhaɪbrɪd/"), "{index}");
+        // A word nobody gave a phonetic stays without one (no empty field).
+        let plain = std::fs::read_to_string(vault.join("词汇/decays.md")).ok();
+        if let Some(plain) = plain {
+            assert!(!plain.contains("phonetic: \n"), "{plain}");
+        }
     }
 
     #[test]

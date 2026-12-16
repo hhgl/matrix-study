@@ -1,11 +1,35 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { mount } from "@vue/test-utils";
 import ReadingPanel, { type ReadingState } from "./ReadingPanel.vue";
+import { stopSpeaking } from "../lib/speech";
+
+class FakeUtterance {
+  text: string;
+  lang = "";
+  rate = 0;
+  onend: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  constructor(text: string) {
+    this.text = text;
+  }
+}
+
+function fakeSynth() {
+  const synth = { speak: vi.fn(), cancel: vi.fn(), speaking: false };
+  vi.stubGlobal("SpeechSynthesisUtterance", FakeUtterance);
+  vi.stubGlobal("speechSynthesis", synth);
+  return synth;
+}
+
+afterEach(() => {
+  stopSpeaking();
+  vi.unstubAllGlobals();
+});
 
 const READING = {
   structure: ["主干：We propose [X]", "in which 从句修饰 X", "based on 分词短语修饰 the Transformer"],
   words: [
-    { w: "Transformer", pos: "term", meaning: "一种只靠注意力的网络结构" },
+    { w: "Transformer", pos: "term", meaning: "一种只靠注意力的网络结构", phonetic: "/trænsˈfɔːmə/" },
     { w: "hedge", pos: "v.", meaning: "规避" },
   ],
   translation: "我们提出 X，其中 Y。",
@@ -71,6 +95,19 @@ describe("ReadingPanel", () => {
     expect(writing).toContain("先结论后展开");
     expect(writing).toContain("We propose X, in which Y");
     expect(writing).toContain("We propose a light encoder, in which attention is sparse.");
+  });
+
+  it("shows each word's phonetic and lets the reader hear it", async () => {
+    const synth = fakeSynth();
+    const sentence = "We propose the Transformer, in which we hedge the cost.";
+    const w = mount(ReadingPanel, { props: { sentence, page: 3, state: READY } });
+    const words = w.findAll('[data-role="reading-word"]');
+    expect(words[0].find('[data-role="reading-phonetic"]').text()).toBe("/trænsˈfɔːmə/");
+    // A word without a phonetic simply shows none, and still offers the speaker.
+    expect(words[1].find('[data-role="reading-phonetic"]').exists()).toBe(false);
+    await words[0].find('[data-role="speak-button"]').trigger("click");
+    expect(synth.speak).toHaveBeenCalledTimes(1);
+    expect((synth.speak.mock.calls[0][0] as FakeUtterance).text).toBe("Transformer");
   });
 
   it("goes back to the paper on request and says so when the reading has not started", async () => {

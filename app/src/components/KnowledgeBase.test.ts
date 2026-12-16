@@ -128,6 +128,32 @@ describe("KnowledgeBase", () => {
     expect(groups[0].findAll('[data-action="open-card"]').map((b) => b.text())).toEqual(["We propose a hybrid controller."]);
   });
 
+  it("shows a word's phonetic in its group header, and lets the reader hear it", async () => {
+    const synth = { speak: vi.fn(), cancel: vi.fn(), speaking: false };
+    class FakeUtterance {
+      text: string;
+      lang = "";
+      rate = 0;
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(text: string) {
+        this.text = text;
+      }
+    }
+    vi.stubGlobal("SpeechSynthesisUtterance", FakeUtterance);
+    vi.stubGlobal("speechSynthesis", synth);
+    const voiced = card(1, "paper", 3, "We propose a hybrid controller.", "我们提出一种混合控制器", "We propose X", ["hybrid"]);
+    voiced.reading.words[0].phonetic = "/ˈhaɪbrɪd/";
+    const { w } = mountKb([voiced]);
+    await flushPromises();
+    await w.find('[data-action="kb-view-words"]').trigger("click");
+    const group = w.find('[data-role="word-group"]');
+    expect(group.find('[data-role="word-phonetic"]').text()).toBe("/ˈhaɪbrɪd/");
+    await group.find('[data-role="speak-button"]').trigger("click");
+    expect(synth.speak).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
+  });
+
   it("narrows to the open paper and searches on Enter", async () => {
     const { w, fake, store } = mountKb();
     await flushPromises();

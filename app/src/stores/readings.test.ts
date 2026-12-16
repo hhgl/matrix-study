@@ -67,6 +67,17 @@ describe("readings index", () => {
     expect(patternKey(" We\npropose  X ")).toBe("we propose x");
   });
 
+  it("keeps the first phonetic a word got, and leaves words nobody voiced empty", () => {
+    const a = card(1, "p1", 3, "A.", "", [["hedge", "v.", "规避"]]);
+    a.reading.words[0].phonetic = "/hɛdʒ/";
+    const b = card(2, "p2", 4, "B.", "", [["Hedge", "n.", "树篱"]]);
+    b.reading.words[0].phonetic = "/hɛdʒ/";
+    const c = card(3, "p2", 5, "C.", "", [["coup", "n.", "政变"]]);
+    const groups = groupWords([a, b, c]);
+    expect(groups.find((g) => g.word === "hedge")?.phonetic).toBe("/hɛdʒ/");
+    expect(groups.find((g) => g.word === "coup")?.phonetic).toBe("");
+  });
+
   it("groups words across cards with unique meanings and no duplicate cards", () => {
     const two = card(4, "p1", 1, "Hybrid again.", "", [["Hybrid", "adj.", "混合的"], ["hybrid ", "term", "混合"]]);
     const groups = groupWords([...sample(), two]);

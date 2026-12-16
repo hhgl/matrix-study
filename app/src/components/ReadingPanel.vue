@@ -4,6 +4,7 @@
 import { computed } from "vue";
 import type { CloseReading } from "../api";
 import { markTerms } from "../lib/sentence";
+import SpeakButton from "./SpeakButton.vue";
 
 /** 精读 of the passage the reader picked, owned by the parent. */
 export interface ReadingState {
@@ -106,6 +107,8 @@ const isTerm = (pos: string) => pos.trim().toLowerCase() === "term";
           <ul v-if="reading.words.length" class="words">
             <li v-for="word in reading.words" :key="word.w" class="word" data-role="reading-word">
               <strong>{{ word.w }}</strong>
+              <SpeakButton :text="word.w" />
+              <span v-if="word.phonetic" class="phonetic" data-role="reading-phonetic">{{ word.phonetic }}</span>
               <span v-if="word.pos" class="pos" :class="{ term: isTerm(word.pos) }">{{ isTerm(word.pos) ? "术语" : word.pos }}</span>
               <span class="meaning">{{ word.meaning }}</span>
             </li>
@@ -283,6 +286,11 @@ const isTerm = (pos: string) => pos.trim().toLowerCase() === "term";
   border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--bg-elev);
+}
+.phonetic {
+  color: var(--fg-dim);
+  font-size: 12px;
+  white-space: nowrap;
 }
 .word strong {
   font-size: 14px;

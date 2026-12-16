@@ -2232,11 +2232,15 @@ pub async fn close_read_text(
 
 /// 英语学习知识库：精读卡片，最新的在前。`course_id` 只看一篇，`query` 全文检索。
 #[tauri::command]
-pub fn list_readings(
+pub async fn list_readings(
     state: tauri::State<'_, AppState>,
     course_id: Option<String>,
     query: Option<String>,
 ) -> Result<Vec<crate::reading::ReadingCard>, String> {
+    // 老卡片缺的音标先补齐（新卡片优先，一次最多一批）；补不到不影响列表。
+    if let Err(err) = state.backfill_reading_phonetics().await {
+        eprintln!("[phonetics] backfill failed: {err}");
+    }
     state.open_store()?.list_readings(course_id.as_deref(), query.as_deref())
 }
 
