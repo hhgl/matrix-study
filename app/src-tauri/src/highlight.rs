@@ -8,7 +8,17 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_TEXT_CHARS: usize = 4000;
 pub const MAX_NOTE_CHARS: usize = 2000;
-pub const COLORS: [&str; 4] = ["yellow", "green", "blue", "pink"];
+/// The colours the selection popover offers, in its order (warm to cool; the
+/// default stays yellow).
+pub const COLORS: [&str; 7] = [
+    "red",
+    "orange",
+    "yellow",
+    "green",
+    "blue",
+    "purple",
+    "pink",
+];
 
 /// Normalized rectangle: 0.0–1.0 relative to the page box.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -225,6 +235,16 @@ mod tests {
         .unwrap();
         assert!((h.rect.width - 0.2).abs() < 1e-9);
         assert!((h.rect.height - 0.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn accepts_every_colour_the_selection_popover_offers() {
+        for color in COLORS {
+            let h = new_highlight("demo", 1, None, "x", rect(0.1, 0.1, 0.2, 0.1), color, 1)
+                .unwrap();
+            assert_eq!(h.color, color);
+        }
+        assert_eq!(COLORS.len(), 7);
     }
 
     #[test]

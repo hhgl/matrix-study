@@ -26,7 +26,8 @@ export interface AnnotationState {
   explanation: string;
 }
 import { expandToSentence, sentenceContext } from "../lib/sentence";
-import type { TextAction } from "../lib/paperPrompts";
+import SelectionPopover from "./SelectionPopover.vue";
+import type { HighlightColor } from "../lib/highlightColors";
 import { fitScale } from "../lib/pdfFit";
 import { scaleBox, type Box } from "../lib/pdfBox";
 import { translateDocument } from "../api";
@@ -66,7 +67,18 @@ const emit = defineEmits<{
   (e: "section-page", page: number): void;
   (e: "select", rect: Rect): void;
   (e: "selectCancel"): void;
-  (e: "textAction", payload: { action: TextAction; text: string }): void;
+  /** A question typed into the popover: answered in the chat, filed on the passage. */
+  (
+    e: "ask",
+    payload: {
+      text: string;
+      rect: { x: number; y: number; width: number; height: number };
+      question: string;
+      color: HighlightColor;
+    },
+  ): void;
+  /** 精读: answered in its own tab; the text is all the parent needs. */
+  (e: "reading", payload: { text: string }): void;
   (e: "textSelect", payload: { text: string; flipped: boolean; rect: { x: number; y: number; width: number; height: number } }): void;
   (
     e: "note",
@@ -74,11 +86,9 @@ const emit = defineEmits<{
       text: string;
       rect: { x: number; y: number; width: number; height: number };
       note: string;
+      /** Picked in the popover; the margin card's own box leaves it to the parent. */
+      color?: HighlightColor;
     },
-  ): void;
-  (
-    e: "highlight",
-    payload: { text: string; rect: { x: number; y: number; width: number; height: number } },
   ): void;
 }>();
 
@@ -672,17 +682,18 @@ function onTextMouseUp() {
   }
   const rect = range.getBoundingClientRect();
   const layerRect = el.getBoundingClientRect();
-  const BAR_HEIGHT = 30;
-  const below = rect.bottom - layerRect.top + BAR_HEIGHT;
+  const below = rect.bottom - layerRect.top + POPOVER_HEIGHT;
   // Near the bottom of the page the bar would be clipped: put it above instead.
   const flipped = below > layerRect.height;
   const layerW = layerRect.width || 1;
   const layerH = layerRect.height || 1;
   textSel.value = {
     text: text.slice(0, 800),
-    left: Math.max(0, rect.left - layerRect.left),
+    // Kept inside the page: the popover is wider than a button row and would
+    // otherwise hang off the right edge of a narrow page.
+    left: Math.max(0, Math.min(rect.left - layerRect.left, layerW - POPOVER_WIDTH)),
     top: flipped
-      ? Math.max(0, rect.top - layerRect.top - BAR_HEIGHT - 4)
+      ? Math.max(0, rect.top - layerRect.top - POPOVER_HEIGHT - 4)
       : Math.max(0, rect.bottom - layerRect.top + 4),
     flipped,
     rect: {
@@ -721,29 +732,40 @@ function clearTextSelection() {
   actionsVisible.value = false;
 }
 
-function saveHighlightFromSelection() {
+// The popover under a picked passage. Translation and explanation are comments
+// in the margin strip (Word-style), never buttons here; what it offers is a
+// question for the chat, a note, and the colour both are filed under.
+const POPOVER_WIDTH = 440;
+const POPOVER_HEIGHT = 80;
+
+function onPopoverAsk(payload: { question: string; color: HighlightColor }) {
   const sel = textSel.value;
   if (!sel) return;
-  emit("highlight", { text: sel.text, rect: sel.rect });
-  textSel.value = null;
-  textSelPage.value = null;
+  emit("ask", { text: sel.text, rect: sel.rect, ...payload });
+  dismissSelection();
+}
+
+function onPopoverNote(payload: { note: string; color: HighlightColor }) {
+  const sel = textSel.value;
+  if (!sel) return;
+  emit("note", { text: sel.text, rect: sel.rect, ...payload });
+  dismissSelection();
+}
+
+// 精读 is answered in its own tab, which hides the page: the anchor is kept so
+// the strip still marks the sentence when the reader comes back.
+function openReading() {
+  const sel = textSel.value;
+  if (!sel) return;
+  emit("reading", { text: sel.text });
   actionsVisible.value = false;
   window.getSelection()?.removeAllRanges();
 }
 
-// Translation and explanation are comments in the margin strip (Word-style),
-// never bar buttons; only 追问 and 精读 leave the viewer. 精读 is answered in
-// its own tab, which hides the page: the anchor is kept so the strip still
-// marks the sentence when the reader comes back.
-function textAction(action: TextAction) {
-  const sel = textSel.value;
-  if (!sel) return;
-  emit("textAction", { action, text: sel.text });
-  // 追问 drafts a chat message and the selection can go.
-  if (action !== "reading") {
-    textSel.value = null;
-    textSelPage.value = null;
-  }
+/** The passage is filed: its popover and mark go with the browser selection. */
+function dismissSelection() {
+  textSel.value = null;
+  textSelPage.value = null;
   actionsVisible.value = false;
   window.getSelection()?.removeAllRanges();
 }
@@ -1300,17 +1322,15 @@ onBeforeUnmount(() => {
               height: `${markBox.height}px`,
             }"
           />
-          <div
+          <SelectionPopover
             v-if="textSel && actionsVisible"
-            class="text-actions"
-            data-test="text-actions"
+            :paper="paper"
             :style="{ left: `${textSel.left}px`, top: `${textSel.top}px` }"
-          >
-            <button data-action="text-ask" @mousedown.prevent @click="textAction('ask')">追问</button>
-            <button v-if="paper" data-action="text-reading" @mousedown.prevent @click="textAction('reading')">精读</button>
-            <button data-action="text-highlight" @mousedown.prevent @click="saveHighlightFromSelection">高亮</button>
-            <button data-action="text-clear" @mousedown.prevent @click="clearTextSelection">✕</button>
-          </div>
+            @ask="onPopoverAsk"
+            @note="onPopoverNote"
+            @reading="openReading"
+            @clear="clearTextSelection"
+          />
           <div
             v-if="selectionMode"
             ref="selectOverlayRef"
@@ -1579,6 +1599,15 @@ canvas {
 .hl-pink {
   background: rgba(255, 160, 200, 0.4);
 }
+.hl-red {
+  background: rgba(242, 109, 109, 0.4);
+}
+.hl-orange {
+  background: rgba(247, 178, 103, 0.45);
+}
+.hl-purple {
+  background: rgba(168, 112, 224, 0.4);
+}
 /* The text layer is `inset: 0` of the page box (official viewer CSS), so it is
    as tall as the page. Its geometry never changes. */
 .textLayer {
@@ -1843,29 +1872,6 @@ canvas {
   mix-blend-mode: multiply;
 }
 
-.text-actions {
-  position: absolute;
-  z-index: 8;
-  display: flex;
-  gap: 2px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 2px;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
-}
-.text-actions button {
-  background: transparent;
-  color: var(--fg);
-  border: none;
-  border-radius: 4px;
-  padding: 3px 8px;
-  font-size: 12px;
-  cursor: pointer;
-}
-.text-actions button:hover {
-  background: var(--bg-hover);
-}
 .select-layer {
   position: absolute;
   inset: 0;

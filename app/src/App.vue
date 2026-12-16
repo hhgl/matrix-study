@@ -44,7 +44,8 @@ import { applyColorTheme, readColorTheme } from "./lib/colorTheme";
 import SubtitlePanel from "./components/SubtitlePanel.vue";
 import { loadTranscriptLines, type SubtitleLine } from "./api";
 import { subtitleRowHeight } from "./lib/subtitles";
-import { textActionPrompt, type TextAction } from "./lib/paperPrompts";
+import { askPrompt } from "./lib/paperPrompts";
+import { DEFAULT_HIGHLIGHT_COLOR, type HighlightColor } from "./lib/highlightColors";
 import { withWatchdog, READING_WATCHDOG_MS } from "./lib/watchdog";
 import type { Section, SectionLocation } from "./lib/segmentQuery";
 import { nearestVideoLocation } from "./lib/segmentQuery";
@@ -671,6 +672,7 @@ async function saveSelectionHighlight(
   payload: { text: string; rect: { x: number; y: number; width: number; height: number } },
   note = "",
   question = "",
+  color: HighlightColor = DEFAULT_HIGHLIGHT_COLOR,
 ) {
   const courseId = courses.active?.id;
   if (!courseId) return null;
@@ -681,7 +683,7 @@ async function saveSelectionHighlight(
     text: payload.text,
     rect: payload.rect,
     section: sectionForPage(page),
-    color: "yellow",
+    color,
     note,
     question,
     ...currentAnnotation(),
@@ -696,16 +698,10 @@ async function saveSelectionHighlight(
   return record;
 }
 
-async function onPdfHighlight(payload: { text: string; rect: { x: number; y: number; width: number; height: number } }) {
-  await saveSelectionHighlight(payload);
-}
+type PickedPassage = { text: string; rect: { x: number; y: number; width: number; height: number } };
 
 /** Personal note typed into the margin card: create the highlight if needed. */
-async function onPdfNote(payload: {
-  text: string;
-  rect: { x: number; y: number; width: number; height: number };
-  note: string;
-}) {
+async function onPdfNote(payload: PickedPassage & { note: string; color?: HighlightColor }) {
   if (activeHighlightId.value) {
     // Submit the note together with the annotation shown above the input box.
     await highlights.setNote(activeHighlightId.value, payload.note);
@@ -719,7 +715,7 @@ async function onPdfNote(payload: {
     return;
   }
   const selection = activeSelection.value ?? { text: payload.text, rect: payload.rect };
-  await saveSelectionHighlight(selection, payload.note);
+  await saveSelectionHighlight(selection, payload.note, "", payload.color);
 }
 
 function onHighlightJump(page: number, section?: string) {
@@ -1089,14 +1085,23 @@ function askAboutDerivation(derivation: Derivation) {
 
 // Selecting text inside the PDF opens a small bar (解释/翻译/追问): we just
 // prefill the chat input, so the user can edit before sending.
-function onPdfTextAction(payload: { action: TextAction; text: string }) {
-  if (payload.action === "reading") {
-    void closeReadSelection(payload.text);
-    return;
-  }
-  const prompt = textActionPrompt(payload.action, payload.text, Math.max(1, linkage.pdfPage));
+/** 精读 from the popover: studied in its own tab. */
+function onPdfReading(payload: { text: string }) {
+  void closeReadSelection(payload.text);
+}
+
+/**
+ * A question typed into the selection popover: filed on the passage in its
+ * colour, then answered in the chat with the passage quoted.
+ */
+async function onPdfAsk(payload: PickedPassage & { question: string; color: HighlightColor }) {
+  const prompt = askPrompt(payload.text, Math.max(1, linkage.pdfPage), payload.question);
   if (!prompt) return;
-  chat.setDraft(prompt);
+  await saveSelectionHighlight({ text: payload.text, rect: payload.rect }, "", payload.question, payload.color);
+  // The chat drops a second question while an answer is still streaming:
+  // then the question waits in the composer instead of vanishing.
+  if (chat.streaming) chat.setDraft(prompt);
+  else await chat.send(prompt);
 }
 
 function toggleSelectionMode() {
@@ -2054,8 +2059,8 @@ async function reloadLlm() {
             @section-page="onPaperHeadingPage"
             @select="onPdfSelect"
             @select-cancel="onPdfSelectCancel"
-            @text-action="onPdfTextAction"
-            @highlight="onPdfHighlight"
+            @reading="onPdfReading"
+            @ask="onPdfAsk"
             @text-select="onPdfTextSelect"
             :highlights="pageHighlights"
             :annotation="selectionAnnotation"

@@ -247,8 +247,8 @@ describe("PdfViewer 精读 toolbar", () => {
     expect(reading.exists()).toBe(true);
     await reading.trigger("click");
     // a partial-line selection is widened to the sentence before it is annotated
-    expect(w.emitted("textAction")?.[0]).toEqual([
-      { action: "reading", text: "We propose a new simple architecture, the Transformer, based solely on attention." },
+    expect(w.emitted("reading")?.[0]).toEqual([
+      { text: "We propose a new simple architecture, the Transformer, based solely on attention." },
     ]);
     // the reading is answered in the 精读 tab, so the margin never opens for it;
     // the anchor stays so the strip still marks the sentence when the reader returns
@@ -342,18 +342,47 @@ describe("PdfViewer margin note strip", () => {
     expect(w.find('[data-role="selection-mark"]').exists()).toBe(true);
   });
 
-  it("offers only 追问 / 精读 / 高亮 / ✕ — the translation lives in the strip alone", async () => {
+  it("asks the chat about the picked passage in the chosen colour, then lets the selection go", async () => {
     const w = await mountWithSelection();
-    const labels = w.findAll('[data-action^="text-"]').map((b) => b.text());
-    expect(labels).toEqual(["追问", "精读", "高亮", "✕"]);
+    const popover = w.find('[data-test="text-actions"]');
+    expect(popover.find('[data-role="popover-input"]').exists()).toBe(true);
+    // the old button row is gone: a question is typed, never drafted as a button
+    expect(w.findAll('[data-action^="text-"]').map((b) => b.attributes("data-action")).sort())
+      .toEqual(["text-clear", "text-reading"]);
+
+    await popover.find('[data-color="green"]').trigger("click");
+    await popover.find('[data-role="popover-input"]').setValue("why solely attention?");
+    await popover.find('[data-action="popover-send"]').trigger("click");
+
+    expect(w.emitted("ask")?.[0]).toEqual([
+      {
+        text: "We propose a new simple architecture, the Transformer, based solely on attention.",
+        question: "why solely attention?",
+        color: "green",
+        rect: { x: expect.any(Number), y: expect.any(Number), width: expect.any(Number), height: expect.any(Number) },
+      },
+    ]);
+    expect(w.emitted("note")).toBeUndefined();
+    // filed: the popover and the selection mark are gone
+    expect(w.find('[data-test="text-actions"]').exists()).toBe(false);
+    expect(w.find('[data-role="selection-mark"]').exists()).toBe(false);
   });
 
-  it("still hands 追问 to the chat", async () => {
+  it("keeps a note on the picked passage (an empty one is a plain highlight)", async () => {
     const w = await mountWithSelection();
-    await w.find('[data-action="text-ask"]').trigger("click");
-    expect(w.emitted("textAction")?.[0]).toEqual([
-      { action: "ask", text: "We propose a new simple architecture, the Transformer, based solely on attention." },
+    await w.find('[data-action="mode-note"]').trigger("click");
+    await w.find('[data-role="popover-input"]').setValue("compare with §3");
+    await w.find('[data-action="popover-send"]').trigger("click");
+    expect(w.emitted("note")?.[0]).toEqual([
+      {
+        text: "We propose a new simple architecture, the Transformer, based solely on attention.",
+        note: "compare with §3",
+        color: "yellow",
+        rect: { x: expect.any(Number), y: expect.any(Number), width: expect.any(Number), height: expect.any(Number) },
+      },
     ]);
+    expect(w.emitted("ask")).toBeUndefined();
+    expect(w.find('[data-test="text-actions"]').exists()).toBe(false);
   });
 
   it("shows the strip while the translation is loading", async () => {
