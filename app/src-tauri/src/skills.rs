@@ -1061,7 +1061,20 @@ pub fn load_digest(app_data: &Path, home: &Path, id: &str, query: &LoadQuery) ->
         let rel = normalize_rel(rel);
         let declared = manifest.on_demand.iter().any(|d| normalize_rel(&d.path) == rel);
         if !declared {
-            return Err(format!("技能「{}」没有声明按需文件「{rel}」", entry.id));
+            let available: Vec<String> = manifest
+                .on_demand
+                .iter()
+                .map(|d| normalize_rel(&d.path))
+                .collect();
+            return Err(format!(
+                "技能「{}」没有声明按需文件「{rel}」。可用的按需文件：{}；always_load 的文件已随技能加载，不需要再传。",
+                entry.id,
+                if available.is_empty() {
+                    "（无）".to_string()
+                } else {
+                    available.join("、")
+                }
+            ));
         }
         paths.push(rel);
     }

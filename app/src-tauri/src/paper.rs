@@ -398,25 +398,65 @@ fn strip_tags(html: &str) -> String {
     decode_entities(&out)
 }
 
-/// Splits a heading like `2.1 Model architecture` into (`2.1`, `Model architecture`).
+/// Splits a heading like `2.1 Model architecture`, `IV World model-based control`
+/// or `V-C Closed loop experiments` into (`2.1`, ...), (`IV`, ...), (`V-C`, ...).
 pub fn split_number(title: &str) -> (String, String) {
-    let mut number = String::new();
+    let title = title.trim();
+    let mut numeric = String::new();
     for ch in title.chars() {
         if ch.is_ascii_digit() || ch == '.' || ch == '-' {
-            number.push(ch);
+            numeric.push(ch);
         } else {
             break;
         }
     }
-    let number = number.trim_end_matches(['.', '-']).to_string();
-    let rest = title[number.len().min(title.len())..]
-        .trim_start_matches(['.', '-', ' '])
-        .to_string();
-    if number.is_empty() {
-        (String::new(), title.trim().to_string())
-    } else {
-        (number, rest)
+    let numeric = numeric.trim_end_matches(['.', '-']).to_string();
+    if !numeric.is_empty() && title.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+        // `numeric` is an ASCII prefix, so its byte length is the byte offset in `title`.
+        let rest = title[numeric.len().min(title.len())..]
+            .trim_start_matches(['.', '-', ' '])
+            .to_string();
+        return (numeric, rest);
     }
+    // Roman-numeral sections (`IV`, `IV-A`, `VI-B`), written uppercase like
+    // arXiv HTML headings do. A token only counts when followed by a boundary
+    // so ordinary words such as `Introduction` or `Model` are never split.
+    let token: String = title.chars().take_while(|c| c.is_ascii_uppercase()).collect();
+    let is_roman = !token.is_empty()
+        && token.len() <= 8
+        && token.chars().all(|c| matches!(c, 'I' | 'V' | 'X' | 'L' | 'C' | 'D' | 'M'));
+    if is_roman {
+        let after = &title[token.len()..];
+        let mut chars = after.chars();
+        let Some(sep) = chars.next() else {
+            return (token, String::new());
+        };
+        if !matches!(sep, ' ' | '.' | ':' | '：' | '—' | '-') {
+            return (String::new(), title.to_string());
+        }
+        let mut number = token;
+        let mut rest: String = chars.collect();
+        if sep == '-' {
+            if let Some(c) = rest.chars().next() {
+                if c.is_ascii_uppercase() {
+                    let boundary = rest[c.len_utf8()..].chars().next();
+                    if boundary.is_none()
+                        || matches!(
+                            boundary,
+                            Some(' ') | Some('.') | Some(':') | Some('：') | Some('—') | Some('-')
+                        )
+                    {
+                        number.push('-');
+                        number.push(c);
+                        rest = rest[c.len_utf8()..].to_string();
+                    }
+                }
+            }
+        }
+        let rest = rest.trim_start_matches(['.', '-', ' ', ':']).to_string();
+        return (number, rest);
+    }
+    (String::new(), title.to_string())
 }
 
 /// Section list from the HTML rendering, with the abstract first.
@@ -743,9 +783,21 @@ pub fn read_sections(dir: &Path) -> Vec<SectionText> {
     let Ok(raw) = std::fs::read_to_string(dir.join(TEXT_FILE)) else {
         return Vec::new();
     };
-    serde_json::from_str::<PaperText>(&raw)
+    let mut sections = serde_json::from_str::<PaperText>(&raw)
         .map(|text| text.sections)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    for section in &mut sections {
+        if section.number.is_empty() {
+            let (number, title) = split_number(&section.title);
+            if !number.is_empty() {
+                section.number = number;
+                if !title.is_empty() {
+                    section.title = title;
+                }
+            }
+        }
+    }
+    sections
 }
 
 /// One-shot overview of a paper, cached in SQLite.
@@ -2135,6 +2187,54 @@ mod tests {
         assert!(chunks[0].text.starts_with("3.2 Scaling"));
         // Chunks respect the upper bound (plus the label line).
         assert!(chunks.iter().all(|c| c.text.len() < CHUNK_MAX_CHARS + 80));
+    }
+
+    #[test]
+    fn split_number_reads_roman_and_alpha_section_numbers() {
+        assert_eq!(
+            split_number("IV World model-based control"),
+            ("IV".to_string(), "World model-based control".to_string())
+        );
+        assert_eq!(
+            split_number("IV-C Planning and Control"),
+            ("IV-C".to_string(), "Planning and Control".to_string())
+        );
+        assert_eq!(
+            split_number("V-C Closed loop experiments"),
+            ("V-C".to_string(), "Closed loop experiments".to_string())
+        );
+        assert_eq!(
+            split_number("VI-B Open-loop evaluation"),
+            ("VI-B".to_string(), "Open-loop evaluation".to_string())
+        );
+        assert_eq!(split_number("Abstract"), (String::new(), "Abstract".to_string()));
+        assert_eq!(split_number("Introduction"), (String::new(), "Introduction".to_string()));
+        assert_eq!(split_number("Model"), (String::new(), "Model".to_string()));
+        assert_eq!(split_number("IEEE access"), (String::new(), "IEEE access".to_string()));
+        assert_eq!(split_number("2.1 Model"), ("2.1".to_string(), "Model".to_string()));
+        assert_eq!(split_number("X. Conclusion"), ("X".to_string(), "Conclusion".to_string()));
+    }
+
+    #[test]
+    fn read_sections_backfills_clause_numbers_for_existing_papers() {
+        let dir = tempfile::tempdir().unwrap();
+        let sections = vec![
+            serde_json::json!({"number": "", "title": "Abstract", "text": "abs", "page": 1}),
+            serde_json::json!({"number": "", "title": "IV World model-based control", "text": "long", "page": 3}),
+            serde_json::json!({"number": "", "title": "V-C Closed loop experiments", "text": "loop", "page": 7}),
+        ];
+        std::fs::write(
+            dir.path().join(TEXT_FILE),
+            serde_json::json!({"sections": sections}).to_string(),
+        )
+        .unwrap();
+        let read = read_sections(dir.path());
+        assert_eq!(read[0].number, "");
+        assert_eq!(read[0].title, "Abstract");
+        assert_eq!(read[1].number, "IV");
+        assert_eq!(read[1].title, "World model-based control");
+        assert_eq!(read[2].number, "V-C");
+        assert_eq!(read[2].title, "Closed loop experiments");
     }
 
     #[test]

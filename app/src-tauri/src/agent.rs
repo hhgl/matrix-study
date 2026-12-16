@@ -17,7 +17,7 @@ use crate::research::{
 use crate::{llm, paper, retrieval, service::AppState, skills, spec};
 
 /// Tool rounds before the model is told to answer without tools.
-pub(crate) const MAX_STEPS: usize = 8;
+pub(crate) const MAX_STEPS: usize = 12;
 /// Skill text (system prompt + later `load_skill` calls) shared by one request.
 pub(crate) const MAX_SKILL_TOTAL_CHARS: usize = 32_000;
 const PASSAGE_CHARS: usize = 900;
@@ -124,7 +124,7 @@ impl<'a> Toolbox<'a> {
     fn load_skill(&mut self, input: &Value) -> Result<(String, String), String> {
         let wanted = input["id"].as_str().unwrap_or("").trim();
         if wanted.is_empty() {
-            return Err("缺少技能 id。".into());
+            return Err("缺少技能 id。请在 id 参数里传入 list_skills 返回的技能 id。".into());
         }
         let catalog = self.state.skills_catalog();
         let Some(entry) = catalog.skills.iter().find(|skill| {
@@ -142,6 +142,7 @@ impl<'a> Toolbox<'a> {
         let on_demand = skill_refs(input);
         let mut parts: Vec<String> = Vec::new();
         let mut summary = String::new();
+        let mut newly_loaded = false;
         if let Some(text) = self.loaded_skills.get(&id).cloned() {
             if on_demand.is_empty() {
                 return Ok((text, format!("{id} 已加载过")));
@@ -149,6 +150,10 @@ impl<'a> Toolbox<'a> {
         } else {
             let digest = self.state.skills_load(&id, &skills::LoadQuery::default())?;
             let mut text = digest.text;
+            for file in &digest.files {
+                let rel = skills::normalize_rel(&file.path);
+                self.loaded_refs.insert(format!("{id}::{rel}"));
+            }
             if !digest.on_demand.is_empty() {
                 text.push_str(&on_demand_list(&digest.on_demand));
             }
@@ -161,6 +166,7 @@ impl<'a> Toolbox<'a> {
             self.loaded_skills.insert(id.clone(), text.clone());
             summary = format!("已加载技能 {id}（{chars} 字，{} 个文件）", digest.files.len());
             parts.push(text);
+            newly_loaded = true;
         }
         if !on_demand.is_empty() {
             let fresh: Vec<String> = on_demand
@@ -168,8 +174,18 @@ impl<'a> Toolbox<'a> {
                 .filter(|rel| !self.loaded_refs.contains(&format!("{id}::{rel}")))
                 .cloned()
                 .collect();
+            let skipped = on_demand.len() - fresh.len();
             if fresh.is_empty() {
-                return Ok((parts.join("\n"), format!("{id} 的按需文件已加载过")));
+                if newly_loaded {
+                    return Ok((parts.join("\n"), summary));
+                }
+                return Ok((
+                    format!(
+                        "技能 {id} 已加载；{} 已随技能加载过（或已加载过），无需重复加载。",
+                        on_demand.join("、")
+                    ),
+                    format!("{id} 的按需文件已加载过"),
+                ));
             }
             let query = skills::LoadQuery { on_demand: fresh.clone(), ..Default::default() };
             let digest = self.state.skills_load(&id, &query)?;
@@ -191,7 +207,11 @@ impl<'a> Toolbox<'a> {
             if added == 0 {
                 return Err(format!("技能 {id} 没有可加载的按需文件：{}", fresh.join("、")));
             }
-            return Ok((parts.join("\n"), format!("已加载技能 {id} 的 {added} 个按需文件")));
+            let mut summary = format!("已加载技能 {id} 的 {added} 个按需文件");
+            if skipped > 0 {
+                summary.push_str(&format!("（另有 {skipped} 个已随技能加载，已跳过）"));
+            }
+            return Ok((parts.join("\n"), summary));
         }
         Ok((parts.remove(0), summary))
     }
@@ -344,34 +364,28 @@ impl<'a> Toolbox<'a> {
             return Err(format!("没有来源 {label}。"));
         };
         let wanted = section.trim_start_matches('§').trim().to_lowercase();
-        let source = &mut self.sources[si];
+        let offset = input["offset"].as_u64().unwrap_or(0) as usize;
+        let source = &self.sources[si];
         let paper_section = source
             .sections
             .iter()
-            .find(|item| item.number.eq_ignore_ascii_case(&wanted))
-            .or_else(|| {
-                source
-                    .sections
-                    .iter()
-                    .find(|item| item.title.to_lowercase().contains(&wanted))
-            })
+            .find(|item| section_matches(item, &wanted))
+            .filter(|item| !item.text.trim().is_empty())
             .map(|item| {
-                (
-                    item.number.clone(),
-                    item.title.clone(),
-                    Some(item.page),
-                    item.text.clone(),
-                )
+                let (number, title) = section_label(item);
+                (number, title, Some(item.page), item.text.clone())
             });
         let (number, title, page, text) = if let Some(found) = paper_section {
             found
         } else {
             let mut text = String::new();
             let mut page = None;
+            let mut found = None;
             for chunk in &source.chunks {
                 let Some(chunk_section) = chunk.section.as_deref() else { continue };
-                let chunk_section = chunk_section.to_lowercase();
-                if chunk_section == wanted || chunk_section.contains(&wanted) {
+                let clean = chunk_section.trim_start_matches('§').trim();
+                if clean.eq_ignore_ascii_case(&wanted) {
+                    found = Some(clean.to_string());
                     if page.is_none() {
                         page = chunk.pdf_page;
                     }
@@ -379,17 +393,50 @@ impl<'a> Toolbox<'a> {
                     text.push_str("\n\n");
                 }
             }
-            if text.trim().is_empty() {
+            if found.is_none() {
+                let mut available: Vec<String> = Vec::new();
+                if !source.sections.is_empty() {
+                    for item in source.sections.iter().take(40) {
+                        let (number, title) = section_label(item);
+                        if title.is_empty() {
+                            available.push(format!("§{number}"));
+                        } else {
+                            available.push(format!("§{number} {title}"));
+                        }
+                    }
+                } else {
+                    let mut seen = HashSet::new();
+                    for chunk in &source.chunks {
+                        if let Some(value) = &chunk.section {
+                            if seen.insert(value.clone()) {
+                                available.push(format!("§{value}"));
+                            }
+                            if available.len() >= 40 {
+                                break;
+                            }
+                        }
+                    }
+                }
                 return Err(format!(
-                    "{} 中没有找到章节 {section}，请用 paper_outline 查看章节号。",
-                    source.label
+                    "{} 中没有章节「{section}」。可用章节：{}。请用 paper_outline 查看完整目录。",
+                    source.label,
+                    if available.is_empty() {
+                        "（无章节号，请改用 search_passages）".to_string()
+                    } else {
+                        available.join("、")
+                    }
                 ));
             }
-            (section.to_string(), String::new(), page, text)
+            (section.trim_start_matches('§').trim().to_string(), String::new(), page, text)
         };
-        let body: String = text.trim().chars().take(SECTION_CHARS).collect();
-        source.passages_read += 1;
-        let mut head = format!("[{} §{}", source.label, number);
+        let (body, total, shown) = section_window(&text, offset)
+            .map_err(|error| format!("{} §{}：{error}", source.label, number))?;
+        let end = offset + shown;
+        let source_label = source.label.clone();
+        let source_id = source.id.clone();
+        let source_title = source.title.clone();
+        self.sources[si].passages_read += 1;
+        let mut head = format!("[{source_label} §{number}");
         if let Some(page) = page {
             head.push_str(&format!(" p.{page}"));
         }
@@ -399,18 +446,29 @@ impl<'a> Toolbox<'a> {
             head.push_str(&title);
         }
         self.pool.push(ResearchSource {
-            label: source.label.clone(),
-            source_id: source.id.clone(),
-            title: source.title.clone(),
+            label: source_label,
+            source_id,
+            title: source_title,
             page,
             section: Some(number.clone()),
             excerpt: body.chars().take(300).collect(),
         });
-        let chars = body.chars().count();
-        Ok((
-            format!("{head}\n{body}"),
-            format!("读取 §{number}（{chars} 字）"),
-        ))
+        let mut out = format!("{head}\n{body}");
+        if end < total {
+            out.push_str(&format!(
+                "\n\n[本节共 {total} 字，已返回第 {}–{} 字，还剩 {} 字；续读请再次调用 read_section，传 offset={}]",
+                offset + 1,
+                end,
+                total - end,
+                end
+            ));
+        }
+        let summary = if end < total {
+            format!("读取 §{number}（第 {}–{} 字，共 {total} 字，未完整）", offset + 1, end)
+        } else {
+            format!("读取 §{number}（第 {}–{} 字，共 {total} 字）", offset + 1, end)
+        };
+        Ok((out, summary))
     }
 
     fn search_readings(&mut self, input: &Value) -> Result<(String, String), String> {
@@ -472,6 +530,57 @@ impl<'a> Toolbox<'a> {
     }
 }
 
+fn section_label(item: &paper::SectionText) -> (String, String) {
+    if item.number.is_empty() {
+        let (number, title) = paper::split_number(&item.title);
+        if number.is_empty() {
+            (String::new(), item.title.trim().to_string())
+        } else if title.is_empty() {
+            (number, item.title.trim().to_string())
+        } else {
+            (number, title)
+        }
+    } else {
+        (item.number.clone(), item.title.clone())
+    }
+}
+
+/// Matches a section by exact number or by exact/title-prefix (never by bare
+/// substring, so `V-C` cannot land on `IV-C` and `VI` cannot land on `V-A`).
+fn section_matches(item: &paper::SectionText, wanted: &str) -> bool {
+    let (number, title) = section_label(item);
+    if number.eq_ignore_ascii_case(wanted) {
+        return true;
+    }
+    let title = title.trim().to_lowercase();
+    if title == wanted {
+        return true;
+    }
+    let full = format!("{} {}", number, title).trim().to_lowercase();
+    if full == wanted {
+        return true;
+    }
+    if let Some(rest) = title.strip_prefix(wanted) {
+        if rest.chars().next().map(|c| !c.is_alphanumeric()).unwrap_or(true) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Cuts at most `SECTION_CHARS` characters starting at `offset`, returning the
+/// body, the total character count, and the returned character count.
+fn section_window(text: &str, offset: usize) -> Result<(String, usize, usize), String> {
+    let trimmed = text.trim();
+    let total = trimmed.chars().count();
+    if offset > 0 && offset >= total {
+        return Err(format!("offset={offset} 超出章节长度（共 {total} 字）"));
+    }
+    let body: String = trimmed.chars().skip(offset).take(SECTION_CHARS).collect();
+    let shown = body.chars().count();
+    Ok((body, total, shown))
+}
+
 fn input_hint(name: &str, input: &Value) -> String {
     match name {
         "load_skill" => {
@@ -489,11 +598,22 @@ fn input_hint(name: &str, input: &Value) -> String {
             .chars()
             .take(80)
             .collect(),
-        "read_section" => format!(
-            "{} §{}",
-            input["source"].as_str().unwrap_or(""),
-            input["section"].as_str().unwrap_or("")
-        ),
+        "read_section" => {
+            let offset = input["offset"].as_u64().unwrap_or(0);
+            if offset > 0 {
+                format!(
+                    "{} §{} offset={offset}",
+                    input["source"].as_str().unwrap_or(""),
+                    input["section"].as_str().unwrap_or("")
+                )
+            } else {
+                format!(
+                    "{} §{}",
+                    input["source"].as_str().unwrap_or(""),
+                    input["section"].as_str().unwrap_or("")
+                )
+            }
+        }
         _ => String::new(),
     }
 }
@@ -619,12 +739,13 @@ fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "read_section",
-            "description": "读取一篇文献某一章节的完整正文（最多约 6000 字）。请先用 paper_outline 查看章节号。",
+            "description": "读取一篇文献某一章节的正文（每次最多约 6000 字；未读完会提示，可用 offset 续读）。请先用 paper_outline 查看章节号与字数。",
             "input_schema": {
                 "type": "object",
                 "properties": {
                     "source": {"type": "string", "description": "来源标签，如 S1"},
-                    "section": {"type": "string", "description": "章节号，如 4.1"}
+                    "section": {"type": "string", "description": "章节号或章节标题，必须来自 paper_outline，如 V-C 或 4.1"},
+                    "offset": {"type": "integer", "minimum": 0, "description": "可选：从该章节正文的第 offset 个字符开始读取（默认 0），用于续读未读完的长章节"}
                 },
                 "required": ["source", "section"]
             }
@@ -870,9 +991,15 @@ pub(crate) async fn answer(
     let mut rounds = 0usize;
     loop {
         let allow_tools = rounds < MAX_STEPS;
+        let turn_note = if allow_tools {
+            ""
+        } else {
+            "\n\n工具调用轮数已用尽：本轮不能再调用工具。请直接基于已经读到的内容给出最终回答；未读到或不确定的部分如实说明，不要输出「等待一轮」「稍后再读」这类占位语。"
+        };
+        let turn_system = format!("{system}{turn_note}");
         let reply = llm::messages_with_tools(
             &endpoint,
-            &system,
+            &turn_system,
             &messages,
             if allow_tools { Some(&defs) } else { None },
             3000,
@@ -1016,6 +1143,60 @@ mod tests {
             vec!["references/c.md".to_string()]
         );
         assert!(skill_refs(&json!({"id": "x"})).is_empty());
+    }
+
+    #[test]
+    fn section_matches_never_lands_on_a_longer_clause() {
+        let section = |number: &str, title: &str| paper::SectionText {
+            number: number.into(),
+            title: title.into(),
+            text: "x".into(),
+            page: 1,
+        };
+        let sections = vec![
+            section("IV", "World model-based control"),
+            section("IV-C", "Planning and Control"),
+            section("V-A", "Simulation Environment"),
+            section("V-B", "World Model Predictions"),
+            section("V-C", "Closed loop experiments"),
+            section("VI", "Live Network Data Experiments"),
+        ];
+        for wanted in ["v-c", "v-b", "vi", "iv-c"] {
+            let hit = sections
+                .iter()
+                .find(|item| section_matches(item, wanted))
+                .unwrap();
+            assert_eq!(hit.number.to_lowercase(), wanted, "wanted {wanted}");
+        }
+        assert!(section_matches(&sections[0], "world model-based"));
+        assert!(!section_matches(&sections[2], "vi"));
+        assert!(!section_matches(&sections[0], "wor"));
+    }
+
+    #[test]
+    fn section_window_reports_total_and_offset_limits() {
+        let text = "a".repeat(6500);
+        let (body, total, shown) = section_window(&text, 0).unwrap();
+        assert_eq!((total, shown), (6500, 6000));
+        assert_eq!(body.chars().count(), 6000);
+        let (tail, _, tail_shown) = section_window(&text, 6000).unwrap();
+        assert_eq!(tail_shown, 500);
+        assert_eq!(tail.chars().count(), 500);
+        assert!(section_window(&text, 6500).is_err());
+    }
+
+    #[test]
+    fn section_label_recovers_numbers_for_legacy_sections() {
+        let legacy = paper::SectionText {
+            number: String::new(),
+            title: "VI-B Open-loop evaluation".into(),
+            text: "t".into(),
+            page: 1,
+        };
+        assert_eq!(
+            section_label(&legacy),
+            ("VI-B".to_string(), "Open-loop evaluation".to_string())
+        );
     }
 
     #[test]

@@ -5276,6 +5276,190 @@ mod tests {
         .to_string()
     }
 
+    fn install_mock_ccswitch(dir: &tempfile::TempDir, base_url: &str) {
+        let home = dir.path().join("home");
+        fs::create_dir_all(home.join(".claude")).unwrap();
+        fs::create_dir_all(home.join(".cc-switch")).unwrap();
+        let env = serde_json::json!({"env": {
+            "ANTHROPIC_BASE_URL": base_url,
+            "ANTHROPIC_AUTH_TOKEN": "token",
+            "ANTHROPIC_MODEL": "test-model"
+        }})
+        .to_string();
+        fs::write(home.join(".claude").join("settings.json"), &env).unwrap();
+        fs::write(
+            home.join(".cc-switch").join("settings.json"),
+            r#"{"currentProviderClaude":"uuid-1"}"#,
+        )
+        .unwrap();
+        let conn = rusqlite::Connection::open(home.join(".cc-switch").join("cc-switch.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE providers (id TEXT, app_type TEXT, name TEXT,
+             settings_config TEXT, sort_index INTEGER);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO providers (id, app_type, name, settings_config, sort_index)
+             VALUES ('uuid-1','claude','mock',?1,0)",
+            [&env],
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn research_agent_matches_roman_sections_exactly_and_paginates_long_ones() {
+        use crate::research::ResearchMode;
+        let (dir, state) = paper_state();
+        let course_dir = dir.path().join("paper");
+        let long = "closed loop evidence. ".repeat(400);
+        let total = long.trim().chars().count();
+        let sections = serde_json::json!({"sections": [
+            {"number": "", "title": "IV World model-based control", "text": "world model body", "page": 3},
+            {"number": "", "title": "IV-C Planning and Control", "text": "planning body", "page": 4},
+            {"number": "", "title": "V-C Closed loop experiments", "text": long, "page": 7}
+        ]});
+        fs::write(course_dir.join("data").join("paper_text.json"), sections.to_string()).unwrap();
+        let first = tool_turn(
+            "t1",
+            "read_section",
+            serde_json::json!({"source": "S1", "section": "V-C"}),
+        );
+        let second = tool_turn(
+            "t2",
+            "read_section",
+            serde_json::json!({"source": "S1", "section": "V-C", "offset": 6000}),
+        );
+        let final_answer = serde_json::json!({
+            "content": [{"type": "text", "text": "V-C 给出了闭环实验 [S1]。"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 20, "output_tokens": 8}
+        })
+        .to_string();
+        let base_url = spawn_mock_json_server_sequence(vec![
+            ("200 OK", first),
+            ("200 OK", second),
+            ("200 OK", final_answer),
+        ])
+        .await;
+        install_mock_ccswitch(&dir, &base_url);
+        let outcome = crate::agent::answer(
+            &state,
+            "V-C 做了什么实验？",
+            vec!["paper-demo".into()],
+            Vec::new(),
+            ResearchMode::CloseReading,
+            Vec::new(),
+            None,
+        )
+        .await
+        .unwrap();
+        let names: Vec<&str> = outcome.steps.iter().map(|step| step.name.as_str()).collect();
+        assert_eq!(names, vec!["read_section", "read_section"]);
+        assert_eq!(
+            outcome.steps[0].summary,
+            format!("读取 §V-C（第 1–6000 字，共 {total} 字，未完整）")
+        );
+        assert_eq!(
+            outcome.steps[1].summary,
+            format!("读取 §V-C（第 6001–{total} 字，共 {total} 字）")
+        );
+        assert_eq!(outcome.answer.coverage[0].direct_passages, 2);
+    }
+
+    #[tokio::test]
+    async fn research_agent_skips_always_load_refs_and_loads_on_demand() {
+        use crate::research::ResearchMode;
+        let (dir, state) = paper_state();
+        let skill_dir = dir.path().join("app-data").join("skills").join("demo");
+        fs::create_dir_all(skill_dir.join("notes")).unwrap();
+        fs::create_dir_all(skill_dir.join("refs")).unwrap();
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: demo\ndescription: demo skill\n---\n\n# Demo\nUse the demo method.\n",
+        )
+        .unwrap();
+        fs::write(skill_dir.join("notes").join("fixed.md"), "Always load me.\n").unwrap();
+        fs::write(skill_dir.join("refs").join("extra.md"), "Extra reference.\n").unwrap();
+        fs::write(
+            skill_dir.join("manifest.yaml"),
+            "name: demo\nversion: 1.0.0\ndescription: demo\n\nalways_load:\n  - notes/fixed.md\nreferences:\n  on_demand:\n    - condition: when extra is needed\n      path: refs/extra.md\n",
+        )
+        .unwrap();
+        // The always_load file is already in the skill body; asking for it again
+        // together with a real on-demand file must only reject the duplicate.
+        let turn = tool_turn(
+            "t1",
+            "load_skill",
+            serde_json::json!({"id": "demo", "on_demand": ["notes/fixed.md", "refs/extra.md"]}),
+        );
+        let final_answer = serde_json::json!({
+            "content": [{"type": "text", "text": "答案 [S1]。"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 20, "output_tokens": 8}
+        })
+        .to_string();
+        let base_url = spawn_mock_json_server_sequence(vec![
+            ("200 OK", turn),
+            ("200 OK", final_answer),
+        ])
+        .await;
+        install_mock_ccswitch(&dir, &base_url);
+        let outcome = crate::agent::answer(
+            &state,
+            "demo 怎么用？",
+            vec!["paper-demo".into()],
+            Vec::new(),
+            ResearchMode::CloseReading,
+            Vec::new(),
+            Some("demo"),
+        )
+        .await
+        .unwrap();
+        let names: Vec<&str> = outcome.steps.iter().map(|step| step.name.as_str()).collect();
+        assert_eq!(names, vec!["load_skill", "load_skill"]);
+        assert_eq!(
+            outcome.steps[1].summary,
+            "已加载技能 demo 的 1 个按需文件（另有 1 个已随技能加载，已跳过）"
+        );
+    }
+
+    #[tokio::test]
+    async fn research_agent_returns_available_sections_when_a_section_is_missing() {
+        use crate::research::ResearchMode;
+        let (dir, state) = paper_state();
+        let turn = tool_turn(
+            "t1",
+            "read_section",
+            serde_json::json!({"source": "S1", "section": "9.9"}),
+        );
+        let final_answer = serde_json::json!({
+            "content": [{"type": "text", "text": "没有 9.9 节 [S1]。"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 20, "output_tokens": 8}
+        })
+        .to_string();
+        let base_url = spawn_mock_json_server_sequence(vec![
+            ("200 OK", turn),
+            ("200 OK", final_answer),
+        ])
+        .await;
+        install_mock_ccswitch(&dir, &base_url);
+        let outcome = crate::agent::answer(
+            &state,
+            "9.9 节说什么？",
+            vec!["paper-demo".into()],
+            Vec::new(),
+            ResearchMode::CloseReading,
+            Vec::new(),
+            None,
+        )
+        .await
+        .unwrap();
+        let summary = &outcome.steps[0].summary;
+        assert!(summary.contains("没有章节"), "{summary}");
+        assert!(summary.contains("§1 Introduction") || summary.contains("§1"), "{summary}");
+    }
+
     #[tokio::test]
     async fn research_agent_runs_tools_and_files_cited_evidence() {
         use crate::research::ResearchMode;
