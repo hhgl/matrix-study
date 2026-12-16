@@ -546,7 +546,7 @@ mod tests {
             structure: vec!["主干：We propose X".into()],
             words: words
                 .iter()
-                .map(|(w, pos, meaning)| HardWord { w: w.to_string(), pos: pos.to_string(), meaning: meaning.to_string() })
+                .map(|(w, pos, meaning)| HardWord { w: w.to_string(), pos: pos.to_string(), meaning: meaning.to_string(), ..Default::default() })
                 .collect(),
             translation: translation.into(),
             writing: WritingNotes { technique: "先亮主张".into(), pattern: pattern.into(), rewrite: "We propose Y.".into(), tip: "提出方法时".into() },

@@ -3,6 +3,7 @@
 //! 只做协议层（prompt / JSON 解析 / 数据结构），网络与缓存留在 `service`。
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// One annotation shown in the margin next to the selection.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -59,6 +60,10 @@ pub struct HardWord {
     /// Meaning in this sentence, in Chinese.
     #[serde(default)]
     pub meaning: String,
+    /// IPA, in slashes (`/hɛdʒ/`); a phrase gets its joined pronunciation.
+    /// Empty on cards filed before phonetics existed, or when the model gave none.
+    #[serde(default)]
+    pub phonetic: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -80,10 +85,10 @@ pub struct WritingNotes {
 
 pub const CLOSE_READING_SYSTEM: &str = "你是学术英语精读教练。用户会给出论文里的一个难句（可能附带前后文），\
 请帮读者既读懂这句话，也学会这种写法。只输出一个 JSON 对象，不要加代码块或任何其他文字：\
-{\"structure\":[\"主干：…\",\"…\"],\"words\":[{\"w\":\"…\",\"pos\":\"v.\",\"meaning\":\"…\"}],\
+{\"structure\":[\"主干：…\",\"…\"],\"words\":[{\"w\":\"…\",\"pos\":\"v.\",\"meaning\":\"…\",\"phonetic\":\"/…/\"}],\
 \"translation\":\"…\",\"writing\":{\"technique\":\"…\",\"pattern\":\"…\",\"rewrite\":\"…\",\"tip\":\"…\"}}。\
 structure 是语法拆解：从主句主干开始一层层往外剥，每条一行，标出每个从句或短语的类型（定语从句、状语从句、宾语从句、分词短语、介词短语等）以及它修饰谁；\
-words 收句中的专业术语（按这篇论文的语境解释含义，pos 填 \"term\"）和真正难懂或容易误读的词（最多 6 条），不收常见词；translation 准确通畅，术语首次出现括注英文；writing 说明这句话的写作手法和可复用句型，\
+words 收句中的专业术语（按这篇论文的语境解释含义，pos 填 \"term\"）和真正难懂或容易误读的词（最多 6 条），不收常见词，每个都给 phonetic：美式 IPA 音标，用 / / 包住，多词术语给整个短语的连读音标；translation 准确通畅，术语首次出现括注英文；writing 说明这句话的写作手法和可复用句型，\
 pattern 用 X/Y/Z 代替可变部分，rewrite 用同一句型、论文所属领域的内容另写一句完整的英文，tip 一句话说什么时候用。\
 全部用中文解释，引用原文保留英文。";
 
@@ -115,6 +120,9 @@ pub fn parse_close_reading(raw: &str) -> Result<CloseReading, String> {
         .filter(|s| !s.is_empty())
         .collect();
     parsed.words.retain(|w| !w.w.trim().is_empty());
+    for w in &mut parsed.words {
+        w.phonetic = normalize_phonetic(&w.phonetic);
+    }
     parsed.translation = parsed.translation.trim().to_string();
     parsed.writing.technique = parsed.writing.technique.trim().to_string();
     parsed.writing.pattern = parsed.writing.pattern.trim().to_string();
@@ -124,6 +132,115 @@ pub fn parse_close_reading(raw: &str) -> Result<CloseReading, String> {
         return Err("精读内容为空".to_string());
     }
     Ok(parsed)
+}
+
+/// The one way a phonetic is written: `/…/`. Models sometimes give `[…]`,
+/// a bare `ˈhɛdʒ`, or a placeholder (`-`, `无`, `N/A`), which is no phonetic.
+pub fn normalize_phonetic(raw: &str) -> String {
+    let raw = raw.trim();
+    let inner = raw
+        .strip_prefix('/')
+        .and_then(|s| s.strip_suffix('/'))
+        .or_else(|| raw.strip_prefix('[').and_then(|s| s.strip_suffix(']')))
+        .unwrap_or(raw)
+        .trim();
+    let lower = inner.to_ascii_lowercase();
+    // `-` and `无` are placeholders, not phonetics: a real one has letters and no Chinese.
+    let cjk = |c: char| matches!(c, '\u{3000}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ffef}');
+    if inner.is_empty()
+        || !inner.chars().any(char::is_alphabetic)
+        || inner.chars().any(cjk)
+        || matches!(lower.as_str(), "n/a" | "none" | "null")
+    {
+        return String::new();
+    }
+    format!("/{inner}/")
+}
+
+/// The key a word is looked up under: case and whitespace differences do not
+/// make a different word.
+pub fn word_key(word: &str) -> String {
+    word.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// The words of a reading that have no phonetic yet, each once, in order.
+pub fn missing_phonetics(reading: &CloseReading) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    reading
+        .words
+        .iter()
+        .filter(|w| w.phonetic.is_empty() && !w.w.trim().is_empty())
+        .filter(|w| {
+            let key = word_key(&w.w);
+            if seen.contains(&key) {
+                false
+            } else {
+                seen.push(key);
+                true
+            }
+        })
+        .map(|w| w.w.trim().to_string())
+        .collect()
+}
+
+/// Writes the phonetics of `table` into the words that have none. A phonetic
+/// already on a word is never replaced.
+pub fn apply_phonetics(reading: &mut CloseReading, table: &BTreeMap<String, String>) {
+    for w in &mut reading.words {
+        if !w.phonetic.is_empty() {
+            continue;
+        }
+        if let Some(phonetic) = table.get(&word_key(&w.w)) {
+            w.phonetic = phonetic.clone();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 音标 (phonetics): a separate ask, for words that came back without one
+// ---------------------------------------------------------------------------
+
+pub const PHONETICS_SYSTEM: &str = "你是英语发音词典。用户会给出一个英文词或术语的列表，请给出每一个的美式 IPA 音标。\
+只输出一个 JSON 数组，不要加代码块或任何其他文字：[{\"w\":\"…\",\"phonetic\":\"/…\"}]。\
+phonetic 用 / / 包住；多词术语给整个短语的连读音标；w 原样照抄用户给出的写法，顺序不变，一个都不漏。";
+
+pub fn phonetics_prompt(words: &[String]) -> String {
+    let mut prompt = String::from("请给出下面这些词的音标：\n");
+    for word in words {
+        prompt.push_str(word.trim());
+        prompt.push('\n');
+    }
+    prompt
+}
+
+#[derive(Deserialize)]
+struct PhoneticItem {
+    #[serde(default)]
+    w: String,
+    #[serde(default)]
+    phonetic: String,
+}
+
+/// Word (lowercased key) → phonetic. A placeholder or a word the model left
+/// out is simply absent; the caller keeps going without it.
+pub fn parse_phonetics(raw: &str) -> Result<BTreeMap<String, String>, String> {
+    let start = raw.find('[').ok_or_else(|| "回答里没有 JSON 数组".to_string())?;
+    let end = raw.rfind(']').ok_or_else(|| "回答里的 JSON 不完整".to_string())?;
+    if end <= start {
+        return Err("回答里的 JSON 不完整".to_string());
+    }
+    let items: Vec<PhoneticItem> =
+        serde_json::from_str(&raw[start..=end]).map_err(|err| format!("音标 JSON 解析失败：{err}"))?;
+    let mut out = BTreeMap::new();
+    for item in items {
+        let word = word_key(&item.w);
+        let phonetic = normalize_phonetic(&item.phonetic);
+        if word.is_empty() || phonetic.is_empty() {
+            continue;
+        }
+        out.entry(word).or_insert(phonetic);
+    }
+    Ok(out)
 }
 
 /// Lenient parse: models sometimes wrap the JSON in prose or code fences.
@@ -164,6 +281,69 @@ mod tests {
         assert!(CLOSE_READING_SYSTEM.contains("术语"), "the system prompt asks for terms: {CLOSE_READING_SYSTEM}");
         assert!(CLOSE_READING_SYSTEM.contains("\"term\""), "terms are tagged so the panel can tell them from hard words: {CLOSE_READING_SYSTEM}");
         assert!(CLOSE_READING_SYSTEM.contains("从句"), "the system prompt asks for clause types: {CLOSE_READING_SYSTEM}");
+    }
+
+    #[test]
+    fn close_reading_asks_for_the_pronunciation_of_every_word() {
+        assert!(CLOSE_READING_SYSTEM.contains("音标"), "the system prompt asks for phonetics: {CLOSE_READING_SYSTEM}");
+        assert!(CLOSE_READING_SYSTEM.contains("\"phonetic\""), "the JSON shape carries a phonetic field: {CLOSE_READING_SYSTEM}");
+    }
+
+    #[test]
+    fn parses_the_phonetic_of_a_word_and_tolerates_its_absence() {
+        let got = parse_close_reading(
+            r#"{"structure":["主干：X"],"translation":"X。",
+                "words":[{"w":"hedge","pos":"v.","meaning":"规避","phonetic":"/hɛdʒ/"},
+                         {"w":"coup","pos":"n.","meaning":"政变","phonetic":"[kuː]"},
+                         {"w":"byte","pos":"n.","meaning":"字节","phonetic":"-"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(got.words[0].phonetic, "/hɛdʒ/");
+        assert_eq!(got.words[1].phonetic, "/kuː/", "brackets are written as slashes");
+        assert_eq!(got.words[2].phonetic, "", "a placeholder is not a phonetic");
+        // A card filed before phonetics existed still loads.
+        let old = parse_close_reading(
+            r#"{"structure":["主干：X"],"translation":"X。","words":[{"w":"hedge","pos":"v.","meaning":"规避"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(old.words[0].phonetic, "");
+    }
+
+    #[test]
+    fn phonetics_are_filled_only_where_missing() {
+        let mut reading = parse_close_reading(
+            r#"{"structure":["主干：X"],"translation":"X。",
+                "words":[{"w":"hedge","pos":"v.","meaning":"规避"},
+                         {"w":"coup","pos":"n.","meaning":"政变","phonetic":"/kuː/"},
+                         {"w":"Hedge","pos":"n.","meaning":"树篱"}]}"#,
+        )
+        .unwrap();
+        // Case does not make a different word: one question covers both.
+        assert_eq!(missing_phonetics(&reading), vec!["hedge"]);
+        let table = parse_phonetics(
+            "```json\n[{\"w\":\"hedge\",\"phonetic\":\"ˈhɛdʒ\"},{\"w\":\"other\",\"phonetic\":\"/x/\"}]\n```",
+        )
+        .unwrap();
+        assert_eq!(table.get("hedge").unwrap(), "/ˈhɛdʒ/", "a bare phonetic gets its slashes");
+        apply_phonetics(&mut reading, &table);
+        assert_eq!(reading.words[0].phonetic, "/ˈhɛdʒ/");
+        assert_eq!(reading.words[2].phonetic, "/ˈhɛdʒ/");
+        assert_eq!(reading.words[1].phonetic, "/kuː/", "a phonetic already there is never replaced");
+        assert!(missing_phonetics(&reading).is_empty());
+    }
+
+    #[test]
+    fn phonetics_reply_must_be_json_and_placeholders_are_dropped() {
+        let prompt = phonetics_prompt(&["hedge".to_string(), "coup d'état".to_string()]);
+        assert!(prompt.contains("\nhedge\n"), "{prompt}");
+        assert!(prompt.contains("\ncoup d'état\n"), "{prompt}");
+        assert!(parse_phonetics("抱歉").is_err());
+        let table = parse_phonetics(
+            r#"[{"w":"hedge","phonetic":"-"},{"w":"coup","phonetic":"无"},{"w":"byte","phonetic":"/baɪt/"}]"#,
+        )
+        .unwrap();
+        assert_eq!(table.len(), 1, "only real phonetics are kept");
+        assert_eq!(table.get("byte").unwrap(), "/baɪt/");
     }
 
     #[test]

@@ -1202,6 +1202,29 @@ impl SessionStore {
             .map_err(e)
     }
 
+    /// The reading on a card was completed (its words got phonetics): the
+    /// sentence, its source and its place in the list stay; only the reading
+    /// and what search indexes of it are rewritten.
+    pub fn update_reading(&self, id: i64, reading: &crate::annotation::CloseReading) -> Result<(), String> {
+        let sentence: String = self
+            .conn
+            .query_row("SELECT sentence FROM readings WHERE id = ?1", params![id], |row| row.get(0))
+            .map_err(e)?;
+        let json = serde_json::to_string(reading).map_err(e)?;
+        let pattern = crate::reading::normalize_space(&reading.writing.pattern);
+        let body = crate::reading::search_body(&sentence, reading);
+        let tx = self.conn.unchecked_transaction().map_err(e)?;
+        tx.execute(
+            "UPDATE readings SET reading = ?2, pattern = ?3 WHERE id = ?1",
+            params![id, json, pattern],
+        )
+        .map_err(e)?;
+        tx.execute("DELETE FROM readings_fts WHERE rowid = ?1", params![id]).map_err(e)?;
+        tx.execute("INSERT INTO readings_fts (rowid, body) VALUES (?1, ?2)", params![id, body]).map_err(e)?;
+        tx.commit().map_err(e)?;
+        Ok(())
+    }
+
     /// The knowledge base, newest first. `course_id` narrows it to one paper;
     /// `query` keeps only the cards whose sentence, translation, words, pattern
     /// or technique match (ranked by relevance).
@@ -2005,6 +2028,22 @@ mod tests {
         let other = store.upsert_reading(&new_reading("p2", 5, "We propose X.", "", "We propose X")).unwrap();
         assert_ne!(other.id, first.id);
         assert_eq!(store.list_readings(None, None).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn update_reading_rewrites_the_words_and_keeps_the_sentence_and_its_place() {
+        let (_dir, store) = store();
+        let card = store.upsert_reading(&new_reading("p1", 3, "We propose X.", "我们提出 X。", "We propose X")).unwrap();
+        let mut reading = card.reading.clone();
+        reading.words[0].phonetic = "/ˈhaɪbrɪd/".into();
+        store.update_reading(card.id, &reading).unwrap();
+        let got = &store.list_readings(None, None).unwrap()[0];
+        assert_eq!(got.reading.words[0].phonetic, "/ˈhaɪbrɪd/");
+        assert_eq!(got.sentence, "We propose X.");
+        assert_eq!(got.updated_at, card.updated_at, "a backfill is not a new reading");
+        assert_eq!(got.reading.translation, "我们提出 X。");
+        assert_eq!(store.list_readings(None, Some("hybrid")).unwrap().len(), 1, "search still finds the words");
+        assert!(store.update_reading(999, &reading).is_err(), "no such card");
     }
 
     #[test]
