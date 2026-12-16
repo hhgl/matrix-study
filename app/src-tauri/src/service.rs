@@ -788,6 +788,184 @@ impl AppState {
         Ok(card)
     }
 
+    /// Loads the cached whole-paper bilingual reader for a paper, if any.
+    pub fn load_reader(&self, course_id: &str) -> Result<Option<crate::reader::ReaderBundle>, String> {
+        let course = self.course_by_id(course_id)?;
+        crate::reader::load_bundle(&course.data_dir())
+    }
+
+    /// Generates (or reuses) the whole-paper bilingual reader. `force`
+    /// rebuilds from scratch; a previous draft is refreshed automatically.
+    pub async fn generate_reader<F>(
+        &self,
+        course_id: &str,
+        force: bool,
+        on_event: F,
+    ) -> Result<crate::reader::ReaderBundle, String>
+    where
+        F: Fn(crate::reader::ReaderEvent) + Send + Sync,
+    {
+        let endpoint = self.chat_endpoint()?;
+        self.generate_reader_with(&endpoint, course_id, force, on_event).await
+    }
+
+    /// Same as [`Self::generate_reader`] against an explicit endpoint.
+    pub async fn generate_reader_with<F>(
+        &self,
+        endpoint: &ChatEndpoint,
+        course_id: &str,
+        force: bool,
+        on_event: F,
+    ) -> Result<crate::reader::ReaderBundle, String>
+    where
+        F: Fn(crate::reader::ReaderEvent) + Send + Sync,
+    {
+        use crate::reader::ReaderEvent;
+        let course = self.course_by_id(course_id)?;
+        let data_dir = course.data_dir();
+        let meta = crate::paper::read_meta(&data_dir)
+            .ok_or_else(|| "这门课程不是论文：缺少 data/paper.json".to_string())?;
+        if !force {
+            if let Some(bundle) = crate::reader::load_bundle(&data_dir)? {
+                if !bundle.draft && !bundle.document.blocks.is_empty() {
+                    return Ok(bundle);
+                }
+            }
+        }
+        let sections = crate::paper::read_sections(&data_dir);
+        if sections.is_empty() && meta.abstract_.trim().is_empty() {
+            return Err("这篇论文没有可读正文，无法生成对照读本".to_string());
+        }
+        on_event(ReaderEvent {
+            stage: "prepare".to_string(),
+            message: "读取论文文本与图片…".to_string(),
+            ..Default::default()
+        });
+        let pdf_path = data_dir.join(crate::paper::PDF_FILE);
+        let page_texts = if pdf_path.is_file() {
+            crate::paper::pdf_page_texts(&pdf_path).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let images = if pdf_path.is_file() {
+            let path = pdf_path.clone();
+            tokio::task::spawn_blocking(move || crate::reader::extract_images(&path))
+                .await
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let glossary = self
+            .open_store()
+            .ok()
+            .and_then(|store| store.paper_insights(&course.id).ok().flatten())
+            .and_then(|(json, _, _)| serde_json::from_str::<crate::paper::PaperSummary>(&json).ok())
+            .map(|summary| {
+                summary
+                    .terms
+                    .into_iter()
+                    .filter(|term| !term.term.trim().is_empty())
+                    .map(|term| crate::reader::ReaderGlossary {
+                        term: term.term,
+                        translation: term.meaning,
+                        note: String::new(),
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let source_path = if meta.has_html {
+            "arxiv-html"
+        } else if pdf_path.is_file() {
+            "paper.pdf"
+        } else {
+            "paper_text.json"
+        };
+        let mut built = crate::reader::build_document(
+            &meta,
+            &sections,
+            &images,
+            &page_texts,
+            source_path,
+            glossary,
+        );
+        let indices = crate::reader::translatable_indices(&built.document);
+        let texts: Vec<String> = indices
+            .iter()
+            .map(|&index| built.document.blocks[index].original_text.clone())
+            .collect();
+        let ids: Vec<String> = indices
+            .iter()
+            .map(|&index| built.document.blocks[index].id.clone())
+            .collect();
+        let total = texts.len();
+        on_event(ReaderEvent {
+            stage: "translate".to_string(),
+            message: format!("翻译 {total} 个块…"),
+            total,
+            ..Default::default()
+        });
+        let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&done);
+        let translated = self
+            .translate_many_streaming_with(endpoint, &texts, |index, text| {
+                let count = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                on_event(ReaderEvent {
+                    stage: "translate".to_string(),
+                    message: text.clone(),
+                    done: count,
+                    total,
+                    block_id: ids.get(index).cloned().unwrap_or_default(),
+                    text,
+                });
+            })
+            .await
+            .unwrap_or_else(|_| vec![None; total]);
+        let mut translated_count = 0usize;
+        for (slot, value) in indices.iter().zip(translated.into_iter()) {
+            if let Some(text) = value {
+                built.document.blocks[*slot].translation = text;
+                translated_count += 1;
+            }
+        }
+        let draft = translated_count < total;
+        let warnings = built.warnings.clone();
+        let notes = crate::reader::translation_notes(
+            &built.document,
+            total,
+            translated_count,
+            &endpoint.model,
+            &warnings,
+            &[],
+        );
+        let bundle = crate::reader::ReaderBundle {
+            document: built.document,
+            notes,
+            model: endpoint.model.clone(),
+            generated_at: now_millis(),
+            draft,
+        };
+        on_event(ReaderEvent {
+            stage: "save".to_string(),
+            message: "写入读本文件…".to_string(),
+            ..Default::default()
+        });
+        crate::reader::save_bundle(&data_dir, &bundle, &built.assets)?;
+        on_event(ReaderEvent {
+            stage: "done".to_string(),
+            message: format!("已生成对照读本（翻译 {translated_count}/{total} 块）"),
+            done: translated_count,
+            total,
+            ..Default::default()
+        });
+        Ok(bundle)
+    }
+
+    /// Copies the reader contract files into `destination`.
+    pub fn export_reader(&self, course_id: &str, destination: &str) -> Result<usize, String> {
+        let course = self.course_by_id(course_id)?;
+        crate::reader::export_bundle(&course.data_dir(), Path::new(destination))
+    }
+
     fn roots(&self) -> MediaRoots {
         self.course().roots()
     }
@@ -5353,6 +5531,56 @@ mod tests {
         };
         let error = state.paper_card_with(&endpoint, &state.course().id, false).await.unwrap_err();
         assert!(error.contains("不是论文"), "unexpected: {error}");
+    }
+
+    #[tokio::test]
+    async fn generate_reader_translates_builds_bundle_and_reuses_cache() {
+        let (dir, state) = paper_state();
+        let base_url = spawn_sse_server(vec![
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"1|1 引言\\n2|2 架构\\n3|Mistral 7B 是一个语言模型。\\n4|滑动窗口注意力。\\n\"}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+        ])
+        .await;
+        let endpoint = ChatEndpoint {
+            base_url,
+            auth_token: "token".into(),
+            model: "glm-test".into(),
+            system: "system".into(),
+            vision: false,
+        };
+        let course = state.course();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&events);
+        let bundle = state
+            .generate_reader_with(&endpoint, &course.id, false, move |event| {
+                sink.lock().unwrap().push(event);
+            })
+            .await
+            .unwrap();
+        assert_eq!(bundle.document.blocks.len(), 4);
+        assert!(!bundle.draft);
+        assert!(bundle.document.blocks.iter().all(|block| !block.translation.trim().is_empty()));
+        assert_eq!(bundle.document.blocks[0].translation, "1 引言");
+        let stages: Vec<String> = events.lock().unwrap().iter().map(|e| e.stage.clone()).collect();
+        assert!(stages.iter().any(|stage| stage == "prepare"));
+        assert!(stages.iter().any(|stage| stage == "done"));
+        let reader_dir = course.data_dir().join("reader");
+        assert!(reader_dir.join("paper.md").is_file());
+        assert!(reader_dir.join("source_map.json").is_file());
+        assert!(reader_dir.join("translation_notes.md").is_file());
+        let markdown = fs::read_to_string(reader_dir.join("paper.md")).unwrap();
+        assert!(markdown.contains("**中文:** 1 引言"), "{markdown}");
+        // The complete bundle is reused without calling the model again.
+        let again = state
+            .generate_reader_with(&endpoint, &course.id, false, |_| {})
+            .await
+            .unwrap();
+        assert_eq!(again.generated_at, bundle.generated_at);
+        let loaded = state.load_reader(&course.id).unwrap().unwrap();
+        assert_eq!(loaded.document.blocks.len(), 4);
+        let exported = crate::reader::export_bundle(&course.data_dir(), &dir.path().join("out")).unwrap();
+        assert_eq!(exported, 3);
+        assert!(dir.path().join("out").join("paper.md").is_file());
     }
 }
 

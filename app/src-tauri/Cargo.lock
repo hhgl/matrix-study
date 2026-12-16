@@ -110,10 +110,12 @@ name = "app"
 version = "0.1.0"
 dependencies = [
  "dirs 5.0.1",
+ "flate2",
  "futures-util",
  "glob",
  "lopdf 0.47.0",
  "pdf-extract",
+ "png",
  "reqwest 0.12.28",
  "rusqlite",
  "serde",

@@ -10,7 +10,7 @@ import { isOnlineVideo } from "../lib/videoSource";
 
 export type { Index };
 
-export type AssetKind = "pdf" | "video" | "transcript" | "derivation" | "formula" | "spec-media";
+export type AssetKind = "pdf" | "video" | "transcript" | "derivation" | "formula" | "spec-media" | "reader";
 
 export interface LlmConfig {
   providerName: string;
@@ -690,6 +690,109 @@ export function paperCard(courseId?: string, force?: boolean): Promise<PaperCard
     courseId: courseId || null,
     force: force === true,
   });
+}
+
+/** Progress event of [`generateReader`]. */
+export interface ReaderEvent {
+  stage: string;
+  message: string;
+  done: number;
+  total: number;
+  blockId: string;
+  text: string;
+}
+
+export interface ReaderPaper {
+  title: string;
+  venue: string;
+  source_type: string;
+  language: string;
+  source_path: string;
+}
+
+export interface ReaderBlock {
+  id: string;
+  page: number;
+  type: string;
+  order: number;
+  original_text: string;
+  translation: string;
+  bbox: number[];
+  confidence: string;
+  refs: string[];
+  insert_after?: string;
+}
+
+export interface ReaderPage {
+  page: number;
+  block_ids: string[];
+}
+
+export interface ReaderFigure {
+  id: string;
+  page: number;
+  caption_id: string;
+  image_path?: string;
+  bbox: number[];
+  placement_hint: string;
+  placed_after: string;
+  alt_text: string;
+}
+
+export interface ReaderEquation {
+  id: string;
+  page: number;
+  equation_number?: string;
+  latex: string;
+  bbox: number[];
+  confidence: string;
+  image_path?: string;
+}
+
+export interface ReaderGlossary {
+  term: string;
+  translation: string;
+  note: string;
+}
+
+export interface ReaderBundle {
+  paper: ReaderPaper;
+  blocks: ReaderBlock[];
+  pages: ReaderPage[];
+  figures: ReaderFigure[];
+  equations: ReaderEquation[];
+  glossary: ReaderGlossary[];
+  notes: string;
+  model: string;
+  generated_at: number;
+  draft: boolean;
+}
+
+/** Loads the cached whole-paper bilingual reader, if one was generated. */
+export function loadReader(courseId?: string): Promise<ReaderBundle | null> {
+  return invoke<ReaderBundle | null>("load_reader", { courseId: courseId || null });
+}
+
+/**
+ * Generates (or reuses) the whole-paper bilingual reader: blocks, captions,
+ * equations, embedded images and per-block translations. A complete bundle is
+ * returned without touching the model; `force` re-runs the translation.
+ */
+export function generateReader(
+  courseId?: string,
+  force?: boolean,
+  onEvent?: (event: ReaderEvent) => void,
+): Promise<ReaderBundle> {
+  return invoke<ReaderBundle>("generate_reader", {
+    courseId: courseId || null,
+    force: force === true,
+    onEvent: new Channel((event: ReaderEvent) => onEvent?.(event)),
+  });
+}
+
+/** Copies paper.md / source_map.json / translation_notes.md / assets/ to `dir`. */
+export function exportReader(dir: string, courseId?: string): Promise<number> {
+  return invoke<number>("export_reader", { courseId: courseId || null, dir });
 }
 
 /** Interprets a figure cropped out of the paper (or any PDF page). */

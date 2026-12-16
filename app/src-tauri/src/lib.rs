@@ -29,6 +29,7 @@ pub mod paper;
 mod paths;
 pub mod pdf_outline;
 pub mod reading;
+pub mod reader;
 mod paper_notebooks;
 mod notebooklm;
 mod research;
@@ -137,6 +138,9 @@ pub fn run() {
             commands::delete_formula,
             commands::paper_insights,
             commands::paper_card,
+            commands::load_reader,
+            commands::generate_reader,
+            commands::export_reader,
             commands::list_highlights,
             commands::translate_text,
             commands::translate_many,

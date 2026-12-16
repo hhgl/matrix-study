@@ -42,6 +42,7 @@ fn parse_kind(kind: &str) -> Result<AssetKind, String> {
         "derivation" => Ok(AssetKind::Derivation),
         "formula" => Ok(AssetKind::Formula),
         "spec-media" => Ok(AssetKind::SpecMedia),
+        "reader" => Ok(AssetKind::Reader),
         other => Err(format!("unknown asset kind: {other}")),
     }
 }
@@ -238,6 +239,44 @@ pub async fn paper_card(
     state
         .paper_card(&course_id, force.unwrap_or(false))
         .await
+}
+
+/// Loads the cached whole-paper bilingual reader, if one has been generated.
+#[tauri::command]
+pub fn load_reader(
+    state: State<'_, AppState>,
+    course_id: Option<String>,
+) -> Result<Option<crate::reader::ReaderBundle>, String> {
+    let course_id = course_id.unwrap_or_else(|| state.course().id.clone());
+    state.load_reader(&course_id)
+}
+
+/// Generates (or reuses) the whole-paper bilingual reader. Progress events
+/// flow through the channel: `prepare` → `translate` → `save` → `done`.
+#[tauri::command]
+pub async fn generate_reader(
+    state: State<'_, AppState>,
+    course_id: Option<String>,
+    force: Option<bool>,
+    on_event: tauri::ipc::Channel<crate::reader::ReaderEvent>,
+) -> Result<crate::reader::ReaderBundle, String> {
+    let course_id = course_id.unwrap_or_else(|| state.course().id.clone());
+    state
+        .generate_reader(&course_id, force.unwrap_or(false), move |event| {
+            let _ = on_event.send(event);
+        })
+        .await
+}
+
+/// Copies paper.md / source_map.json / translation_notes.md / assets/ to `dir`.
+#[tauri::command]
+pub fn export_reader(
+    state: State<'_, AppState>,
+    course_id: Option<String>,
+    dir: String,
+) -> Result<usize, String> {
+    let course_id = course_id.unwrap_or_else(|| state.course().id.clone());
+    state.export_reader(&course_id, &dir)
 }
 
 #[tauri::command]

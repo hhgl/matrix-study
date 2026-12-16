@@ -18,6 +18,7 @@ import VideoPlayer from "./components/VideoPlayer.vue";
 import ChatPanel from "./components/ChatPanel.vue";
 import DerivationPanel from "./components/DerivationPanel.vue";
 import PaperInsightsPanel from "./components/PaperInsightsPanel.vue";
+import ReaderPanel from "./components/ReaderPanel.vue";
 import NotesPanel from "./components/NotesPanel.vue";
 import FormulaPanel from "./components/FormulaPanel.vue";
 import ReadingPanel, { type ReadingState } from "./components/ReadingPanel.vue";
@@ -480,7 +481,7 @@ async function captureVideoFrame() {
 // Middle-pane tabs: the textbook and the derivations read from captured
 // frames. Both stay mounted (v-show) so switching back does not reload the
 // PDF or lose scroll state.
-const centerTab = ref<"pdf" | "derivations" | "reading" | "knowledge" | "insights" | "formulas" | "notes" | "textbook-notes">("pdf");
+const centerTab = ref<"pdf" | "derivations" | "reading" | "knowledge" | "insights" | "formulas" | "notes" | "textbook-notes" | "reader">("pdf");
 
 /// Papers have no video pane: the center column takes the whole width.
 const isPaper = computed(() => (courses.active?.kind ?? "") === "paper");
@@ -2104,6 +2105,17 @@ async function reloadLlm() {
               v-if="isPaper"
               type="button"
               role="tab"
+              data-tab="reader"
+              :class="{ active: centerTab === 'reader' }"
+              :aria-selected="centerTab === 'reader'"
+              @click="centerTab = 'reader'"
+            >
+              对照读本
+            </button>
+            <button
+              v-if="isPaper"
+              type="button"
+              role="tab"
               data-tab="knowledge"
               :class="{ active: centerTab === 'knowledge' }"
               :aria-selected="centerTab === 'knowledge'"
@@ -2275,6 +2287,12 @@ async function reloadLlm() {
             @ask="askAboutDerivation"
             @retry="retryDerivation"
             @cancel="() => derivations.cancel()"
+          />
+          <ReaderPanel
+            v-if="isPaper"
+            v-show="centerTab === 'reader'"
+            :course-id="courses.active?.id ?? ''"
+            @jump="(page) => onHighlightJump(page)"
           />
           <ReadingPanel
             v-if="isPaper"

@@ -17,6 +17,8 @@ pub enum AssetKind {
     Formula,
     /// Pictures extracted from a 3GPP spec's .docx into `<course>/data/media`.
     SpecMedia,
+    /// Figure images of the whole-paper bilingual reader (`reader/assets/...`).
+    Reader,
 }
 
 impl AssetKind {
@@ -28,6 +30,7 @@ impl AssetKind {
             AssetKind::Derivation => &["png"],
             AssetKind::Formula => &["png"],
             AssetKind::SpecMedia => &["png", "jpg", "jpeg", "gif", "svg", "emf", "wmf"],
+            AssetKind::Reader => &["png", "jpg", "jpeg"],
         }
     }
 }

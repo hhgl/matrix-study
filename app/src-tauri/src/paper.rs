@@ -216,19 +216,14 @@ fn math_alttext(tag: &str) -> Option<String> {
     let mut rest = tag;
     let pos = rest.find("alttext=\"")?;
     rest = &rest[pos + "alttext=\"".len()..];
+    // LaTeX commands keep their backslashes: the attribute is HTML-escaped
+    // text, not a quoted Rust string, so only `&quot;` ends it.
     let mut out = String::new();
-    let mut escaped = false;
     for ch in rest.chars() {
-        if escaped {
-            out.push(ch);
-            escaped = false;
-            continue;
+        if ch == '"' {
+            break;
         }
-        match ch {
-            '\\' => escaped = true,
-            '"' => break,
-            other => out.push(other),
-        }
+        out.push(ch);
     }
     if out.is_empty() {
         None
