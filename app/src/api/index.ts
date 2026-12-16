@@ -952,12 +952,59 @@ export function annotateText(text: string): Promise<TextAnnotation> {
   return invoke<TextAnnotation>("annotate_text", { text });
 }
 
+/** 精读卡片的来源：哪篇论文、哪一页、哪一节、前后文。 */
+export interface ReadingSource {
+  courseId: string;
+  pdfPage: number;
+  section?: string | null;
+  context?: string;
+}
+
+/** 知识库里的一张精读卡片：一篇论文的一句话 + 精读 + 来源。 */
+export interface ReadingCard {
+  id: number;
+  courseId: string;
+  pdfPage: number;
+  section: string | null;
+  sentence: string;
+  context: string;
+  pattern: string;
+  reading: CloseReading;
+  model: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** 导出 Obsidian 文件夹的结果。 */
+export interface ObsidianExportReport {
+  dir: string;
+  files: number;
+  sentences: number;
+  patterns: number;
+  words: number;
+}
+
 /**
  * 精读一个难句：拆结构、挑难词、给译文，并讲这句话的写法与可复用句型。
  * `context` 是页面上这句话前后的文字；同一句话按内容指纹缓存。
+ * 带 `source` 时精读结果同时存入英语学习知识库。
  */
-export function closeReadText(sentence: string, context?: string): Promise<CloseReading> {
-  return invoke<CloseReading>("close_read_text", { sentence, context: context ?? null });
+export function closeReadText(sentence: string, context?: string, source?: ReadingSource): Promise<CloseReading> {
+  return invoke<CloseReading>("close_read_text", { sentence, context: context ?? null, source: source ?? null });
+}
+
+/** 知识库卡片，最新的在前；`courseId` 只看一篇，`query` 全文检索（原句/译文/术语/句型）。 */
+export function listReadings(courseId?: string | null, query?: string | null): Promise<ReadingCard[]> {
+  return invoke<ReadingCard[]>("list_readings", { courseId: courseId ?? null, query: query ?? null });
+}
+
+export function deleteReading(id: number): Promise<boolean> {
+  return invoke<boolean>("delete_reading", { id });
+}
+
+/** 导出成 Obsidian 兼容的 Markdown 文件夹（一句型/一词/一句一个文件，`[[双链]]`）。 */
+export function exportReadingsObsidian(dir: string, courseId?: string | null): Promise<ObsidianExportReport> {
+  return invoke<ObsidianExportReport>("export_readings_obsidian", { dir, courseId: courseId ?? null });
 }
 
 export function translateText(text: string): Promise<string> {

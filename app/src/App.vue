@@ -21,6 +21,8 @@ import PaperInsightsPanel from "./components/PaperInsightsPanel.vue";
 import NotesPanel from "./components/NotesPanel.vue";
 import FormulaPanel from "./components/FormulaPanel.vue";
 import ReadingPanel, { type ReadingState } from "./components/ReadingPanel.vue";
+import KnowledgeBase from "./components/KnowledgeBase.vue";
+import { useReadingsStore } from "./stores/readings";
 import Divider from "./components/Divider.vue";
 import EpisodePicker from "./components/EpisodePicker.vue";
 import { paperInsights, annotateText, closeReadText, importNotebookPaper, loadIndex, type PaperNotebook } from "./api";
@@ -461,7 +463,7 @@ async function captureVideoFrame() {
 // Middle-pane tabs: the textbook and the derivations read from captured
 // frames. Both stay mounted (v-show) so switching back does not reload the
 // PDF or lose scroll state.
-const centerTab = ref<"pdf" | "derivations" | "reading" | "insights" | "formulas" | "notes" | "textbook-notes">("pdf");
+const centerTab = ref<"pdf" | "derivations" | "reading" | "knowledge" | "insights" | "formulas" | "notes" | "textbook-notes">("pdf");
 
 /// Papers have no video pane: the center column takes the whole width.
 const isPaper = computed(() => (courses.active?.kind ?? "") === "paper");
@@ -546,6 +548,9 @@ const readingPassage = ref<{ sentence: string; context: string; page: number } |
 /** The passage the reading belongs to, so a stale answer is never shown. */
 let readingText = "";
 
+/** Every reading that comes back is filed in the knowledge base on its own. */
+const readings = useReadingsStore();
+
 async function closeReadSelection(text: string) {
   const sentence = text.trim();
   if (sentence.length < 2 || looksChinese(sentence)) return;
@@ -558,9 +563,20 @@ async function closeReadSelection(text: string) {
   // The reading is studied in its own tab, not in the margin card.
   centerTab.value = "reading";
   try {
-    const reading = await closeReadText(sentence, context || undefined);
+    const reading = await closeReadText(
+      sentence,
+      context || undefined,
+      {
+        courseId: courses.active?.id ?? "",
+        pdfPage: Math.max(1, linkage.pdfPage),
+        section: pdfViewerRef.value?.sectionOf(sentence) || undefined,
+        context: context || undefined,
+      },
+    );
     if (seq !== readingSeq || readingText !== sentence) return;
     selectionReading.value = { status: "ready", reading, error: "" };
+    // Filed: the knowledge base lists it from now on.
+    if (readings.loaded) void readings.load();
     // Already a highlight for this passage? Keep the reading with it.
     const existing = activeHighlightId.value;
     if (existing && !highlights.forPage(Math.max(1, linkage.pdfPage)).find((h) => h.id === existing)?.closeReading) {
@@ -1891,6 +1907,17 @@ async function reloadLlm() {
               精读
               <span v-if="readingPassage && selectionReading.status === 'ready'" class="tab-count">1</span>
             </button>
+            <button
+              v-if="isPaper"
+              type="button"
+              role="tab"
+              data-tab="knowledge"
+              :class="{ active: centerTab === 'knowledge' }"
+              :aria-selected="centerTab === 'knowledge'"
+              @click="centerTab = 'knowledge'"
+            >
+              知识库
+            </button>
             <button v-if="!isDocument && courses.active" type="button" role="tab"
               data-tab="textbook-notes" :class="{ active: centerTab === 'textbook-notes' }"
               :aria-selected="centerTab === 'textbook-notes'" @click="exitCropModes(); centerTab = 'textbook-notes'">
@@ -2057,8 +2084,17 @@ async function reloadLlm() {
             :context="readingPassage?.context ?? ''"
             :page="readingPassage?.page ?? 0"
             :state="selectionReading"
+            :filed="selectionReading.status === 'ready'"
             @retry="readingPassage && closeReadSelection(readingPassage.sentence)"
             @back="centerTab = 'pdf'"
+            @open-library="centerTab = 'knowledge'"
+          />
+          <KnowledgeBase
+            v-if="isPaper"
+            v-show="centerTab === 'knowledge'"
+            :paper-id="courses.active?.id ?? ''"
+            :paper-title="courses.active?.title ?? ''"
+            @jump="openNotebookSource"
           />
           <FormulaPanel
             v-if="isPaper"

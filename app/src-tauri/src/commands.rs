@@ -2214,14 +2214,58 @@ pub async fn annotate_text(
     state.annotate_text(&text).await
 }
 
-/// 精读：难句拆解 + 写法学习（论文划词工具条）。
+/// 精读：难句拆解 + 写法学习（论文划词工具条）。带 `source` 时精读结果同时
+/// 存入英语学习知识库；入库失败整次调用报错，不让卡片悄悄丢掉。
 #[tauri::command]
 pub async fn close_read_text(
     state: tauri::State<'_, AppState>,
     sentence: String,
     context: Option<String>,
+    source: Option<crate::reading::ReadingSource>,
 ) -> Result<crate::annotation::CloseReading, String> {
-    state.close_read_text(&sentence, context.as_deref()).await
+    let reading = state.close_read_text(&sentence, context.as_deref()).await?;
+    if let Some(source) = source.as_ref() {
+        state.save_reading(source, &sentence, &reading)?;
+    }
+    Ok(reading)
+}
+
+/// 英语学习知识库：精读卡片，最新的在前。`course_id` 只看一篇，`query` 全文检索。
+#[tauri::command]
+pub fn list_readings(
+    state: tauri::State<'_, AppState>,
+    course_id: Option<String>,
+    query: Option<String>,
+) -> Result<Vec<crate::reading::ReadingCard>, String> {
+    state.open_store()?.list_readings(course_id.as_deref(), query.as_deref())
+}
+
+#[tauri::command]
+pub fn delete_reading(state: tauri::State<'_, AppState>, id: i64) -> Result<bool, String> {
+    state.open_store()?.delete_reading(id)
+}
+
+/// 导出成 Obsidian 兼容的 Markdown 文件夹：一句型、一词、一句各一个文件，
+/// `[[双链]]` 互相指向，外加一份目录。只清理上一次导出的文件。
+#[tauri::command]
+pub fn export_readings_obsidian(
+    state: tauri::State<'_, AppState>,
+    dir: String,
+    course_id: Option<String>,
+) -> Result<crate::reading::ExportReport, String> {
+    let store = state.open_store()?;
+    let cards = store.list_readings(course_id.as_deref(), None)?;
+    if cards.is_empty() {
+        return Err("知识库还是空的，先精读几句".into());
+    }
+    let library = state.library()?;
+    let titles: std::collections::HashMap<String, String> =
+        library.courses.iter().map(|course| (course.id.clone(), course.title.clone())).collect();
+    crate::reading::export_obsidian(
+        std::path::Path::new(&dir),
+        &cards,
+        &|id| titles.get(id).cloned().unwrap_or_else(|| id.to_string()),
+    )
 }
 
 /// 划词自动翻译：同一段文本只调用一次模型，之后走本地缓存。

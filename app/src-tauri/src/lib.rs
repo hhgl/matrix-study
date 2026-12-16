@@ -26,6 +26,7 @@ pub mod ocw;
 pub mod paper;
 mod paths;
 pub mod pdf_outline;
+pub mod reading;
 mod paper_notebooks;
 mod notebooklm;
 mod research;
@@ -129,6 +130,9 @@ pub fn run() {
             commands::translate_document,
             commands::annotate_text,
             commands::close_read_text,
+            commands::list_readings,
+            commands::delete_reading,
+            commands::export_readings_obsidian,
             commands::save_highlight,
             commands::attach_annotation,
             commands::attach_close_reading,

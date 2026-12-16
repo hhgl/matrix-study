@@ -135,6 +135,8 @@ defineExpose({
   textNear,
   /** The paragraph a sentence sits in (one sentence before and after), for 精读. */
   contextAround: (sentence: string) => sentenceContext(pageText.value, sentence),
+  /** The heading a reader passed last before the sentence on its page; "" when there is none. */
+  sectionOf,
 });
 
 const canvasRef = ref<HTMLCanvasElement | null>(null);
@@ -196,6 +198,19 @@ const paneItems = computed(() => {
 const pendingParagraphs = computed(() => paneItems.value.flatMap((entry) =>
   entry.kind === "p" && entry.para.translatable && !zhByParagraph.value.has(entry.para.i) ? [entry.para] : [],
 ));
+
+/** The heading printed above the sentence in reading order, so a saved reading can say which section it came from. */
+function sectionOf(sentence: string): string {
+  const key = sentence.replace(/\s+/g, " ").trim().slice(0, 40).toLowerCase();
+  if (!key) return "";
+  const items = paneItems.value;
+  const at = items.findIndex((entry) => entry.kind === "p" && entry.para.text.toLowerCase().includes(key));
+  for (let i = at - 1; i >= 0; i--) {
+    const entry = items[i];
+    if (entry.kind === "p" && entry.para.hlevel > 0) return entry.para.text;
+  }
+  return "";
+}
 
 /** A figure/table region clipped out of the rendered page canvas. */
 interface PaneFigure {

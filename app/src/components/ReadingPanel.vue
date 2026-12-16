@@ -20,13 +20,24 @@ const props = withDefaults(
     context?: string;
     page?: number;
     state: ReadingState;
+    /** Panel label; the knowledge base says 知识库 instead of 精读. */
+    tag?: string;
+    /** Where the sentence comes from, shown instead of the bare page number. */
+    source?: string;
+    backLabel?: string;
+    /** The card is in the knowledge base: say so, with a way to get there. */
+    filed?: boolean;
+    /** The card can be taken out of the knowledge base. */
+    removable?: boolean;
   }>(),
-  { context: "", page: 0 },
+  { context: "", page: 0, tag: "精读", source: "", backLabel: "回到论文", filed: false, removable: false },
 );
 
 const emit = defineEmits<{
   (e: "retry"): void;
   (e: "back"): void;
+  (e: "open-library"): void;
+  (e: "remove"): void;
 }>();
 
 const reading = computed(() => props.state.reading);
@@ -41,9 +52,12 @@ const isTerm = (pos: string) => pos.trim().toLowerCase() === "term";
 <template>
   <section class="reading-panel" data-reading-panel>
     <header class="head">
-      <span class="tag">精读</span>
-      <span v-if="page" class="where">第 {{ page }} 页</span>
-      <button type="button" class="back" data-action="back-to-paper" @click="emit('back')">回到论文</button>
+      <span class="tag">{{ tag }}</span>
+      <span v-if="source" class="where" data-role="reading-source">{{ source }}</span>
+      <span v-else-if="page" class="where">第 {{ page }} 页</span>
+      <button v-if="filed" type="button" class="back" data-action="open-library" @click="emit('open-library')">已存入知识库 →</button>
+      <button v-if="removable" type="button" class="back" data-action="remove-reading" @click="emit('remove')">移出知识库</button>
+      <button type="button" class="back" data-action="back-to-paper" @click="emit('back')">{{ backLabel }}</button>
     </header>
 
     <p v-if="!sentence" class="state empty" data-role="reading-empty">

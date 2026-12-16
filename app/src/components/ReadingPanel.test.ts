@@ -79,4 +79,28 @@ describe("ReadingPanel", () => {
     await w.find('[data-action="back-to-paper"]').trigger("click");
     expect(w.emitted("back")).toHaveLength(1);
   });
+
+  it("links a filed card to the knowledge base and lets the knowledge base remove one", async () => {
+    // in the paper tab: the card is in the knowledge base
+    const filed = mount(ReadingPanel, {
+      props: { sentence: "Some sentence.", page: 3, state: READY, filed: true },
+    });
+    expect(filed.find('[data-role="reading-source"]').exists()).toBe(false);
+    expect(filed.find(".where").text()).toBe("第 3 页");
+    expect(filed.find('[data-action="remove-reading"]').exists()).toBe(false);
+    await filed.find('[data-action="open-library"]').trigger("click");
+    expect(filed.emitted("open-library")).toHaveLength(1);
+
+    // in the knowledge base: the source names the paper, and the card can go
+    const stored = mount(ReadingPanel, {
+      props: { sentence: "Some sentence.", page: 3, state: READY, tag: "知识库", source: "MoLT · III · 第 3 页", removable: true },
+    });
+    expect(stored.find(".tag").text()).toBe("知识库");
+    expect(stored.find('[data-role="reading-source"]').text()).toBe("MoLT · III · 第 3 页");
+    // the source replaces the bare page label instead of sitting beside it
+    expect(stored.findAll(".where").map((x) => x.text())).toEqual(["MoLT · III · 第 3 页"]);
+    expect(stored.find('[data-action="open-library"]').exists()).toBe(false);
+    await stored.find('[data-action="remove-reading"]').trigger("click");
+    expect(stored.emitted("remove")).toHaveLength(1);
+  });
 });

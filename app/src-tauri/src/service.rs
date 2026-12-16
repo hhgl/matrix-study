@@ -2191,6 +2191,23 @@ impl AppState {
         self.close_read_text_with(&endpoint, sentence, context).await
     }
 
+    /// 精读完成即入库：一张卡 = 一篇论文的一句话，同一句重做会原地覆盖。
+    /// 卡上记的模型就是当前选中的模型（精读刚用它跑完）。
+    pub fn save_reading(
+        &self,
+        source: &crate::reading::ReadingSource,
+        sentence: &str,
+        reading: &crate::annotation::CloseReading,
+    ) -> Result<crate::reading::ReadingCard, String> {
+        let model = self.chat_endpoint().map(|endpoint| endpoint.model).unwrap_or_default();
+        self.open_store()?.upsert_reading(&crate::reading::NewReading {
+            source: source.clone(),
+            sentence: sentence.to_string(),
+            reading: reading.clone(),
+            model,
+        })
+    }
+
     pub async fn annotate_text(&self, text: &str) -> Result<crate::annotation::TextAnnotation, String> {
         let endpoint = self.chat_endpoint()?;
         self.annotate_text_with(&endpoint, text).await

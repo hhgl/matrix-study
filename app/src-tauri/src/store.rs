@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 16;
+pub const SCHEMA_VERSION: i64 = 17;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -260,6 +260,34 @@ impl SessionStore {
                  PRAGMA user_version = 16;
                  COMMIT;"
             ))
+            .map_err(e)?;
+        }
+        if version < 17 {
+            // 英语学习知识库：精读卡片正式入库（一篇论文一句话一张卡），
+            // 全文检索走 FTS5，正文是检索项的 bigram 串（和 chunks_fts 一致）。
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 CREATE TABLE IF NOT EXISTS readings (
+                    id INTEGER PRIMARY KEY,
+                    course_id TEXT NOT NULL,
+                    pdf_page INTEGER NOT NULL,
+                    section TEXT,
+                    sentence TEXT NOT NULL,
+                    context TEXT NOT NULL DEFAULT '',
+                    pattern TEXT NOT NULL DEFAULT '',
+                    reading TEXT NOT NULL,
+                    model TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    UNIQUE(course_id, sentence)
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_readings_course ON readings(course_id);
+                 CREATE VIRTUAL TABLE IF NOT EXISTS readings_fts USING fts5(
+                    body, tokenize='unicode61'
+                 );
+                 PRAGMA user_version = 17;
+                 COMMIT;",
+            )
             .map_err(e)?;
         }
         Ok(Self { conn })
@@ -1045,6 +1073,128 @@ impl SessionStore {
         Ok(changed > 0)
     }
 
+    // ── 英语学习知识库 (readings) ─────────────────────────────────────────
+    /// Files one close reading. The same sentence of the same paper is filed
+    /// once: a later reading replaces the card in place (same id, new
+    /// `updated_at`), so re-reading never makes duplicates.
+    pub fn upsert_reading(&self, input: &crate::reading::NewReading) -> Result<crate::reading::ReadingCard, String> {
+        crate::reading::validate(&input.source, &input.sentence, &input.reading)?;
+        let sentence = crate::reading::normalize_space(&input.sentence);
+        let context = crate::reading::normalize_space(&input.source.context);
+        let json = serde_json::to_string(&input.reading).map_err(e)?;
+        let pattern = crate::reading::normalize_space(&input.reading.writing.pattern);
+        let body = crate::reading::search_body(&sentence, &input.reading);
+        let now = now_millis();
+
+        let tx = self.conn.unchecked_transaction().map_err(e)?;
+        let existing = tx
+            .query_row(
+                "SELECT id FROM readings WHERE course_id = ?1 AND sentence = ?2",
+                params![input.source.course_id, sentence],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(e)?;
+        let id = match existing {
+            Some(id) => {
+                tx.execute(
+                    "UPDATE readings
+                        SET pdf_page = ?2, section = ?3, context = ?4, pattern = ?5,
+                            reading = ?6, model = ?7, updated_at = ?8
+                      WHERE id = ?1",
+                    params![
+                        id,
+                        input.source.pdf_page,
+                        input.source.section,
+                        context,
+                        pattern,
+                        json,
+                        input.model,
+                        now
+                    ],
+                )
+                .map_err(e)?;
+                tx.execute("DELETE FROM readings_fts WHERE rowid = ?1", params![id]).map_err(e)?;
+                id
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO readings
+                        (course_id, pdf_page, section, sentence, context, pattern, reading, model, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+                    params![
+                        input.source.course_id,
+                        input.source.pdf_page,
+                        input.source.section,
+                        sentence,
+                        context,
+                        pattern,
+                        json,
+                        input.model,
+                        now
+                    ],
+                )
+                .map_err(e)?;
+                tx.last_insert_rowid()
+            }
+        };
+        tx.execute("INSERT INTO readings_fts (rowid, body) VALUES (?1, ?2)", params![id, body]).map_err(e)?;
+        tx.commit().map_err(e)?;
+
+        self.conn
+            .query_row(
+                "SELECT id, course_id, pdf_page, section, sentence, context, pattern, reading, model, created_at, updated_at
+                   FROM readings WHERE id = ?1",
+                params![id],
+                map_reading,
+            )
+            .map_err(e)
+    }
+
+    /// The knowledge base, newest first. `course_id` narrows it to one paper;
+    /// `query` keeps only the cards whose sentence, translation, words, pattern
+    /// or technique match (ranked by relevance).
+    pub fn list_readings(
+        &self,
+        course_id: Option<&str>,
+        query: Option<&str>,
+    ) -> Result<Vec<crate::reading::ReadingCard>, String> {
+        let course = course_id.map(str::trim).filter(|c| !c.is_empty());
+        let expr = query.map(crate::retrieval::match_expr).unwrap_or_default();
+        let cols = "id, course_id, pdf_page, section, sentence, context, pattern, reading, model, created_at, updated_at";
+        let sql = if expr.is_empty() {
+            match course {
+                Some(_) => format!("SELECT {cols} FROM readings WHERE course_id = ?1 ORDER BY updated_at DESC, id DESC"),
+                None => format!("SELECT {cols} FROM readings ORDER BY updated_at DESC, id DESC"),
+            }
+        } else {
+            let scope = course.map(|_| " AND r.course_id = ?2").unwrap_or_default();
+            format!(
+                "SELECT r.id, r.course_id, r.pdf_page, r.section, r.sentence, r.context, r.pattern, r.reading, r.model, r.created_at, r.updated_at
+                   FROM readings_fts f JOIN readings r ON r.id = f.rowid
+                  WHERE readings_fts MATCH ?1{scope}
+                  ORDER BY bm25(readings_fts)"
+            )
+        };
+        let mut stmt = self.conn.prepare(&sql).map_err(e)?;
+        let rows = match (expr.is_empty(), course) {
+            (false, Some(c)) => stmt.query_map(params![expr, c], map_reading),
+            (false, None) => stmt.query_map(params![expr], map_reading),
+            (true, Some(c)) => stmt.query_map(params![c], map_reading),
+            (true, None) => stmt.query_map([], map_reading),
+        }
+        .map_err(e)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(e)
+    }
+
+    pub fn delete_reading(&self, id: i64) -> Result<bool, String> {
+        let tx = self.conn.unchecked_transaction().map_err(e)?;
+        tx.execute("DELETE FROM readings_fts WHERE rowid = ?1", params![id]).map_err(e)?;
+        let changed = tx.execute("DELETE FROM readings WHERE id = ?1", params![id]).map_err(e)?;
+        tx.commit().map_err(e)?;
+        Ok(changed > 0)
+    }
+
     pub fn message_count(&self, session_id: &str) -> Result<i64, String> {
         self.conn
             .query_row(
@@ -1337,6 +1487,26 @@ fn migrate(conn: &Connection) -> Result<(), String> {
     )
     .map_err(e)?;
     migrate_v2(conn)
+}
+
+fn map_reading(row: &rusqlite::Row<'_>) -> rusqlite::Result<crate::reading::ReadingCard> {
+    let raw: String = row.get(7)?;
+    let reading = serde_json::from_str(&raw).map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(7, rusqlite::types::Type::Text, Box::new(err))
+    })?;
+    Ok(crate::reading::ReadingCard {
+        id: row.get(0)?,
+        course_id: row.get(1)?,
+        pdf_page: row.get(2)?,
+        section: row.get(3)?,
+        sentence: row.get(4)?,
+        context: row.get(5)?,
+        pattern: row.get(6)?,
+        reading,
+        model: row.get(8)?,
+        created_at: row.get(9)?,
+        updated_at: row.get(10)?,
+    })
 }
 
 #[cfg(test)]
@@ -1700,6 +1870,117 @@ mod tests {
         assert!(store.list_derivations("demo", 10).unwrap().is_empty());
         assert!(!store.delete_derivation("d-1").unwrap());
     }
+
+    // ── 英语学习知识库 ─────────────────────────────────────────────────────
+    fn new_reading(course: &str, page: i64, sentence: &str, translation: &str, pattern: &str) -> crate::reading::NewReading {
+        crate::reading::NewReading {
+            source: crate::reading::ReadingSource {
+                course_id: course.into(),
+                pdf_page: page,
+                section: Some("III".into()),
+                context: "Before. After.".into(),
+            },
+            sentence: sentence.into(),
+            reading: crate::annotation::CloseReading {
+                structure: vec!["主干：X".into()],
+                words: vec![crate::annotation::HardWord { w: "hybrid".into(), pos: "term".into(), meaning: "混合的".into() }],
+                translation: translation.into(),
+                writing: crate::annotation::WritingNotes {
+                    technique: "先亮主张".into(),
+                    pattern: pattern.into(),
+                    rewrite: String::new(),
+                    tip: String::new(),
+                },
+            },
+            model: "deepseek".into(),
+        }
+    }
+
+    #[test]
+    fn readings_are_filed_once_per_paper_and_sentence() {
+        let (_dir, store) = store();
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+        let first = store.upsert_reading(&new_reading("p1", 3, "We propose X.", "我们提出 X。", "We propose X")).unwrap();
+        assert_eq!(first.id, 1);
+        assert_eq!(first.pattern, "We propose X");
+        assert_eq!(first.model, "deepseek");
+        assert!(first.created_at > 0);
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        // The same sentence picked again, this time with a line break inside it
+        // (the PDF text layer does that): the card is replaced in place.
+        let again = store.upsert_reading(&new_reading("p1", 3, "We\npropose X.", "我们提出了 X。", "We propose X")).unwrap();
+        assert_eq!(again.id, first.id);
+        assert_eq!(again.created_at, first.created_at);
+        assert!(again.updated_at > first.updated_at);
+        assert_eq!(again.sentence, "We propose X.");
+        assert_eq!(again.reading.translation, "我们提出了 X。");
+        assert_eq!(store.list_readings(None, None).unwrap().len(), 1);
+        // Another paper may file the very same sentence.
+        let other = store.upsert_reading(&new_reading("p2", 5, "We propose X.", "", "We propose X")).unwrap();
+        assert_ne!(other.id, first.id);
+        assert_eq!(store.list_readings(None, None).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn readings_list_by_paper_or_everything_newest_first() {
+        let (_dir, store) = store();
+        store.upsert_reading(&new_reading("p1", 3, "A a.", "甲", "X")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        store.upsert_reading(&new_reading("p2", 4, "B b.", "乙", "Y")).unwrap();
+        let all = store.list_readings(None, None).unwrap();
+        assert_eq!(all.iter().map(|c| c.sentence.as_str()).collect::<Vec<_>>(), vec!["B b.", "A a."]);
+        let mine = store.list_readings(Some("p1"), None).unwrap();
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0].course_id, "p1");
+        assert_eq!(mine[0].section.as_deref(), Some("III"));
+        assert_eq!(mine[0].context, "Before. After.");
+    }
+
+    #[test]
+    fn readings_search_hits_translation_words_and_pattern_in_both_languages() {
+        let (_dir, store) = store();
+        let mut a = new_reading("p1", 3, "We propose a hybrid controller.", "我们提出一种混合控制器", "We propose X");
+        a.reading.words[0] = crate::annotation::HardWord { w: "hybrid".into(), pos: "term".into(), meaning: "混合的".into() };
+        let mut b = new_reading("p1", 4, "The error decays.", "定理保证误差衰减", "X guarantees that Y");
+        b.reading.words[0] = crate::annotation::HardWord { w: "decays".into(), pos: "v.".into(), meaning: "衰减".into() };
+        store.upsert_reading(&a).unwrap();
+        store.upsert_reading(&b).unwrap();
+        let hit = |q: &str| {
+            store.list_readings(Some("p1"), Some(q)).unwrap().iter().map(|c| c.sentence.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(hit("控制器"), vec!["We propose a hybrid controller."], "translation (CJK bigram)");
+        assert_eq!(hit("误差"), vec!["The error decays."]);
+        assert_eq!(hit("HYBRID"), vec!["We propose a hybrid controller."], "term, case-insensitive");
+        assert_eq!(hit("guarantees"), vec!["The error decays."], "pattern");
+        assert_eq!(hit("衰减"), vec!["The error decays."], "word gloss");
+        assert_eq!(hit("控制器 decays").len(), 2, "terms are OR-ed");
+        assert_eq!(hit("   ").len(), 2, "a blank query lists everything");
+        assert_eq!(hit("zzz").len(), 0);
+        assert!(store.list_readings(Some("other"), Some("hybrid")).unwrap().is_empty(), "scoped to the paper");
+    }
+
+    #[test]
+    fn readings_delete_takes_the_search_hit_with_it() {
+        let (_dir, store) = store();
+        let card = store.upsert_reading(&new_reading("p1", 3, "We propose X.", "我们提出", "We propose X")).unwrap();
+        assert!(store.delete_reading(card.id).unwrap());
+        assert!(!store.delete_reading(card.id).unwrap());
+        assert!(store.list_readings(None, None).unwrap().is_empty());
+        assert!(store.list_readings(None, Some("我们")).unwrap().is_empty());
+        let fts: i64 = store.conn().query_row("SELECT COUNT(*) FROM readings_fts", [], |r| r.get(0)).unwrap();
+        assert_eq!(fts, 0);
+    }
+
+    #[test]
+    fn readings_reject_broken_cards() {
+        let (_dir, store) = store();
+        let err = store.upsert_reading(&new_reading("", 3, "We propose X.", "t", "X")).unwrap_err();
+        assert_eq!(err, "精读卡片缺少论文");
+        let err = store.upsert_reading(&new_reading("p1", 0, "We propose X.", "t", "X")).unwrap_err();
+        assert_eq!(err, "页码从 1 开始");
+        let row: i64 = store.conn().query_row("SELECT COUNT(*) FROM readings", [], |r| r.get(0)).unwrap();
+        assert_eq!(row, 0);
+    }
 }
 
 fn decode_steps(json: String) -> Vec<DerivationStep> {
@@ -1709,3 +1990,4 @@ fn decode_steps(json: String) -> Vec<DerivationStep> {
 fn decode_symbols(json: String) -> Vec<DerivationSymbol> {
     serde_json::from_str(&json).unwrap_or_default()
 }
+
