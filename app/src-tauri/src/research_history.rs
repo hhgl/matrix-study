@@ -33,6 +33,15 @@ struct Turn {
     mode: ResearchMode,
     #[serde(default)]
     source_ids: Option<Vec<String>>,
+    /// Skill used for this turn (user-picked or preloaded default), if any.
+    #[serde(default)]
+    skill: Option<String>,
+    /// Tool steps the research agent took for this turn.
+    #[serde(default)]
+    steps: Vec<crate::agent::AgentStep>,
+    /// Whether this turn was answered by the agent loop.
+    #[serde(default)]
+    agent: bool,
     #[serde(flatten)]
     answer: ResearchAnswer,
 }
@@ -97,12 +106,22 @@ pub(crate) struct ResearchRequest {
     mode: ResearchMode,
     #[serde(default)]
     notebooklm: Option<crate::notebooklm::Binding>,
+    /// Agent/技能字段：旧前端不传时默认走智能体、不指定技能。
+    #[serde(default)]
+    skill: Option<String>,
+    #[serde(default = "default_agent")]
+    agent: bool,
+}
+
+fn default_agent() -> bool {
+    true
 }
 
 fn append(
     conn: &mut Connection,
     request: ResearchRequest,
     answer: ResearchAnswer,
+    steps: Vec<crate::agent::AgentStep>,
 ) -> Result<Conversation, String> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -125,6 +144,9 @@ fn append(
             question: request.question,
             mode: request.mode,
             source_ids: Some(request.source_ids),
+            skill: request.skill,
+            steps,
+            agent: request.agent,
             answer,
         });
         let payload = serde_json::to_string(&conversation).map_err(storage_error)?;
@@ -162,7 +184,8 @@ pub(crate) async fn ask_research(
     if let Some(binding) = request.notebooklm.take() {
         let answer =
             crate::notebooklm::ask(&state, binding, &request.question, &request.source_ids).await?;
-        return append(state.open_store()?.conn_mut(), request, answer);
+        request.agent = false;
+        return append(state.open_store()?.conn_mut(), request, answer, Vec::new());
     }
     let history = conversation
         .iter()
@@ -208,16 +231,31 @@ pub(crate) async fn ask_research(
     } else {
         Vec::new()
     };
-    let answer = research::answer(
-        &state,
-        &request.question,
-        request.source_ids.clone(),
-        history,
-        request.mode,
-        notes,
-    )
-    .await?;
-    append(state.open_store()?.conn_mut(), request, answer)
+    let (answer, steps) = if request.agent {
+        let outcome = crate::agent::answer(
+            &state,
+            &request.question,
+            request.source_ids.clone(),
+            history,
+            request.mode,
+            notes,
+            request.skill.as_deref(),
+        )
+        .await?;
+        (outcome.answer, outcome.steps)
+    } else {
+        let answer = research::answer(
+            &state,
+            &request.question,
+            request.source_ids.clone(),
+            history,
+            request.mode,
+            notes,
+        )
+        .await?;
+        (answer, Vec::new())
+    };
+    append(state.open_store()?.conn_mut(), request, answer, steps)
 }
 
 #[tauri::command]
@@ -284,6 +322,8 @@ mod tests {
                     source_ids: vec!["p2".into()],
                     mode: ResearchMode::General,
                     notebooklm: None,
+                    skill: None,
+                    agent: false,
                 },
                 ResearchAnswer {
                     text: text.into(),
@@ -294,6 +334,7 @@ mod tests {
                     unavailable: vec![],
                     coverage: vec![],
                 },
+                vec![],
             )
             .unwrap();
         }

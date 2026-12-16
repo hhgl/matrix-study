@@ -468,6 +468,121 @@ async fn post_messages(
     Err("模型没有返回正文".to_string())
 }
 
+/// One `tool_use` block returned by the model.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct ApiToolCall {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub input: Value,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MessagesReply {
+    pub text: String,
+    pub tool_calls: Vec<ApiToolCall>,
+    pub stop_reason: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
+
+fn messages_url(ep: &ChatEndpoint) -> String {
+    format!("{}/v1/messages", ep.base_url.trim_end_matches('/'))
+}
+
+/// Request body for the agent loop: full message list plus optional tools.
+pub fn build_tool_body(
+    model: &str,
+    system: &str,
+    messages: &[Value],
+    tools: Option<&[Value]>,
+    max_tokens: u32,
+) -> Value {
+    let mut body = json!({
+        "model": model,
+        "max_tokens": max_tokens,
+        "system": system,
+        "messages": messages,
+    });
+    if let Some(tools) = tools.filter(|t| !t.is_empty()) {
+        body["tools"] = json!(tools);
+    }
+    if allows_disabled_thinking(model) {
+        body["thinking"] = json!({ "type": "disabled" });
+    }
+    body
+}
+
+/// Parse a non-streaming `/v1/messages` reply: text blocks plus `tool_use` blocks.
+pub fn parse_messages_reply(value: &Value) -> Result<MessagesReply, String> {
+    if value["type"] == "error" {
+        let message = value["error"]["message"].as_str().unwrap_or("未知错误");
+        return Err(format!("模型返回错误：{message}"));
+    }
+    let blocks = value["content"].as_array();
+    let mut text = String::new();
+    let mut tool_calls = Vec::new();
+    for block in blocks.into_iter().flatten() {
+        match block["type"].as_str().unwrap_or("") {
+            "text" => {
+                if let Some(t) = block["text"].as_str() {
+                    text.push_str(t);
+                }
+            }
+            "tool_use" => {
+                tool_calls.push(ApiToolCall {
+                    id: block["id"].as_str().unwrap_or("").to_string(),
+                    name: block["name"].as_str().unwrap_or("").to_string(),
+                    input: block["input"].clone(),
+                });
+            }
+            _ => {}
+        }
+    }
+    Ok(MessagesReply {
+        text,
+        tool_calls,
+        stop_reason: value["stop_reason"].as_str().unwrap_or("").to_string(),
+        input_tokens: value["usage"]["input_tokens"].as_u64().unwrap_or(0),
+        output_tokens: value["usage"]["output_tokens"].as_u64().unwrap_or(0),
+    })
+}
+
+/// Non-streaming call with a full message list and optional tools (the research
+/// agent's loop). One request; the caller decides whether to continue.
+pub async fn messages_with_tools(
+    ep: &ChatEndpoint,
+    system: &str,
+    messages: &[Value],
+    tools: Option<&[Value]>,
+    max_tokens: u32,
+) -> Result<MessagesReply, String> {
+    let body = build_tool_body(&ep.model, system, messages, tools, max_tokens);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(180))
+        .build()
+        .map_err(|e| format!("client: {e}"))?;
+    let resp = client
+        .post(messages_url(ep))
+        .header("content-type", "application/json")
+        .header("x-api-key", &ep.auth_token)
+        .header("authorization", format!("Bearer {}", ep.auth_token))
+        .header("anthropic-version", "2023-06-01")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("研究请求失败: {e}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let text = resp.text().await.unwrap_or_default();
+        return Err(format!("HTTP {}: {}", status.as_u16(), text.trim()));
+    }
+    let value: Value = resp.json().await.map_err(|e| format!("研究解析失败: {e}"))?;
+    parse_messages_reply(&value)
+}
+
 /// POSTs to `{base_url}/v1/messages` and returns a stream of parsed SSE events.
 /// Network/HTTP errors are surfaced as `Err` items; a server `error` event is
 /// also surfaced as `Err` so the caller can stop.

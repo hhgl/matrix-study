@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod annotation;
 mod asr;
 mod autochapters;
@@ -32,6 +33,7 @@ mod notebooklm;
 mod research;
 mod research_history;
 mod retrieval;
+pub mod skills;
 pub mod service;
 pub mod spec;
 mod settings;
@@ -113,6 +115,11 @@ pub fn run() {
             commands::add_course,
             commands::switch_course,
             commands::remove_course,
+            commands::list_skills,
+            commands::preview_skill,
+            commands::set_skill_enabled,
+            commands::set_skill_source,
+            commands::sync_skills,
             commands::create_paper_group,
             commands::rename_paper_group,
             commands::delete_paper_group,

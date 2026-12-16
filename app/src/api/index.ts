@@ -1146,11 +1146,21 @@ export interface ResearchAnswer {
   coverage?: { sourceId: string; title: string; verifiedQuotes: number; directPassages?: number }[];
 }
 
+export interface AgentStep {
+  kind: string;
+  name: string;
+  input: string;
+  summary: string;
+}
+
 export interface ResearchTurn extends ResearchAnswer {
   id: string;
   question: string;
   mode?: ResearchMode;
   sourceIds: string[] | null;
+  skill?: string | null;
+  steps?: AgentStep[];
+  agent?: boolean;
 }
 
 export interface ResearchConversation {
@@ -1169,6 +1179,8 @@ export interface ResearchRequest {
   question: string;
   mode: ResearchMode;
   sourceIds: string[];
+  skill?: string | null;
+  agent?: boolean;
 }
 
 export function loadResearchHistory(legacy: unknown[]): Promise<ResearchConversation[]> {
@@ -1235,4 +1247,83 @@ export function listNotebookLmNotebooks(): Promise<{ id: string; title: string }
 
 export function loginNotebookLm(fresh = false, reuseChrome = false): Promise<void> {
   return invoke("login_notebooklm", { fresh, reuseChrome });
+}
+
+
+// ---------------------------------------------------------------------------
+// Skills (in-app catalog + copied skill files)
+// ---------------------------------------------------------------------------
+
+export interface SkillEntry {
+  id: string;
+  name: string;
+  description: string;
+  version?: string;
+  root: string;
+  path: string;
+  hasManifest: boolean;
+  requiresScripts: boolean;
+  loadable: boolean;
+  disabled: boolean;
+  warnings: string[];
+}
+
+export interface SkillIssue {
+  id: string;
+  message: string;
+}
+
+export interface SkillCatalog {
+  skills: SkillEntry[];
+  issues: SkillIssue[];
+  root: string;
+  source: string;
+}
+
+export interface SkillFileInfo {
+  path: string;
+  chars: number;
+  truncated: boolean;
+}
+
+export interface SkillDigest {
+  entry: SkillEntry;
+  body: string;
+  files: SkillFileInfo[];
+  text: string;
+  warnings: string[];
+  budget: number;
+}
+
+export interface SkillSyncReport {
+  source: string;
+  dest: string;
+  skills: number;
+  files: number;
+  bytes: number;
+  issues: SkillIssue[];
+}
+
+export function listSkills(): Promise<SkillCatalog> {
+  return invoke("list_skills");
+}
+
+export function previewSkill(
+  id: string,
+  axes?: Record<string, string[]> | null,
+  onDemand?: string[] | null,
+): Promise<SkillDigest> {
+  return invoke("preview_skill", { id, axes: axes ?? null, onDemand: onDemand ?? null });
+}
+
+export function setSkillEnabled(id: string, enabled: boolean): Promise<SkillCatalog> {
+  return invoke("set_skill_enabled", { id, enabled });
+}
+
+export function setSkillSource(source: string): Promise<SkillCatalog> {
+  return invoke("set_skill_source", { source });
+}
+
+export function syncSkills(source?: string | null): Promise<SkillSyncReport> {
+  return invoke("sync_skills", { source: source ?? null });
 }

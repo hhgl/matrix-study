@@ -2,7 +2,7 @@
 // Manual-override settings. The 401 incident came from a saved override with an
 // empty token, so this form refuses to save one and can probe the endpoint
 // before saving.
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import {
   saveManualOverride,
   testLlmConnection,
@@ -11,11 +11,39 @@ import {
 } from "../api";
 import { colorThemes, type ColorTheme } from "../lib/colorTheme";
 import { useLlmConfig } from "../composables/useLlmConfig";
+import { useSkillsStore } from "../stores/skills";
 
-defineProps<{ current: LlmConfig | null; visible: boolean }>();
+const props = defineProps<{ current: LlmConfig | null; visible: boolean }>();
 const theme = defineModel<ColorTheme>("theme", { default: "light" });
 const emit = defineEmits<{ (e: "close"): void }>();
 const llm = useLlmConfig();
+const skills = useSkillsStore();
+const skillSource = ref("");
+const syncing = ref(false);
+const skillMessage = ref("");
+
+watch(
+  () => props.visible,
+  (visible) => {
+    if (!visible) return;
+    void skills.load().then(() => {
+      if (!skillSource.value) skillSource.value = skills.source;
+    });
+  },
+  { immediate: true },
+);
+
+async function syncSkillSource() {
+  if (syncing.value) return;
+  syncing.value = true;
+  skillMessage.value = "";
+  const report = await skills.sync(skillSource.value.trim() || null);
+  if (report) {
+    skillSource.value = report.source;
+    skillMessage.value = `已复制 ${report.skills} 个技能（${report.files} 个文件）到应用内副本`;
+  }
+  syncing.value = false;
+}
 
 const enabled = ref(false);
 const baseUrl = ref("");
@@ -103,6 +131,46 @@ async function test() {
           </label>
         </div>
       </fieldset>
+
+      <h3 class="section-title">技能库</h3>
+      <section class="skills" data-role="skills-section">
+        <p class="current" data-role="skills-root">
+          应用内副本：<b>{{ skills.root || "—" }}</b>
+        </p>
+        <p class="current" data-role="skills-source">技能源：{{ skills.source || "—" }}</p>
+        <div class="grid">
+          <label class="wide">技能源目录<input v-model="skillSource" data-role="skill-source" placeholder="/Users/you/.claude/skills" /></label>
+        </div>
+        <footer class="actions">
+          <button data-action="sync-skills" :disabled="syncing" @click="syncSkillSource">
+            {{ syncing ? "同步中…" : "同步到应用内副本" }}
+          </button>
+        </footer>
+        <p v-if="skillMessage" class="ok" data-role="skills-message">{{ skillMessage }}</p>
+        <p v-if="skills.error" class="error" data-role="skills-error">{{ skills.error }}</p>
+        <ul class="skill-list" data-role="skill-list">
+          <li v-for="skill in skills.skills" :key="skill.id" class="skill-item" :data-skill-id="skill.id">
+            <label class="skill-check">
+              <input
+                type="checkbox"
+                :checked="!skill.disabled"
+                :disabled="!skill.loadable"
+                data-role="skill-toggle"
+                @change="skills.setEnabled(skill.id, ($event.target as HTMLInputElement).checked)"
+              />
+              <b>{{ skill.name }}</b>
+              <span v-if="skill.version" class="skill-version">v{{ skill.version }}</span>
+              <span v-if="skill.requiresScripts" class="skill-flag">需要脚本（不可加载）</span>
+              <span v-else-if="!skill.loadable" class="skill-flag">不可加载</span>
+            </label>
+            <p class="skill-desc">{{ skill.description }}</p>
+            <p v-for="(warning, i) in skill.warnings" :key="i" class="skill-warning">{{ warning }}</p>
+          </li>
+        </ul>
+        <ul v-if="skills.issues.length" class="issue-list" data-role="skill-issues">
+          <li v-for="(issue, i) in skills.issues" :key="i">{{ issue.id }}：{{ issue.message }}</li>
+        </ul>
+      </section>
 
       <h3 class="section-title">模型设置</h3>
       <p class="current" data-role="current-model">
@@ -251,5 +319,57 @@ async function test() {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--on-accent);
+}
+.skills {
+  margin: 8px 0 14px;
+}
+.skills .current {
+  margin: 4px 0;
+  word-break: break-all;
+}
+.skill-list {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.skill-item {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border, #3a3f4b);
+}
+.skill-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.skill-version {
+  color: var(--muted);
+  font-size: 11px;
+}
+.skill-flag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(247, 178, 103, 0.18);
+  color: #c98a3f;
+  font-size: 11px;
+}
+.skill-desc {
+  margin: 3px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.skill-warning {
+  margin: 2px 0 0;
+  color: #c98a3f;
+  font-size: 11px;
+}
+.issue-list {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  color: #c98a3f;
+  font-size: 12px;
 }
 </style>

@@ -2135,6 +2135,51 @@ pub fn remove_course(state: State<'_, AppState>, id: String) -> Result<(), Strin
 }
 
 #[tauri::command]
+pub fn list_skills(state: State<'_, AppState>) -> crate::skills::SkillCatalog {
+    state.skills_catalog()
+}
+
+#[tauri::command]
+pub fn preview_skill(
+    state: State<'_, AppState>,
+    id: String,
+    axes: Option<std::collections::BTreeMap<String, Vec<String>>>,
+    on_demand: Option<Vec<String>>,
+) -> Result<crate::skills::SkillDigest, String> {
+    let query = crate::skills::LoadQuery {
+        axes: axes.unwrap_or_default(),
+        on_demand: on_demand.unwrap_or_default(),
+        budget: 0,
+    };
+    state.skills_load(&id, &query)
+}
+
+#[tauri::command]
+pub fn set_skill_enabled(
+    state: State<'_, AppState>,
+    id: String,
+    enabled: bool,
+) -> Result<crate::skills::SkillCatalog, String> {
+    state.skills_set_enabled(&id, enabled)
+}
+
+#[tauri::command]
+pub fn set_skill_source(
+    state: State<'_, AppState>,
+    source: String,
+) -> Result<crate::skills::SkillCatalog, String> {
+    state.skills_set_source(&source)
+}
+
+#[tauri::command]
+pub fn sync_skills(
+    state: State<'_, AppState>,
+    source: Option<String>,
+) -> Result<crate::skills::SkillSyncReport, String> {
+    state.skills_sync(source.as_deref())
+}
+
+#[tauri::command]
 pub fn create_paper_group(
     state: State<'_, AppState>,
     name: String,

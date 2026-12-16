@@ -56,4 +56,9 @@ describe("PaperInsightsPanel", () => {
     const failed = mountPanel({ error: "模型没有返回正文" });
     expect(failed.find('[data-role="insights-error"]').text()).toContain("模型没有返回正文");
   });
+  it("offers a deep-read entry that loads the paper reading skill", async () => {
+    const w = mountPanel({ summary: SUMMARY });
+    await w.find('[data-action="deep-read-insights"]').trigger("click");
+    expect(w.emitted("deep-read")).toEqual([[]]);
+  });
 });

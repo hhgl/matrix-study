@@ -9,22 +9,27 @@ defineProps<{
   loading: boolean;
   error: string;
 }>();
-defineEmits<{ (e: "generate", force: boolean): void }>();
+defineEmits<{ (e: "generate", force: boolean): void; (e: "deep-read"): void }>();
 </script>
 
 <template>
   <div class="paper-insights" data-paper-insights>
     <div class="insights-head">
       <h2>论文速览</h2>
-      <button
-        type="button"
-        class="secondary"
-        :disabled="loading"
-        data-action="generate-insights"
-        @click="$emit('generate', summary !== null)"
-      >
-        {{ summary ? "重新生成" : "生成速览" }}
-      </button>
+      <div class="insights-actions">
+        <button type="button" class="secondary" data-action="deep-read-insights" @click="$emit('deep-read')">
+          深读全文（技能）
+        </button>
+        <button
+          type="button"
+          class="secondary"
+          :disabled="loading"
+          data-action="generate-insights"
+          @click="$emit('generate', summary !== null)"
+        >
+          {{ summary ? "重新生成" : "生成速览" }}
+        </button>
+      </div>
     </div>
 
     <p v-if="error" class="insights-error" data-role="insights-error">{{ error }}</p>
@@ -83,6 +88,10 @@ defineEmits<{ (e: "generate", force: boolean): void }>();
   color: var(--fg);
   font-size: 13px;
   line-height: 1.65;
+}
+.insights-actions {
+  display: flex;
+  gap: 8px;
 }
 .insights-head {
   display: flex;

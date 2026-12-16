@@ -6,6 +6,7 @@ import {
 } from "../api";
 import { renderMarkdown } from "../lib/renderMarkdown";
 import ModelPicker from "./ModelPicker.vue";
+import SkillPicker from "./SkillPicker.vue";
 
 const props = defineProps<{ courses: Course[] }>();
 const emit = defineEmits<{ "open-source": [id: string, page?: number, section?: string] }>();
@@ -81,6 +82,7 @@ function restoreBinding() {
   } catch { /* An unreadable binding can be entered again. */ }
 }
 const mode = ref<ResearchMode>("general");
+const skill = ref<string | null>(null);
 const modeLabels: Record<ResearchMode, string> = {
   general: "普通问答",
   closeReading: "文献精读",
@@ -139,6 +141,7 @@ function switchTo(conversation?: ResearchConversation) {
   engine.value = conversation?.turns[conversation.turns.length - 1]?.provider === "notebooklm" ? "notebooklm" : "matrixstudy";
   sourceIds.value = [...(conversation?.sourceIds ?? [])];
   mode.value = conversation?.turns[conversation.turns.length - 1]?.mode ?? "general";
+  skill.value = conversation?.turns[conversation.turns.length - 1]?.skill ?? null;
   question.value = "";
   error.value = "";
   sourcesOpen.value = false;
@@ -235,7 +238,8 @@ async function send() {
   } : undefined;
   const version = draftVersion;
   const scope = [...sourceIds.value];
-  if (!pending || pending.question !== prompt || pending.mode !== mode.value || JSON.stringify(pending.notebooklm) !== JSON.stringify(remote) || JSON.stringify(pending.sourceIds) !== JSON.stringify(scope)) {
+  const chosenSkill = skill.value;
+  if (!pending || pending.question !== prompt || pending.mode !== mode.value || (pending.skill ?? null) !== chosenSkill || JSON.stringify(pending.notebooklm) !== JSON.stringify(remote) || JSON.stringify(pending.sourceIds) !== JSON.stringify(scope)) {
     pending = {
       conversationId: selected.value || crypto.randomUUID(),
       requestId: crypto.randomUUID(),
@@ -244,6 +248,8 @@ async function send() {
       sourceIds: scope,
       mode: mode.value,
       notebooklm: remote,
+      skill: chosenSkill,
+      agent: true,
     };
   }
   busy.value = true;
@@ -290,6 +296,7 @@ const availablePrompts = computed(() => {
 function retryQuestion(turn: ResearchTurn) {
   if (turn.sourceIds) sourceIds.value = [...turn.sourceIds];
   mode.value = turn.mode ?? "general";
+  skill.value = turn.skill ?? null;
   question.value = turn.question;
   composer.value?.focus();
 }
@@ -341,6 +348,17 @@ function choosePrompt(prompt: typeof prompts[number]) {
             <p v-if="turn.provider === 'notebooklm'" class="scope">
               NotebookLM · {{ turn.citations.length ? `${turn.citations.length} 条来源引用` : "未返回可匹配的引用" }}
             </p>
+            <details v-if="turn.steps?.length" class="citation agent-steps" data-role="agent-steps">
+              <summary>研究过程 · {{ turn.steps.length }} 步</summary>
+              <ol>
+                <li v-for="(step, i) in turn.steps" :key="i">
+                  <span class="step-kind">{{ step.kind === "skill" ? "技能" : "工具" }}</span>
+                  <code>{{ step.name }}</code>
+                  <span v-if="step.input" class="step-input">{{ step.input }}</span>
+                  <span class="step-summary">{{ step.summary }}</span>
+                </li>
+              </ol>
+            </details>
             <div class="answer" v-html="renderMarkdown(turn.text)" />
             <p v-if="turn.unavailable.length" class="notice">无法读取正文：{{ turn.unavailable.join("、") }}</p>
             <p v-if="turn.evidence?.length" class="notice">
@@ -425,6 +443,7 @@ function choosePrompt(prompt: typeof prompts[number]) {
             <p class="scope">发送问题到已绑定的 NotebookLM 笔记本。请绑定对应版本的现有来源。</p>
           </fieldset>
           <div class="actions">
+            <SkillPicker v-if="engine === 'matrixstudy'" v-model="skill" />
             <select v-model="mode" aria-label="研究模式" :disabled="busy">
               <option v-for="(label, id) in modeLabels" :key="id" :value="id">{{ label }}</option>
             </select>
@@ -499,4 +518,10 @@ blockquote { margin: 10px 0; white-space: pre-wrap; }
   .research-page { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .history { max-height: 22vh; border-right: 0; border-bottom: 1px solid var(--line); }
 }
+.agent-steps ol { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; }
+.agent-steps li { font-size: 12px; color: var(--fg-dim); }
+.agent-steps code { color: var(--fg); }
+.step-kind { display: inline-block; min-width: 26px; margin-right: 4px; color: var(--accent, #7c6ee6); }
+.step-input { margin: 0 4px; }
+.step-summary { display: block; }
 </style>

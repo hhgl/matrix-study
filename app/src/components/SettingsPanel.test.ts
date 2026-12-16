@@ -1,10 +1,47 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
+import { createPinia, setActivePinia } from "pinia";
 import SettingsPanel from "./SettingsPanel.vue";
 import { resetLlmConfigState } from "../composables/useLlmConfig";
 
 const saveMock = vi.fn();
 const testMock = vi.fn();
+const listSkillsMock = vi.fn();
+const setSkillEnabledMock = vi.fn();
+const syncSkillsMock = vi.fn();
+
+const SKILL_CATALOG = {
+  skills: [
+    {
+      id: "nature-paper-xray",
+      name: "Nature Paper X-Ray",
+      description: "把论文读穿",
+      version: "1.0.0",
+      root: "nature-paper-xray",
+      path: "skills/nature-paper-xray/SKILL.md",
+      hasManifest: true,
+      requiresScripts: false,
+      loadable: true,
+      disabled: false,
+      warnings: [],
+    },
+    {
+      id: "nature-paper-card",
+      name: "Nature Paper Card",
+      description: "需要脚本",
+      root: "nature-paper-card",
+      path: "skills/nature-paper-card/SKILL.md",
+      hasManifest: true,
+      requiresScripts: true,
+      loadable: false,
+      disabled: false,
+      warnings: ["需要脚本"],
+    },
+  ],
+  issues: [],
+  root: "/app/skills",
+  source: "/home/.claude/skills",
+};
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
@@ -14,6 +51,9 @@ vi.mock("../api", async (importOriginal) => {
     testLlmConnection: (...a: unknown[]) => testMock(...a),
     getLlmConfig: vi.fn(),
     listModels: vi.fn(() => Promise.resolve([])),
+    listSkills: (...a: unknown[]) => listSkillsMock(...a),
+    setSkillEnabled: (...a: unknown[]) => setSkillEnabledMock(...a),
+    syncSkills: (...a: unknown[]) => syncSkillsMock(...a),
   };
 });
 
@@ -30,9 +70,20 @@ function mountPanel() {
 }
 
 beforeEach(() => {
+  setActivePinia(createPinia());
   resetLlmConfigState();
   saveMock.mockReset().mockResolvedValue(CURRENT);
   testMock.mockReset().mockResolvedValue("ark-code-latest 可用（输入 42 tokens）");
+  listSkillsMock.mockReset().mockResolvedValue(SKILL_CATALOG);
+  setSkillEnabledMock.mockReset().mockResolvedValue(SKILL_CATALOG);
+  syncSkillsMock.mockReset().mockResolvedValue({
+    source: "/home/.claude/skills",
+    dest: "/app/skills",
+    skills: 23,
+    files: 180,
+    bytes: 1024,
+    issues: [],
+  });
 });
 
 describe("SettingsPanel", () => {
@@ -102,5 +153,31 @@ describe("SettingsPanel", () => {
       expect(w.find("[data-role='settings-error']").exists()).toBe(true),
     );
     expect(w.find("[data-role='settings-error']").text()).toContain("401");
+  });
+
+  it("lists the skill library and toggles a loadable skill", async () => {
+    const w = mountPanel();
+    await flushPromises();
+    const items = w.findAll("[data-role='skill-list'] .skill-item");
+    expect(items).toHaveLength(2);
+    expect(w.find("[data-role='skills-root']").text()).toContain("/app/skills");
+    expect(w.find("[data-role='skills-source']").text()).toContain("/home/.claude/skills");
+    const toggle = w.get("[data-skill-id='nature-paper-xray'] [data-role='skill-toggle']");
+    await toggle.setValue(false);
+    expect(setSkillEnabledMock).toHaveBeenCalledWith("nature-paper-xray", false);
+    const blocked = w.get("[data-skill-id='nature-paper-card'] [data-role='skill-toggle']");
+    expect(blocked.attributes("disabled")).toBeDefined();
+  });
+
+  it("copies a source directory into the in-app skills copy", async () => {
+    const w = mountPanel();
+    await flushPromises();
+    const input = w.get("[data-role='skill-source']");
+    expect((input.element as HTMLInputElement).value).toBe("/home/.claude/skills");
+    await input.setValue("/other/skills");
+    await w.get("[data-action='sync-skills']").trigger("click");
+    await flushPromises();
+    expect(syncSkillsMock).toHaveBeenCalledWith("/other/skills");
+    expect(w.find("[data-role='skills-message']").text()).toContain("23 个技能");
   });
 });

@@ -858,6 +858,32 @@ impl AppState {
         crate::store::SessionStore::open(self.app_data_dir.join("study.db"))
     }
 
+    /// Skills live in `<app_data>/skills` (the in-app copy). These helpers keep
+    /// the private state paths inside this module.
+    pub fn skills_catalog(&self) -> crate::skills::SkillCatalog {
+        crate::skills::catalog(&self.app_data_dir, &self.home)
+    }
+
+    pub fn skills_load(&self, id: &str, query: &crate::skills::LoadQuery) -> Result<crate::skills::SkillDigest, String> {
+        crate::skills::load_digest(&self.app_data_dir, &self.home, id, query)
+    }
+
+    pub fn skills_load_feature(&self, feature: &str) -> Result<crate::skills::SkillDigest, String> {
+        crate::skills::load_for_feature(&self.app_data_dir, &self.home, feature)
+    }
+
+    pub fn skills_set_enabled(&self, id: &str, enabled: bool) -> Result<crate::skills::SkillCatalog, String> {
+        crate::skills::set_enabled(&self.app_data_dir, &self.home, id, enabled)
+    }
+
+    pub fn skills_set_source(&self, source: &str) -> Result<crate::skills::SkillCatalog, String> {
+        crate::skills::set_source(&self.app_data_dir, &self.home, source)
+    }
+
+    pub fn skills_sync(&self, source: Option<&str>) -> Result<crate::skills::SkillSyncReport, String> {
+        crate::skills::sync_skills(&self.app_data_dir, &self.home, source)
+    }
+
     pub fn load_index(&self) -> Result<Index, String> {
         self.load_index_at(&self.data_dir())
     }
@@ -1262,8 +1288,12 @@ impl AppState {
         P: Fn(usize, usize),
     {
         let total = existing.episodes.len();
-        let work_root =
-            std::env::temp_dir().join(format!("matrixstudy-frames-{}", std::process::id()));
+        static FRAME_WORK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let frame_seq = FRAME_WORK_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let work_root = std::env::temp_dir().join(format!(
+            "matrixstudy-frames-{}-{frame_seq}",
+            std::process::id()
+        ));
         let mut drafts: Vec<crate::autochapters::EpisodeDraft> = Vec::new();
         let mut vision_error: Option<String> = None;
 
@@ -2322,9 +2352,19 @@ impl AppState {
         }
 
         let budget = 2600;
+        // nature-reader 的「原文保真」条款作为精读约束；技能缺失或无法加载时照常精读。
+        let mut system = crate::annotation::CLOSE_READING_SYSTEM.to_string();
+        if let Ok(grounding) = self.skills_load_feature(crate::skills::FEATURE_GROUNDING) {
+            if !grounding.text.trim().is_empty() {
+                system.push_str(
+                    "\n\n以下是可选的论文阅读技能（事实保真、术语与翻译边界）；若与上面的 JSON 输出要求冲突，以 JSON 输出要求为准：\n",
+                );
+                system.push_str(&grounding.text);
+            }
+        }
         let raw = crate::llm::complete(
             endpoint,
-            crate::annotation::CLOSE_READING_SYSTEM,
+            &system,
             &crate::annotation::close_reading_prompt(trimmed, context),
             budget,
         )
@@ -4974,6 +5014,105 @@ mod tests {
         // Nothing is missing any more: no request is made.
         let dead = endpoint("http://127.0.0.1:1".into());
         assert_eq!(f.state.backfill_reading_phonetics_with(&dead).await.unwrap(), 0);
+    }
+
+    fn tool_turn(id: &str, name: &str, input: serde_json::Value) -> String {
+        serde_json::json!({
+            "content": [
+                {"type": "text", "text": ""},
+                {"type": "tool_use", "id": id, "name": name, "input": input}
+            ],
+            "stop_reason": "tool_use",
+            "usage": {"input_tokens": 12, "output_tokens": 4}
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn research_agent_runs_tools_and_files_cited_evidence() {
+        use crate::research::ResearchMode;
+        let (dir, state) = paper_state();
+        let outline = tool_turn("t1", "paper_outline", serde_json::json!({}));
+        let section = tool_turn(
+            "t2",
+            "read_section",
+            serde_json::json!({"source": "S1", "section": "2"}),
+        );
+        let final_answer = serde_json::json!({
+            "content": [{"type": "text", "text": "论文采用滑动窗口注意力 [S1]。"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 20, "output_tokens": 8}
+        })
+        .to_string();
+        let base_url = spawn_mock_json_server_sequence(vec![
+            ("200 OK", outline),
+            ("200 OK", section),
+            ("200 OK", final_answer),
+        ])
+        .await;
+        let home = dir.path().join("home");
+        fs::create_dir_all(home.join(".claude")).unwrap();
+        fs::create_dir_all(home.join(".cc-switch")).unwrap();
+        let env = serde_json::json!({"env": {
+            "ANTHROPIC_BASE_URL": base_url,
+            "ANTHROPIC_AUTH_TOKEN": "token",
+            "ANTHROPIC_MODEL": "test-model"
+        }})
+        .to_string();
+        fs::write(home.join(".claude").join("settings.json"), &env).unwrap();
+        fs::write(
+            home.join(".cc-switch").join("settings.json"),
+            r#"{"currentProviderClaude":"uuid-1"}"#,
+        )
+        .unwrap();
+        let conn = rusqlite::Connection::open(home.join(".cc-switch").join("cc-switch.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE providers (id TEXT, app_type TEXT, name TEXT,
+             settings_config TEXT, sort_index INTEGER);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO providers (id, app_type, name, settings_config, sort_index)
+             VALUES ('uuid-1','claude','mock',?1,0)",
+            [&env],
+        )
+        .unwrap();
+        let outcome = crate::agent::answer(
+            &state,
+            "论文用了什么注意力？",
+            vec!["paper-demo".into()],
+            Vec::new(),
+            ResearchMode::CloseReading,
+            Vec::new(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(outcome.answer.text.contains("[S1]"));
+        assert_eq!(outcome.answer.citations.len(), 1);
+        assert_eq!(outcome.answer.citations[0].label, "S1");
+        assert_eq!(outcome.answer.citations[0].page, Some(2));
+        let names: Vec<&str> = outcome.steps.iter().map(|step| step.name.as_str()).collect();
+        assert_eq!(names, vec!["paper_outline", "read_section"]);
+        assert_eq!(outcome.answer.coverage[0].direct_passages, 1);
+    }
+
+    #[tokio::test]
+    async fn research_agent_rejects_an_unknown_skill_before_calling_the_model() {
+        use crate::research::ResearchMode;
+        let (_dir, state) = paper_state();
+        let error = crate::agent::answer(
+            &state,
+            "问题",
+            vec!["paper-demo".into()],
+            Vec::new(),
+            ResearchMode::General,
+            Vec::new(),
+            Some("no-such-skill"),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("没有这个技能"), "{error}");
     }
 }
 

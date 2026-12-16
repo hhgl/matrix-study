@@ -161,6 +161,16 @@ function analyzePaperGroup(ids: string[], name: string) {
   const question = `这组论文「${name}」之间有什么关联？请比较它们的研究问题、方法、结果和局限，指出可以直接比较的证据、继承关系与分歧。`;
   openResearch(ids, undefined, question, "compare");
 }
+function deepReadActivePaper() {
+  const id = courses.active?.id;
+  if (!id) return;
+  openResearch(
+    [id],
+    undefined,
+    "请深读这篇论文：重建研究问题与约束、承重设计、关键公式与数字例子、证据边界和局限。",
+    "closeReading",
+  );
+}
 /** Which catalogue the 探索 page opens on; each library column sends the user to its own one. */
 const discoverSource = ref<"arxiv" | "bilibili">("arxiv");
 const selectedNotebookId = ref("");
@@ -1891,6 +1901,8 @@ async function reloadLlm() {
       <span class="app-title">{{ emptyLibrary ? "资料库" : courses.active?.title ?? "课程" }}</span>
       <button v-if="isDocument && courses.active && !onPapers && !emptyLibrary" type="button" class="chapter-auto-btn"
         @click="openResearch([courses.active.id])">问这篇文献</button>
+      <button v-if="isPaper && courses.active && !onPapers && !emptyLibrary" type="button" class="chapter-auto-btn"
+        data-action="deep-read-paper" @click="deepReadActivePaper">深读这篇论文</button>
       <span v-if="linkage.followMode" class="badge follow-on">跟随模式</span>
       <span v-else class="badge follow-off">已暂停跟随</span>
       <button
@@ -2283,6 +2295,7 @@ async function reloadLlm() {
             :loading="paperSummaryLoading"
             :error="paperSummaryError"
             @generate="loadPaperSummary"
+            @deep-read="deepReadActivePaper"
           />
         </main>
 
