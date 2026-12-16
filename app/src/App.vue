@@ -2093,7 +2093,6 @@ async function reloadLlm() {
             v-if="isPaper"
             v-show="centerTab === 'knowledge'"
             :paper-id="courses.active?.id ?? ''"
-            :paper-title="courses.active?.title ?? ''"
             @jump="openNotebookSource"
           />
           <FormulaPanel

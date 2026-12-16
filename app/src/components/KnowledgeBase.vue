@@ -4,6 +4,7 @@
 import { computed, ref, watch } from "vue";
 import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { useCoursesStore } from "../stores/courses";
 import { useReadingsStore } from "../stores/readings";
 import type { ReadingCard } from "../api";
 import ReadingPanel from "./ReadingPanel.vue";
@@ -11,7 +12,6 @@ import ReadingPanel from "./ReadingPanel.vue";
 const props = defineProps<{
   /** The paper whose tab is open; 「仅本篇」 lists only its cards. */
   paperId: string;
-  paperTitle: string;
 }>();
 
 const emit = defineEmits<{
@@ -21,12 +21,14 @@ const emit = defineEmits<{
 type View = "patterns" | "words" | "all";
 const view = ref<View>("patterns");
 const readings = useReadingsStore();
+const courses = useCoursesStore();
 
 const READY = (card: ReadingCard) => ({ status: "ready" as const, reading: card.reading, error: "" });
 const currentId = ref<number | null>(null);
 const current = computed(() => readings.cards.find((c) => c.id === currentId.value) ?? null);
 
-const titleOf = (courseId: string) => (courseId === props.paperId ? props.paperTitle : courseId);
+/** Every saved sentence says which paper it came from, by title rather than folder id. */
+const titleOf = (courseId: string) => courses.courses.find((c) => c.id === courseId)?.title ?? courseId;
 const sourceOf = (card: ReadingCard) =>
   `${titleOf(card.courseId)}${card.section ? ` · ${card.section}` : ""} · 第 ${card.pdfPage} 页`;
 

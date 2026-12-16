@@ -3,6 +3,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import type { ReadingCard } from "../api";
 import KnowledgeBase from "./KnowledgeBase.vue";
+import { useCoursesStore } from "../stores/courses";
 import { useReadingsStore, type ReadingsBackend } from "../stores/readings";
 
 const openDialog = vi.fn();
@@ -58,11 +59,18 @@ function fakeBackend(cards: ReadingCard[] = CARDS) {
   return { backend, calls, exports, removed };
 }
 
-function mountKb(cards: ReadingCard[] = CARDS) {
+function mountKb(cards: ReadingCard[] = CARDS, titles: Record<string, string> = { paper: "Hybrid AI" }) {
   const fake = fakeBackend(cards);
+  useCoursesStore().courses = Object.entries(titles).map(([id, title]) => ({
+    id,
+    title,
+    instructor: "",
+    path: `/tmp/${id}`,
+    pageOffset: 0,
+  }));
   const store = useReadingsStore();
   store.bindBackend(fake.backend);
-  const w = mount(KnowledgeBase, { props: { paperId: "paper", paperTitle: "Hybrid AI" } });
+  const w = mount(KnowledgeBase, { props: { paperId: "paper" } });
   return { w, store, fake };
 }
 
@@ -81,9 +89,13 @@ describe("KnowledgeBase", () => {
   });
 
   it("groups example sentences by pattern and opens a card with its source", async () => {
-    const { w, fake } = mountKb();
+    const { w, fake } = mountKb(CARDS, { paper: "Hybrid AI", other: "Other Paper" });
     await flushPromises();
     expect(fake.calls).toEqual([[null, null]]);
+    expect(w.findAll(".src").map((x) => x.text())).toEqual([
+      "Hybrid AI · III · 第 3 页",
+      "Other Paper · III · 第 7 页",
+    ]);
     expect(w.find('[data-role="kb-counts"]').text()).toBe("3 句 · 1 个句型 · 2 个词");
     const groups = w.findAll('[data-role="pattern-group"]');
     expect(groups).toHaveLength(1);
@@ -97,9 +109,9 @@ describe("KnowledgeBase", () => {
     await groups[0].findAll('[data-action="open-card"]')[1].trigger("click");
     const detail = w.find('[data-role="kb-detail"]');
     expect(detail.text()).toContain("我们提出一种新指标");
-    // A card from another paper shows its own source, not the open paper's title.
+    // A card from another paper shows that paper's title and page.
     expect(detail.text()).not.toContain("Hybrid AI");
-    expect(detail.text()).toContain("other · III · 第 7 页");
+    expect(detail.find('[data-role="reading-source"]').text()).toBe("Other Paper · III · 第 7 页");
     await detail.find('[data-action="back-to-paper"]').trigger("click");
     expect(w.emitted("jump")).toEqual([["other", 7]]);
   });
