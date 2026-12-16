@@ -324,4 +324,48 @@ describe("LibraryPanel", () => {
     expect(w.find('[data-group-id="g-1"]').exists()).toBe(false);
     delete (globalThis as { confirm?: unknown }).confirm;
   });
+
+  it("collapses and expands paper groups like a tree", async () => {
+    const store = useCoursesStore();
+    const group = { id: "g-1", name: "必读", paperIds: ["paper-attn"] };
+    backend.listCourses.mockResolvedValueOnce({ activeCourseId: "matrix", courses: ALL_COURSES, paperGroups: [group] });
+    await store.load();
+    const w = mountPanel({ focus: "paper" });
+    await flushPromises();
+    expect(w.find('[data-course-id="paper-attn"]').exists()).toBe(true);
+    expect(w.find('[data-course-id="paper-mistral"]').exists()).toBe(true);
+    await w.find('[data-group-toggle="g-1"]').trigger("click");
+    expect(w.find('[data-group-toggle="g-1"]').attributes("aria-expanded")).toBe("false");
+    expect(w.find('[data-course-id="paper-attn"]').exists()).toBe(false);
+    expect(w.find('[data-course-id="paper-mistral"]').exists()).toBe(true);
+    await w.find('[data-group-toggle="__ungrouped__"]').trigger("click");
+    expect(w.find('[data-course-id="paper-mistral"]').exists()).toBe(false);
+    await w.find('[data-group-toggle="g-1"]').trigger("click");
+    expect(w.find('[data-course-id="paper-attn"]').exists()).toBe(true);
+    await w.find('[data-role="library-filter"]').setValue("attention");
+    await flushPromises();
+    expect(w.find('[data-course-id="paper-attn"]').exists()).toBe(true);
+    await w.find('[data-role="library-filter"]').setValue("");
+    await flushPromises();
+    expect(w.find('[data-course-id="paper-attn"]').exists()).toBe(true);
+    expect(w.find('[data-course-id="paper-mistral"]').exists()).toBe(false);
+  });
+
+  it("collapses the whole papers tree from its root", async () => {
+    const store = useCoursesStore();
+    backend.listCourses.mockResolvedValueOnce({
+      activeCourseId: "matrix",
+      courses: ALL_COURSES,
+      paperGroups: [{ id: "g-1", name: "必读", paperIds: ["paper-attn"] }],
+    });
+    await store.load();
+    const w = mountPanel({ focus: "paper" });
+    await flushPromises();
+    await w.find('[data-role="papers-root-toggle"]').trigger("click");
+    expect(w.find('[data-role="papers-root-toggle"]').attributes("aria-expanded")).toBe("false");
+    expect(w.find('[data-course-id]').exists()).toBe(false);
+    expect(w.find('[data-group-id="g-1"]').exists()).toBe(false);
+    await w.find('[data-role="papers-root-toggle"]').trigger("click");
+    expect(w.find('[data-course-id="paper-attn"]').exists()).toBe(true);
+  });
 });

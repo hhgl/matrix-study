@@ -34,6 +34,11 @@ const newGroupName = ref("");
 const renamingId = ref("");
 const renameName = ref("");
 const groupBusy = ref(false);
+/** Tree state: a collapsed section id hides its papers; searching always shows matches. */
+const collapsedSections = ref<Record<string, boolean>>({});
+const papersCollapsed = ref(false);
+const searchActive = computed(() => !!query.value.trim());
+const papersHidden = computed(() => !searchActive.value && papersCollapsed.value);
 
 function matches(course: Course): boolean {
   const q = query.value.trim().toLowerCase();
@@ -157,6 +162,14 @@ function analyzeGroup(group: PaperGroup) {
   emit("analyze-group", ids, group.name);
 }
 
+function isCollapsed(id: string): boolean {
+  return !searchActive.value && !!collapsedSections.value[id];
+}
+
+function toggleSection(id: string) {
+  collapsedSections.value = { ...collapsedSections.value, [id]: !collapsedSections.value[id] };
+}
+
 /** Badges are optional: a failed probe must not block switching courses. */
 async function loadStatuses() {
   try {
@@ -241,6 +254,11 @@ defineExpose({
   assignGroup,
   analyzeGroup,
   groupOf,
+  collapsedSections,
+  papersCollapsed,
+  papersHidden,
+  isCollapsed,
+  toggleSection,
 });
 </script>
 
@@ -368,7 +386,19 @@ defineExpose({
       </button>
       </template>
       <template v-else>
-      <p class="group">论文</p>
+      <div class="group-row">
+        <button
+          type="button"
+          class="tree-caret root-caret"
+          data-role="papers-root-toggle"
+          :aria-expanded="!papersHidden"
+          :aria-label="papersHidden ? '展开论文列表' : '收起论文列表'"
+          :title="papersHidden ? '展开论文列表' : '收起论文列表'"
+          @click="papersCollapsed = !papersCollapsed"
+        >{{ papersHidden ? "▸" : "▾" }}</button>
+        <p class="group">论文</p>
+      </div>
+      <template v-if="!papersHidden">
       <template v-for="section in paperSections" :key="section.id || '__all__'">
         <div class="paper-group" :data-group-id="section.group ? section.group.id : undefined">
         <div v-if="section.group" class="paper-group-head">
@@ -387,8 +417,19 @@ defineExpose({
             <button type="button" class="group-btn" data-action="cancel-group-rename" @click="renamingId = ''; renameName = ''">取消</button>
           </template>
           <template v-else>
-            <span class="paper-group-title">{{ section.name }}</span>
-            <span class="paper-group-count">{{ paperCount(section.group) }} 篇</span>
+            <button
+              type="button"
+              class="group-toggle"
+              data-action="toggle-group"
+              :data-group-toggle="section.group.id"
+              :aria-expanded="!isCollapsed(section.group.id)"
+              :title="isCollapsed(section.group.id) ? '展开分组' : '收起分组'"
+              @click="toggleSection(section.group.id)"
+            >
+              <span class="caret">{{ isCollapsed(section.group.id) ? "▸" : "▾" }}</span>
+              <span class="paper-group-title">{{ section.name }}</span>
+              <span class="paper-group-count">{{ paperCount(section.group) }} 篇</span>
+            </button>
             <button
               type="button"
               class="group-btn"
@@ -402,7 +443,21 @@ defineExpose({
             <button type="button" class="group-btn danger" data-action="delete-group" :data-group-delete="section.group.id" @click="removeGroup(section.group)">删除</button>
           </template>
         </div>
-        <p v-else-if="hasGroups && section.id === '__ungrouped__'" class="paper-group-title ungrouped">{{ section.name }}</p>
+        <button
+          v-else-if="hasGroups && section.id === '__ungrouped__'"
+          type="button"
+          class="group-toggle ungrouped-toggle"
+          data-action="toggle-group"
+          :data-group-toggle="section.id"
+          :aria-expanded="!isCollapsed(section.id)"
+          :title="isCollapsed(section.id) ? '展开未分组论文' : '收起未分组论文'"
+          @click="toggleSection(section.id)"
+        >
+          <span class="caret">{{ isCollapsed(section.id) ? "▸" : "▾" }}</span>
+          <span class="paper-group-title ungrouped">{{ section.name }}</span>
+          <span class="paper-group-count">{{ section.papers.length }} 篇</span>
+        </button>
+        <div v-if="!isCollapsed(section.id)" class="paper-children">
         <div v-for="course in section.papers" :key="course.id" class="paper-entry">
           <button
             type="button"
@@ -445,6 +500,8 @@ defineExpose({
           </label>
         </div>
         </div>
+        </div>
+      </template>
       </template>
       </template>
       <p v-if="empty" class="empty" data-role="library-empty">
@@ -545,6 +602,15 @@ defineExpose({
   margin: 12px 8px 4px;
   font-size: 12px;
   color: var(--fg-dim);
+}
+.group-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 12px 8px 4px;
+}
+.group-row .group {
+  margin: 0;
 }
 .item {
   display: flex;
@@ -673,6 +739,60 @@ defineExpose({
   border-radius: 6px;
   background: var(--bg-elev);
 }
+.tree-caret {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+.tree-caret:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.group-toggle {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  text-align: left;
+  cursor: pointer;
+}
+.group-toggle:hover .paper-group-title {
+  color: var(--accent);
+}
+.caret {
+  flex: 0 0 auto;
+  width: 12px;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--fg-dim);
+}
+.ungrouped-toggle {
+  width: 100%;
+  margin: 10px 0 2px;
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+.ungrouped-toggle:hover {
+  background: var(--bg-hover);
+}
+.paper-children {
+  margin-left: 10px;
+  padding-left: 6px;
+  border-left: 1px solid var(--line);
+}
 .paper-group-title {
   flex: 1 1 auto;
   min-width: 0;
@@ -684,7 +804,7 @@ defineExpose({
   white-space: nowrap;
 }
 .paper-group-title.ungrouped {
-  margin: 10px 8px 2px;
+  margin: 0;
   color: var(--fg-dim);
   font-weight: 500;
 }
