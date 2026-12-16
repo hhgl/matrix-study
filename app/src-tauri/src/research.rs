@@ -41,6 +41,8 @@ pub(crate) struct ContextUsage {
     pub(crate) documents: usize,
     pub(crate) passages: usize,
     pub(crate) notes: usize,
+    #[serde(default)]
+    pub(crate) memories: usize,
 }
 
 // Count serialized UTF-8 bytes conservatively instead of assuming all configured
@@ -95,6 +97,7 @@ fn usage(prompt: &serde_json::Value, key: &str) -> ContextUsage {
             .len(),
         passages: passages.len(),
         notes: prompt["topic_notes"].as_array().map_or(0, Vec::len),
+        memories: 0,
     }
 }
 

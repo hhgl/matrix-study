@@ -5350,6 +5350,9 @@ mod tests {
             ResearchMode::CloseReading,
             Vec::new(),
             None,
+            "test-conversation",
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -5412,6 +5415,9 @@ mod tests {
             ResearchMode::CloseReading,
             Vec::new(),
             Some("demo"),
+            "test-conversation",
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -5451,6 +5457,9 @@ mod tests {
             Vec::new(),
             ResearchMode::CloseReading,
             Vec::new(),
+            None,
+            "test-conversation",
+            None,
             None,
         )
         .await
@@ -5516,6 +5525,9 @@ mod tests {
             Vec::new(),
             ResearchMode::CloseReading,
             Vec::new(),
+            None,
+            "test-conversation",
+            None,
             None,
         )
         .await
@@ -5649,6 +5661,9 @@ mod tests {
             ResearchMode::CloseReading,
             Vec::new(),
             Some("demo"),
+            "test-conversation",
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -5674,6 +5689,9 @@ mod tests {
             ResearchMode::General,
             Vec::new(),
             Some("no-such-skill"),
+            "test-conversation",
+            None,
+            None,
         )
         .await
         .unwrap_err();

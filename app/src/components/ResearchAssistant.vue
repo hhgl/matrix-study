@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import {
-  askResearch, listNotebookLmNotebooks, loginNotebookLm, loadPaperNotebooks, loadResearchHistory, saveResearchNote,
-  type Course, type ResearchConversation, type ResearchMode, type ResearchRequest, type ResearchTurn,
+  askResearch, deleteAgentMemory, listAgentMemories, listNotebookLmNotebooks, loginNotebookLm, loadPaperNotebooks,
+  loadResearchHistory, saveResearchNote,
+  type AgentMemory, type Course, type ResearchConversation, type ResearchMode, type ResearchRequest, type ResearchTurn,
 } from "../api";
 import { renderMarkdown } from "../lib/renderMarkdown";
 import ModelPicker from "./ModelPicker.vue";
@@ -106,6 +107,34 @@ const scopeNotice = ref("");
 let draftVersion = 0;
 const sourcesOpen = ref(false);
 const sourceSearch = ref("");
+const memoriesOpen = ref(false);
+const memories = ref<AgentMemory[]>([]);
+const memoryError = ref("");
+const memoryLoading = ref(false);
+const stepLabels: Record<string, string> = { skill: "技能", tool: "工具", context: "上下文" };
+async function toggleMemories() {
+  memoriesOpen.value = !memoriesOpen.value;
+  if (!memoriesOpen.value) return;
+  memoryLoading.value = true;
+  memoryError.value = "";
+  try {
+    memories.value = await listAgentMemories();
+  } catch (cause) {
+    memoryError.value = String(cause);
+  } finally {
+    memoryLoading.value = false;
+  }
+}
+async function removeMemory(memory: AgentMemory) {
+  memoryError.value = "";
+  try {
+    if (await deleteAgentMemory(memory.id)) {
+      memories.value = memories.value.filter(item => item.id !== memory.id);
+    }
+  } catch (cause) {
+    memoryError.value = String(cause);
+  }
+}
 const composer = ref<HTMLTextAreaElement>();
 const lastTurn = ref<HTMLElement>();
 const documents = computed(() => props.courses.filter(({ kind }) => kind === "paper" || kind === "spec"));
@@ -321,8 +350,26 @@ function choosePrompt(prompt: typeof prompts[number]) {
     <section class="research-content">
       <header class="top">
         <h1 id="research-title">研究助手</h1>
-        <ModelPicker />
+        <div class="top-actions">
+          <button type="button" :aria-expanded="memoriesOpen" data-role="memory-toggle" @click="toggleMemories">长期记忆</button>
+          <ModelPicker />
+        </div>
       </header>
+      <section v-if="memoriesOpen" class="memory-panel" data-role="memory-panel" aria-label="长期记忆">
+        <p v-if="memoryLoading">读取中…</p>
+        <p v-else-if="memoryError" role="alert">{{ memoryError }}</p>
+        <p v-else-if="!memories.length" class="scope">还没有长期记忆。研究过程中让助手「记住」的笔记会出现在这里。</p>
+        <ul v-else>
+          <li v-for="memory in memories" :key="memory.id" data-role="memory-item">
+            <div>
+              <strong>{{ memory.title || "未命名记忆" }}</strong>
+              <span class="scope">{{ memory.scope }}</span>
+              <p>{{ memory.content }}</p>
+            </div>
+            <button type="button" data-action="delete-memory" @click="removeMemory(memory)">删除</button>
+          </li>
+        </ul>
+      </section>
       <div class="conversation">
         <div v-if="!active?.turns.length" class="intro">
           <h2>你想研究什么？</h2>
@@ -343,7 +390,7 @@ function choosePrompt(prompt: typeof prompts[number]) {
               </ul>
             </details>
             <p v-if="turn.context" class="scope">
-              本轮回答使用 {{ turn.context.documents }} 篇文献 · {{ turn.context.passages }} 段原文 · {{ turn.context.notes }} 条专题笔记
+              本轮回答使用 {{ turn.context.documents }} 篇文献 · {{ turn.context.passages }} 段原文 · {{ turn.context.notes }} 条专题笔记<template v-if="turn.context.memories"> · {{ turn.context.memories }} 条长期记忆</template>
             </p>
             <p v-if="turn.provider === 'notebooklm'" class="scope">
               NotebookLM · {{ turn.citations.length ? `${turn.citations.length} 条来源引用` : "未返回可匹配的引用" }}
@@ -352,7 +399,7 @@ function choosePrompt(prompt: typeof prompts[number]) {
               <summary>研究过程 · {{ turn.steps.length }} 步</summary>
               <ol>
                 <li v-for="(step, i) in turn.steps" :key="i">
-                  <span class="step-kind">{{ step.kind === "skill" ? "技能" : "工具" }}</span>
+                  <span class="step-kind">{{ stepLabels[step.kind] ?? step.kind }}</span>
                   <code>{{ step.name }}</code>
                   <span v-if="step.input" class="step-input">{{ step.input }}</span>
                   <span class="step-summary">{{ step.summary }}</span>
@@ -479,6 +526,11 @@ function choosePrompt(prompt: typeof prompts[number]) {
 .history nav [aria-current], .new { background: var(--accent-soft); border-color: var(--line); font-weight: 600; }
 .research-content { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .top { display: flex; justify-content: space-between; align-items: center; padding: 12px 22px; border-bottom: 1px solid var(--line); gap: 12px; }
+.top-actions { display: flex; align-items: center; gap: 8px; }
+.memory-panel { padding: 12px 22px; border-bottom: 1px solid var(--line); max-height: 240px; overflow: auto; }
+.memory-panel ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+.memory-panel li { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+.memory-panel p { margin: 4px 0 0; white-space: pre-wrap; }
 h1 { margin: 0; font-size: 18px; }
 .conversation { flex: 1; min-height: 0; overflow: auto; padding: 20px clamp(14px, 5vw, 60px) 32px; }
 .conversation > * { width: min(100%, 760px); margin-inline: auto; box-sizing: border-box; }

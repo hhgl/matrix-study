@@ -21,6 +21,12 @@ pub(crate) struct Conversation {
     notebook_id: Option<String>,
     source_ids: Vec<String>,
     turns: Vec<Turn>,
+    /// Compressed summary of turns older than the recent window.
+    #[serde(default)]
+    summary: String,
+    /// Number of leading turns already folded into `summary`.
+    #[serde(default)]
+    summary_upto: usize,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -117,6 +123,56 @@ fn default_agent() -> bool {
     true
 }
 
+const RECENT_TURNS: usize = 4;
+const RESEARCH_SUMMARY_SYSTEM: &str = "你在压缩研究助手的早期对话。请把下面这段论文研读问答压缩成中文摘要，保留关键事实、结论、[S#] 引用编号与尚未解决的问题；摘要控制在 1200 字以内，只输出摘要正文。";
+
+fn save(conn: &mut Connection, conversation: &Conversation) -> Result<(), String> {
+    let payload = serde_json::to_string(conversation).map_err(storage_error)?;
+    conn.execute(
+        "INSERT INTO research_conversations (id, payload, updated_at)
+         VALUES (?1, ?2, (SELECT COALESCE(MAX(updated_at), 0) + 1 FROM research_conversations))
+         ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at",
+        params![conversation.id, payload],
+    )
+    .map_err(storage_error)?;
+    Ok(())
+}
+
+/// Fold turns outside the recent window into the conversation summary.
+async fn compact_history(state: &AppState, conversation: &mut Conversation) -> Result<bool, String> {
+    let total = conversation.turns.len();
+    let recent_start = total.saturating_sub(RECENT_TURNS);
+    if conversation.summary_upto >= recent_start || conversation.summary_upto >= total {
+        return Ok(false);
+    }
+    let mut transcript = String::new();
+    if !conversation.summary.trim().is_empty() {
+        transcript.push_str(&format!(
+            "已有摘要：\n{}\n\n需要合并的早期轮次：\n",
+            conversation.summary.trim()
+        ));
+    }
+    for turn in &conversation.turns[conversation.summary_upto..recent_start] {
+        let answer: String = turn.answer.text.chars().take(1500).collect();
+        transcript.push_str(&format!("用户：{}\n助手：{answer}\n\n", turn.question));
+    }
+    let endpoint = state.chat_endpoint()?;
+    let summary = crate::llm::complete(
+        &endpoint,
+        RESEARCH_SUMMARY_SYSTEM,
+        &transcript,
+        1200,
+    )
+    .await?;
+    let summary = summary.trim().to_string();
+    if summary.is_empty() || summary.chars().count() >= transcript.chars().count() {
+        return Ok(false);
+    }
+    conversation.summary = summary;
+    conversation.summary_upto = recent_start;
+    Ok(true)
+}
+
 fn append(
     conn: &mut Connection,
     request: ResearchRequest,
@@ -132,6 +188,8 @@ fn append(
         notebook_id: request.notebook_id,
         source_ids: Vec::new(),
         turns: Vec::new(),
+        summary: String::new(),
+        summary_upto: 0,
     });
     if !conversation
         .turns
@@ -174,7 +232,7 @@ pub(crate) async fn ask_research(
     state: State<'_, AppState>,
     mut request: ResearchRequest,
 ) -> Result<Conversation, String> {
-    let conversation = read(state.open_store()?.conn(), &request.conversation_id)?;
+    let mut conversation = read(state.open_store()?.conn(), &request.conversation_id)?;
     if conversation
         .as_ref()
         .is_some_and(|entry| entry.turns.iter().any(|turn| turn.id == request.request_id))
@@ -187,11 +245,24 @@ pub(crate) async fn ask_research(
         request.agent = false;
         return append(state.open_store()?.conn_mut(), request, answer, Vec::new());
     }
+    if request.agent {
+        if let Some(entry) = conversation.as_mut() {
+            if entry.turns.len() > RECENT_TURNS
+                && compact_history(&state, entry).await.unwrap_or(false)
+            {
+                let _ = save(state.open_store()?.conn_mut(), entry);
+            }
+        }
+    }
+    let history_start = conversation.as_ref().map(|entry| entry.summary_upto).unwrap_or(0);
+    let history_summary = conversation
+        .as_ref()
+        .map(|entry| entry.summary.clone())
+        .unwrap_or_default();
     let history = conversation
         .iter()
         .flat_map(|entry| {
-            entry
-                .turns
+            entry.turns[history_start.min(entry.turns.len())..]
                 .iter()
                 .rev()
                 .filter(|turn| {
@@ -240,6 +311,9 @@ pub(crate) async fn ask_research(
             request.mode,
             notes,
             request.skill.as_deref(),
+            &request.conversation_id,
+            request.notebook_id.as_deref(),
+            (!history_summary.trim().is_empty()).then_some(history_summary.as_str()),
         )
         .await?;
         (outcome.answer, outcome.steps)

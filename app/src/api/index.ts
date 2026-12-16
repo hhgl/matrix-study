@@ -1257,10 +1257,28 @@ export interface ResearchAnswer {
   provider?: "notebooklm" | null;
   text: string;
   evidence?: ResearchCitation[];
-  context?: { documents: number; passages: number; notes: number } | null;
+  context?: { documents: number; passages: number; notes: number; memories?: number } | null;
   citations: ResearchCitation[];
   unavailable: string[];
   coverage?: { sourceId: string; title: string; verifiedQuotes: number; directPassages?: number }[];
+}
+
+export interface AgentMemory {
+  id: string;
+  scope: string;
+  title: string;
+  content: string;
+  sourceIds: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export function listAgentMemories(scope?: string): Promise<AgentMemory[]> {
+  return invoke<AgentMemory[]>("list_agent_memories", { scope: scope ?? null });
+}
+
+export function deleteAgentMemory(id: string): Promise<boolean> {
+  return invoke<boolean>("delete_agent_memory", { id });
 }
 
 export interface AgentStep {

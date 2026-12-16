@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 19;
+pub const SCHEMA_VERSION: i64 = 20;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -324,6 +324,25 @@ impl SessionStore {
                     created_at INTEGER NOT NULL
                  );
                  PRAGMA user_version = 19;
+                 COMMIT;",
+            )
+            .map_err(e)?;
+        }
+        if version < 20 {
+            // 研究助手的长期记忆（作用域 conversation:/notebook:/paper:）。
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 CREATE TABLE IF NOT EXISTS agent_memories (
+                    id TEXT PRIMARY KEY,
+                    scope TEXT NOT NULL,
+                    title TEXT NOT NULL DEFAULT '',
+                    content TEXT NOT NULL,
+                    source_ids TEXT NOT NULL DEFAULT '[]',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_agent_memories_scope ON agent_memories(scope);
+                 PRAGMA user_version = 20;
                  COMMIT;",
             )
             .map_err(e)?;
@@ -817,6 +836,86 @@ impl SessionStore {
             )
             .map_err(e)?;
         Ok(())
+    }
+
+    /// Every memory (optionally filtered to one scope), newest first.
+    pub fn agent_memories(
+        &self,
+        scope: Option<&str>,
+    ) -> Result<Vec<crate::memory::AgentMemory>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, scope, title, content, source_ids, created_at, updated_at
+                   FROM agent_memories
+                  WHERE (?1 IS NULL OR scope = ?1)
+                  ORDER BY updated_at DESC, id DESC",
+            )
+            .map_err(e)?;
+        let rows = stmt
+            .query_map(params![scope], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, i64>(6)?,
+                ))
+            })
+            .map_err(e)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, scope, title, content, source_ids, created_at, updated_at) =
+                row.map_err(e)?;
+            out.push(crate::memory::AgentMemory {
+                id,
+                scope,
+                title,
+                content,
+                source_ids: serde_json::from_str(&source_ids).unwrap_or_default(),
+                created_at,
+                updated_at,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn save_agent_memory(
+        &self,
+        memory: &crate::memory::AgentMemory,
+    ) -> Result<(), String> {
+        let source_ids = serde_json::to_string(&memory.source_ids).map_err(e)?;
+        self.conn
+            .execute(
+                "INSERT INTO agent_memories (id, scope, title, content, source_ids, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(id) DO UPDATE SET
+                   scope = excluded.scope,
+                   title = excluded.title,
+                   content = excluded.content,
+                   source_ids = excluded.source_ids,
+                   updated_at = excluded.updated_at",
+                params![
+                    memory.id,
+                    memory.scope,
+                    memory.title,
+                    memory.content,
+                    source_ids,
+                    memory.created_at,
+                    memory.updated_at
+                ],
+            )
+            .map_err(e)?;
+        Ok(())
+    }
+
+    pub fn delete_agent_memory(&self, id: &str) -> Result<bool, String> {
+        self.conn
+            .execute("DELETE FROM agent_memories WHERE id = ?1", params![id])
+            .map_err(e)
+            .map(|rows| rows > 0)
     }
 
     /// Messages with `seq > after_seq` — what stays verbatim after a compaction.

@@ -1,4 +1,5 @@
 pub mod agent;
+mod agent_context;
 pub mod annotation;
 mod asr;
 mod autochapters;
@@ -20,6 +21,7 @@ mod config;
 pub mod failover;
 mod llm;
 mod media;
+pub mod memory;
 mod meter;
 /// Public so the integration test in `tests/` can validate the shipped
 /// index.json against the real serde model.
@@ -181,6 +183,8 @@ pub fn run() {
             notebooklm::login_notebooklm,
             research_history::load_research_history,
             research_history::save_research_note,
+            memory::list_agent_memories,
+            memory::delete_agent_memory,
             paper_notebooks::load_paper_notebooks,
             paper_notebooks::queue_notebook_papers,
             paper_notebooks::import_notebook_paper,
