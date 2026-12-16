@@ -47,6 +47,7 @@ import { subtitleRowHeight } from "./lib/subtitles";
 import { askPrompt } from "./lib/paperPrompts";
 import { DEFAULT_HIGHLIGHT_COLOR, isHighlightColor, type HighlightColor } from "./lib/highlightColors";
 import { withWatchdog, READING_WATCHDOG_MS } from "./lib/watchdog";
+import { loadPaperReadings, readingFor, recordReading, savePaperReadings, type PaperReadingMap } from "./lib/paperReading";
 import type { Section, SectionLocation } from "./lib/segmentQuery";
 import { nearestVideoLocation } from "./lib/segmentQuery";
 import { resolveAsset, onAutoChapters, autoChapters, dubEpisode, listDubbed, onDubProgress, type AutoChaptersEvent, type DubProgress } from "./api";
@@ -553,14 +554,25 @@ let readingText = "";
 /** Every reading that comes back is filed in the knowledge base on its own. */
 const readings = useReadingsStore();
 
+/**
+ * 精读 belongs to the paper it was asked about: one reading per paper, kept
+ * across tab changes, highlight filing, paper switches and restarts.
+ */
+const paperReadings = ref<PaperReadingMap>(loadPaperReadings());
+/** The paper `readingPassage` currently belongs to. */
+const readingCourseId = ref("");
+
 async function closeReadSelection(text: string) {
   const sentence = text.trim();
   if (sentence.length < 2 || looksChinese(sentence)) return;
   const seq = ++readingSeq;
+  const courseId = courses.active?.id ?? "";
   readingText = sentence;
+  readingCourseId.value = courseId;
   // One sentence either side, so the model can tell what the sentence is doing.
   const context = pdfViewerRef.value?.contextAround(sentence) || "";
-  readingPassage.value = { sentence, context, page: Math.max(1, linkage.pdfPage) };
+  const passage = { sentence, context, page: Math.max(1, linkage.pdfPage) };
+  readingPassage.value = passage;
   selectionReading.value = { status: "loading", reading: null, error: "" };
   // The reading is studied in its own tab, not in the margin card.
   centerTab.value = "reading";
@@ -572,8 +584,8 @@ async function closeReadSelection(text: string) {
       sentence,
       context || undefined,
       {
-        courseId: courses.active?.id ?? "",
-        pdfPage: Math.max(1, linkage.pdfPage),
+        courseId,
+        pdfPage: passage.page,
         section: pdfViewerRef.value?.sectionOf(sentence) || undefined,
         context: context || undefined,
       },
@@ -583,12 +595,16 @@ async function closeReadSelection(text: string) {
     );
     if (seq !== readingSeq || readingText !== sentence) return;
     selectionReading.value = { status: "ready", reading, error: "" };
+    paperReadings.value = recordReading(paperReadings.value, courseId, passage, reading);
+    savePaperReadings(paperReadings.value);
     // Filed: the knowledge base lists it from now on.
     if (readings.loaded) void readings.load();
     // Already a highlight for this passage? Keep the reading with it.
-    const existing = activeHighlightId.value;
-    if (existing && !highlights.forPage(Math.max(1, linkage.pdfPage)).find((h) => h.id === existing)?.closeReading) {
-      void highlights.attachReading(existing, reading);
+    const existing = activeHighlightId.value
+      ? highlights.forPage(passage.page).find((h) => h.id === activeHighlightId.value)
+      : undefined;
+    if (existing && existing.text.trim() === sentence && !existing.closeReading) {
+      void highlights.attachReading(existing.id, reading);
     }
   } catch (err) {
     if (seq !== readingSeq || readingText !== sentence) return;
@@ -597,15 +613,35 @@ async function closeReadSelection(text: string) {
   }
 }
 
+/** Shows the reading kept for the paper (or the empty state). */
+function showPaperReading(courseId: string) {
+  const kept = readingFor(paperReadings.value, courseId);
+  if (kept) {
+    readingPassage.value = { ...kept.passage };
+    readingText = kept.passage.sentence;
+    selectionReading.value = { status: "ready", reading: kept.reading, error: "" };
+  } else {
+    readingPassage.value = null;
+    selectionReading.value = { ...IDLE_READING };
+  }
+}
+
+/** Cannot clear a reading: cancelling a pending request keeps the paper's last one. */
 function closeSelectionReading() {
   readingSeq += 1;
   readingText = "";
-  readingPassage.value = null;
-  selectionReading.value = { ...IDLE_READING };
+  showPaperReading(readingCourseId.value);
 }
 
-// Another document: the sentence under study is gone with it.
-watch(pdfSrc, closeSelectionReading);
+/** Shows the reading kept for the paper that is open now (or none). */
+function restorePaperReading(courseId: string) {
+  readingSeq += 1;
+  readingCourseId.value = courseId;
+  showPaperReading(courseId);
+}
+
+// Switching papers keeps each paper's reading; coming back shows it again.
+watch(() => courses.active?.id ?? "", (id) => restorePaperReading(id), { immediate: true });
 
 /** Passage currently picked in the PDF, reused when saving a personal note. */
 const activeSelection = ref<{ text: string; rect: { x: number; y: number; width: number; height: number } } | null>(null);
@@ -650,7 +686,6 @@ function onHighlightColor(color: HighlightColor) {
 async function onHighlightOpen(highlight: Highlight) {
   activeHighlightId.value = highlight.id;
   activeSelection.value = { text: highlight.text, rect: highlight.rect };
-  closeSelectionReading();
   if (highlight.translation || highlight.explanation) {
     selectionAnnotation.value = {
       status: "ready",
@@ -684,7 +719,6 @@ async function onPdfTextSelect(payload: {
   rect?: { x: number; y: number; width: number; height: number };
 }) {
   const text = payload.text.trim();
-  closeSelectionReading();
   activeSelection.value = payload.rect ? { text, rect: payload.rect } : null;
   // Reuse the highlight already saved for this exact passage so the note field
   // edits the existing entry instead of creating duplicates.
@@ -741,6 +775,13 @@ async function saveSelectionHighlight(
   const courseId = courses.active?.id;
   if (!courseId) return null;
   const page = Math.max(1, linkage.pdfPage);
+  const ownReading =
+    selectionReading.value.status === "ready" &&
+    selectionReading.value.reading &&
+    readingCourseId.value === courseId &&
+    readingPassage.value?.sentence.trim() === payload.text.trim()
+      ? { closeReading: selectionReading.value.reading }
+      : {};
   const record = await highlights.add({
     courseId,
     pdfPage: page,
@@ -751,9 +792,7 @@ async function saveSelectionHighlight(
     note,
     question,
     ...currentAnnotation(),
-    ...(selectionReading.value.status === "ready" && selectionReading.value.reading
-      ? { closeReading: selectionReading.value.reading }
-      : {}),
+    ...ownReading,
   });
   if (record) {
     activeHighlightId.value = record.id;
