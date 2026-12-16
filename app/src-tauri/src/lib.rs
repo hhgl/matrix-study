@@ -2,6 +2,7 @@ pub mod agent;
 pub mod annotation;
 mod asr;
 mod autochapters;
+pub mod card;
 mod bilibili;
 mod textbook;
 mod catalog;
@@ -135,6 +136,7 @@ pub fn run() {
             commands::list_formulas,
             commands::delete_formula,
             commands::paper_insights,
+            commands::paper_card,
             commands::list_highlights,
             commands::translate_text,
             commands::translate_many,

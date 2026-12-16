@@ -61,4 +61,42 @@ describe("PaperInsightsPanel", () => {
     await w.find('[data-action="deep-read-insights"]').trigger("click");
     expect(w.emitted("deep-read")).toEqual([[]]);
   });
+
+  it("renders a cached reading card and asks to regenerate it", async () => {
+    const w = mount(PaperInsightsPanel, {
+      props: {
+        summary: SUMMARY,
+        loading: false,
+        error: "",
+        card: { markdown: "## 01 基本信息\n\nMistral 7B 的研读卡片正文。", model: "m", createdAt: 1 },
+        cardLoading: false,
+        cardError: "",
+      },
+    });
+    const article = w.find('[data-role="card-markdown"]');
+    expect(article.exists()).toBe(true);
+    expect(article.text()).toContain("Mistral 7B 的研读卡片正文");
+    expect(article.find("h2").text()).toContain("01");
+    await w.find('[data-action="generate-card"]').trigger("click");
+    expect(w.emitted("generate-card")).toEqual([[true]]);
+  });
+
+  it("shows card loading, error and empty states independently of the overview", async () => {
+    const loading = mount(PaperInsightsPanel, {
+      props: { summary: null, loading: false, error: "", card: null, cardLoading: true, cardError: "" },
+    });
+    expect(loading.find('[data-role="card-loading"]').exists()).toBe(true);
+
+    const failed = mount(PaperInsightsPanel, {
+      props: { summary: null, loading: false, error: "", card: null, cardLoading: false, cardError: "卡片解析失败" },
+    });
+    expect(failed.find('[data-role="card-error"]').text()).toContain("卡片解析失败");
+
+    const empty = mount(PaperInsightsPanel, {
+      props: { summary: null, loading: false, error: "", card: null, cardLoading: false, cardError: "" },
+    });
+    expect(empty.find('[data-role="card-empty"]').exists()).toBe(true);
+    await empty.find('[data-action="generate-card"]').trigger("click");
+    expect(empty.emitted("generate-card")).toEqual([[false]]);
+  });
 });

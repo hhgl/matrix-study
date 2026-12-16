@@ -25,9 +25,9 @@ import KnowledgeBase from "./components/KnowledgeBase.vue";
 import { useReadingsStore } from "./stores/readings";
 import Divider from "./components/Divider.vue";
 import EpisodePicker from "./components/EpisodePicker.vue";
-import { paperInsights, annotateText, closeReadText, importNotebookPaper, loadIndex, type PaperNotebook } from "./api";
+import { paperInsights, paperCard as fetchPaperCard, annotateText, closeReadText, importNotebookPaper, loadIndex, type PaperNotebook } from "./api";
 import { looksChinese } from "./lib/textDetect";
-import type { Citation, Course, Derivation, Highlight, PaperSummary, FormulaExplanation, FormulaLevel, ResearchMode } from "./api";
+import type { Citation, Course, Derivation, Highlight, PaperCard, PaperSummary, FormulaExplanation, FormulaLevel, ResearchMode } from "./api";
 import ModelPicker from "./components/ModelPicker.vue";
 import AddCourseDialog from "./components/AddCourseDialog.vue";
 import AddPaperDialog from "./components/AddPaperDialog.vue";
@@ -530,6 +530,23 @@ function specGoTop() {
 const paperSummary = ref<PaperSummary | null>(null);
 const paperSummaryLoading = ref(false);
 const paperSummaryError = ref("");
+const paperCard = ref<PaperCard | null>(null);
+const paperCardLoading = ref(false);
+const paperCardError = ref("");
+
+async function loadPaperCard(force = false) {
+  const courseId = courses.active?.id;
+  if (!courseId || paperCardLoading.value) return;
+  paperCardLoading.value = true;
+  paperCardError.value = "";
+  try {
+    paperCard.value = await fetchPaperCard(courseId, force);
+  } catch (e) {
+    paperCardError.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    paperCardLoading.value = false;
+  }
+}
 
 async function loadPaperSummary(force = false) {
   const courseId = courses.active?.id;
@@ -974,11 +991,19 @@ watch(isPaper, (paper) => {
   if (paper) centerTab.value = "pdf";
   paperSummary.value = null;
   paperSummaryError.value = "";
+  paperCard.value = null;
+  paperCardError.value = "";
   figureMode.value = false;
   formulaMode.value = false;
   lastFormulaCrop = null;
   formulas.clear();
   if (paper) void loadFormulas();
+});
+watch(() => courses.active?.id, () => {
+  paperSummary.value = null;
+  paperSummaryError.value = "";
+  paperCard.value = null;
+  paperCardError.value = "";
 });
 // Fullscreen chat hides the three panes and lets the Q&A area take the window.
 const chatFullscreen = ref(false);
@@ -2294,7 +2319,11 @@ async function reloadLlm() {
             :summary="paperSummary"
             :loading="paperSummaryLoading"
             :error="paperSummaryError"
+            :card="paperCard"
+            :card-loading="paperCardLoading"
+            :card-error="paperCardError"
             @generate="loadPaperSummary"
+            @generate-card="loadPaperCard"
             @deep-read="deepReadActivePaper"
           />
         </main>

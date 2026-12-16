@@ -2,14 +2,27 @@
 // AI overview of the active paper: TL;DR / problem / method / results /
 // limitations / glossary. The backend caches it, so opening the tab twice
 // costs one model call at most.
-import type { PaperSummary } from "../api";
+import type { PaperCard, PaperSummary } from "../api";
+import { renderMarkdown } from "../lib/renderMarkdown";
 
-defineProps<{
-  summary: PaperSummary | null;
-  loading: boolean;
-  error: string;
+const props = withDefaults(
+  defineProps<{
+    summary: PaperSummary | null;
+    loading: boolean;
+    error: string;
+    card?: PaperCard | null;
+    cardLoading?: boolean;
+    cardError?: string;
+  }>(),
+  { card: null, cardLoading: false, cardError: "" },
+);
+defineEmits<{
+  (e: "generate", force: boolean): void;
+  (e: "deep-read"): void;
+  (e: "generate-card", force: boolean): void;
 }>();
-defineEmits<{ (e: "generate", force: boolean): void; (e: "deep-read"): void }>();
+
+const cardHtml = () => (props.card?.markdown ? renderMarkdown(props.card.markdown) : "");
 </script>
 
 <template>
@@ -76,6 +89,34 @@ defineEmits<{ (e: "generate", force: boolean): void; (e: "deep-read"): void }>()
     <p v-else-if="!loading && !error" class="insights-empty" data-role="insights-empty">
       点「生成速览」让 AI 读完这篇论文，给出问题、方法、结果、局限和术语表。
     </p>
+
+    <section class="card-block" data-role="paper-card">
+      <div class="insights-head">
+        <h2>研读卡片</h2>
+        <button
+          type="button"
+          class="secondary"
+          :disabled="cardLoading"
+          data-action="generate-card"
+          @click="$emit('generate-card', !!card)"
+        >
+          {{ card ? "重新生成卡片" : "生成研读卡片" }}
+        </button>
+      </div>
+      <p v-if="cardError" class="insights-error" data-role="card-error">{{ cardError }}</p>
+      <p v-if="cardLoading" class="insights-loading" data-role="card-loading">
+        正在按 16 节结构精读论文，生成研读卡片…
+      </p>
+      <article
+        v-else-if="card?.markdown"
+        class="card-markdown"
+        data-role="card-markdown"
+        v-html="cardHtml()"
+      />
+      <p v-else-if="!cardError" class="insights-empty" data-role="card-empty">
+        生成 16 节研读卡片：基本信息、研究问题、方法拆解、公式与证据链、局限、批判分析与研究设想（只依据原文，标注章节出处）。
+      </p>
+    </section>
   </div>
 </template>
 
@@ -137,6 +178,52 @@ defineEmits<{ (e: "generate", force: boolean): void; (e: "deep-read"): void }>()
 }
 .insights-loading,
 .insights-empty {
+  color: var(--fg-dim);
+}
+.card-block {
+  margin-top: 22px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.card-markdown {
+  font-size: 13px;
+  line-height: 1.7;
+}
+.card-markdown :deep(h2) {
+  margin: 16px 0 4px;
+  font-size: 13px;
+  color: var(--accent);
+}
+.card-markdown :deep(h2:first-child) {
+  margin-top: 0;
+}
+.card-markdown :deep(h3) {
+  margin: 10px 0 4px;
+  font-size: 12px;
+}
+.card-markdown :deep(p) {
+  margin: 4px 0;
+}
+.card-markdown :deep(ul),
+.card-markdown :deep(ol) {
+  margin: 4px 0;
+  padding-left: 18px;
+}
+.card-markdown :deep(table) {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 6px 0;
+}
+.card-markdown :deep(td),
+.card-markdown :deep(th) {
+  border-bottom: 1px solid var(--line);
+  padding: 4px 8px 4px 0;
+  vertical-align: top;
+}
+.card-markdown :deep(blockquote) {
+  margin: 6px 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
   color: var(--fg-dim);
 }
 </style>

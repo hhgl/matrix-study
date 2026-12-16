@@ -678,6 +678,20 @@ export function paperInsights(courseId?: string, force?: boolean): Promise<Paper
   });
 }
 
+export interface PaperCard {
+  markdown: string;
+  model: string;
+  createdAt: number;
+}
+
+/** 16-section reading card of a paper; cached until `force`. */
+export function paperCard(courseId?: string, force?: boolean): Promise<PaperCard> {
+  return invoke<PaperCard>("paper_card", {
+    courseId: courseId || null,
+    force: force === true,
+  });
+}
+
 /** Interprets a figure cropped out of the paper (or any PDF page). */
 export function analyzeFigure(
   courseId: string,

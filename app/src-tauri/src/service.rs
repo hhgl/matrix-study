@@ -728,6 +728,66 @@ impl AppState {
         Ok(summary)
     }
 
+    /// 16-section reading card of a paper. Cached in SQLite; regenerated only
+    /// with `force`.
+    pub async fn paper_card(
+        &self,
+        course_id: &str,
+        force: bool,
+    ) -> Result<crate::card::PaperCard, String> {
+        let endpoint = self.chat_endpoint()?;
+        self.paper_card_with(&endpoint, course_id, force).await
+    }
+
+    pub async fn paper_card_with(
+        &self,
+        endpoint: &ChatEndpoint,
+        course_id: &str,
+        force: bool,
+    ) -> Result<crate::card::PaperCard, String> {
+        let course = self.course_by_id(course_id)?;
+        let data_dir = course.data_dir();
+        let meta = crate::paper::read_meta(&data_dir)
+            .ok_or_else(|| "这门课程不是论文：缺少 data/paper.json".to_string())?;
+        let mut store = self.open_store()?;
+        if !force {
+            if let Some((json, _model, _created)) = store.paper_card(&course.id)? {
+                if let Ok(card) = serde_json::from_str::<crate::card::PaperCard>(&json) {
+                    if !card.markdown.trim().is_empty() {
+                        return Ok(card);
+                    }
+                }
+            }
+        }
+        let sections = crate::paper::read_sections(&data_dir);
+        if sections.is_empty() && meta.abstract_.trim().is_empty() {
+            return Err("这篇论文没有可读正文，无法生成研读卡片".to_string());
+        }
+        let prompt = crate::card::card_prompt(&meta, &sections);
+        let mut markdown = None;
+        let mut last_error = String::new();
+        for budget in [4000u32, 8000] {
+            let raw = crate::llm::complete(endpoint, crate::card::CARD_SYSTEM, &prompt, budget).await?;
+            match crate::card::parse_card(&raw) {
+                Ok(parsed) => {
+                    markdown = Some(parsed);
+                    break;
+                }
+                Err(error) => last_error = error,
+            }
+        }
+        let markdown =
+            markdown.ok_or_else(|| format!("研读卡片解析失败（已重试更大额度）：{last_error}"))?;
+        let card = crate::card::PaperCard {
+            markdown,
+            model: endpoint.model.clone(),
+            created_at: now_millis(),
+        };
+        let json = serde_json::to_string(&card).map_err(|e| e.to_string())?;
+        store.save_paper_card(&course.id, &json, &endpoint.model, card.created_at)?;
+        Ok(card)
+    }
+
     fn roots(&self) -> MediaRoots {
         self.course().roots()
     }
@@ -4012,6 +4072,16 @@ mod tests {
         (dir, state)
     }
 
+    fn card_body() -> String {
+        let mut card = String::new();
+        for (number, title) in crate::card::SECTIONS {
+            card.push_str(&format!("## {number} {title}\n\n"));
+            card.push_str(&"本节依据论文原文陈述，未提供的细节写作原文未说明。".repeat(2));
+            card.push_str("\n\n");
+        }
+        serde_json::json!({"content": [{"type": "text", "text": card}]}).to_string()
+    }
+
     fn insights_body() -> String {
         let answer = serde_json::json!({
             "tldr": "提出 Mistral 7B",
@@ -5113,6 +5183,43 @@ mod tests {
         .await
         .unwrap_err();
         assert!(error.contains("没有这个技能"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn paper_card_is_cached_and_regenerated_on_force() {
+        let (_dir, state) = paper_state();
+        let endpoint = ChatEndpoint {
+            base_url: spawn_mock_json_server_multi(card_body(), 2).await,
+            auth_token: "token".into(),
+            model: "text-model".into(),
+            system: "system".into(),
+            vision: false,
+        };
+        let course_id = state.course().id;
+        let first = state.paper_card_with(&endpoint, &course_id, false).await.unwrap();
+        assert!(first.markdown.starts_with("## 01 基本信息"));
+        assert!(first.markdown.contains("## 16 研究设想"));
+        assert_eq!(first.model, "text-model");
+        let cached = state.open_store().unwrap().paper_card(&course_id).unwrap().unwrap();
+        assert_eq!(cached.1, "text-model");
+        let again = state.paper_card_with(&endpoint, &course_id, false).await.unwrap();
+        assert_eq!(again.markdown, first.markdown);
+        let forced = state.paper_card_with(&endpoint, &course_id, true).await.unwrap();
+        assert_eq!(forced.markdown, first.markdown);
+    }
+
+    #[tokio::test]
+    async fn paper_card_rejects_a_course_without_paper_metadata() {
+        let (_dir, state) = derivation_state();
+        let endpoint = ChatEndpoint {
+            base_url: "http://127.0.0.1:1".into(),
+            auth_token: "token".into(),
+            model: "text-model".into(),
+            system: "system".into(),
+            vision: false,
+        };
+        let error = state.paper_card_with(&endpoint, &state.course().id, false).await.unwrap_err();
+        assert!(error.contains("不是论文"), "unexpected: {error}");
     }
 }
 

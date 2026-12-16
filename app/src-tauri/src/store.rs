@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 18;
+pub const SCHEMA_VERSION: i64 = 19;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -311,6 +311,21 @@ impl SessionStore {
                  PRAGMA user_version = 18;
                  COMMIT;"
             ))
+            .map_err(e)?;
+        }
+        if version < 19 {
+            // 论文研读卡片：每篇论文一份 16 节 Markdown 卡片（缓存）。
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 CREATE TABLE IF NOT EXISTS paper_cards (
+                    course_id TEXT PRIMARY KEY,
+                    card_json TEXT NOT NULL,
+                    model TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL
+                 );
+                 PRAGMA user_version = 19;
+                 COMMIT;",
+            )
             .map_err(e)?;
         }
         Ok(Self { conn })
@@ -766,6 +781,39 @@ impl SessionStore {
                    model = excluded.model,
                    created_at = excluded.created_at",
                 params![course_id, summary_json, model, created_at],
+            )
+            .map_err(e)?;
+        Ok(())
+    }
+
+    /// Cached reading card of a paper (one row per paper course).
+    pub fn paper_card(&self, course_id: &str) -> Result<Option<(String, String, i64)>, String> {
+        self.conn
+            .query_row(
+                "SELECT card_json, model, created_at FROM paper_cards WHERE course_id = ?1",
+                params![course_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(e)
+    }
+
+    pub fn save_paper_card(
+        &mut self,
+        course_id: &str,
+        card_json: &str,
+        model: &str,
+        created_at: i64,
+    ) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO paper_cards (course_id, card_json, model, created_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(course_id) DO UPDATE SET
+                   card_json = excluded.card_json,
+                   model = excluded.model,
+                   created_at = excluded.created_at",
+                params![course_id, card_json, model, created_at],
             )
             .map_err(e)?;
         Ok(())

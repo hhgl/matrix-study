@@ -227,6 +227,19 @@ pub async fn paper_insights(
         .await
 }
 
+/// 16-section reading card of a paper (cached; `force` regenerates it).
+#[tauri::command]
+pub async fn paper_card(
+    state: State<'_, AppState>,
+    course_id: Option<String>,
+    force: Option<bool>,
+) -> Result<crate::card::PaperCard, String> {
+    let course_id = course_id.unwrap_or_else(|| state.course().id.clone());
+    state
+        .paper_card(&course_id, force.unwrap_or(false))
+        .await
+}
+
 #[tauri::command]
 pub fn list_derivations(
     state: State<'_, AppState>,
