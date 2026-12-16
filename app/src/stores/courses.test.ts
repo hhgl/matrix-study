@@ -40,6 +40,10 @@ function fakeBackend(overrides: Partial<CoursesBackend> = {}): CoursesBackend {
     addCourse: vi.fn().mockResolvedValue({ ...PHYSICS, id: "new", title: "新课程" }),
     switchCourse: vi.fn().mockResolvedValue(PHYSICS),
     removeCourse: vi.fn().mockResolvedValue(undefined),
+    createPaperGroup: vi.fn().mockResolvedValue({ id: "g-1", name: "组", paperIds: [] }),
+    renamePaperGroup: vi.fn().mockResolvedValue(undefined),
+    deletePaperGroup: vi.fn().mockResolvedValue(undefined),
+    setPaperGroup: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   };
 }
@@ -127,5 +131,30 @@ describe("courses store", () => {
     await store.remove(PHYSICS.id);
     expect(backend.removeCourse).toHaveBeenCalledWith("physics");
     expect(store.courses.map((c) => c.id)).toEqual(["matrix-theory"]);
+  });
+
+  it("creates, renames, moves and deletes paper groups, reloading each time", async () => {
+    const backend = fakeBackend();
+    const group = { id: "g-1", name: "必读", paperIds: ["paper-attn"] };
+    (backend.createPaperGroup as ReturnType<typeof vi.fn>).mockResolvedValue(group);
+    (backend.listCourses as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({ activeCourseId: MATRIX.id, courses: [MATRIX] })
+      .mockResolvedValueOnce({ activeCourseId: MATRIX.id, courses: [MATRIX], paperGroups: [group] })
+      .mockResolvedValueOnce({ activeCourseId: MATRIX.id, courses: [MATRIX], paperGroups: [{ ...group, name: "核心" }] })
+      .mockResolvedValueOnce({ activeCourseId: MATRIX.id, courses: [MATRIX], paperGroups: [{ ...group, name: "核心", paperIds: [] }] })
+      .mockResolvedValueOnce({ activeCourseId: MATRIX.id, courses: [MATRIX], paperGroups: [] });
+    const store = useCoursesStore();
+    store.bindBackend(backend);
+    await store.load();
+    await store.createGroup("必读");
+    expect(store.paperGroups).toEqual([group]);
+    await store.renameGroup("g-1", "核心");
+    expect(backend.renamePaperGroup).toHaveBeenCalledWith("g-1", "核心");
+    expect(store.paperGroups[0].name).toBe("核心");
+    await store.setPaperGroup("paper-attn", null);
+    expect(backend.setPaperGroup).toHaveBeenCalledWith("paper-attn", null);
+    await store.deleteGroup("g-1");
+    expect(backend.deletePaperGroup).toHaveBeenCalledWith("g-1");
+    expect(store.paperGroups).toEqual([]);
   });
 });

@@ -67,6 +67,18 @@ impl Course {
     }
 }
 
+/// A named group of papers in the library. A paper belongs to at most one
+/// group; the group only stores paper ids, so removing a paper never needs to
+/// rewrite the course itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaperGroup {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub paper_ids: Vec<String>,
+}
+
 /// The app-level list of course packages.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -74,6 +86,8 @@ pub struct Library {
     pub active_course_id: String,
     #[serde(default)]
     pub courses: Vec<Course>,
+    #[serde(default)]
+    pub paper_groups: Vec<PaperGroup>,
 }
 
 impl Library {
@@ -91,6 +105,7 @@ impl Library {
         Library {
             active_course_id: id.to_string(),
             courses: vec![course],
+            paper_groups: Vec::new(),
         }
     }
 
@@ -165,6 +180,9 @@ impl Library {
         if self.courses.len() == before {
             return Err(format!("unknown course id: {id}"));
         }
+        for group in &mut self.paper_groups {
+            group.paper_ids.retain(|paper| paper != id);
+        }
         if self.active_course_id == id {
             self.active_course_id = self
                 .courses
@@ -174,6 +192,103 @@ impl Library {
         }
         Ok(())
     }
+
+    /// Creates a named paper group. Names are trimmed and must be unique
+    /// (case-insensitively) among the existing groups.
+    pub fn create_group(&mut self, name: &str) -> Result<PaperGroup, String> {
+        let name = checked_group_name(name)?;
+        if self
+            .paper_groups
+            .iter()
+            .any(|g| g.name.to_lowercase() == name.to_lowercase())
+        {
+            return Err(format!("分组「{name}」已存在"));
+        }
+        let group = PaperGroup {
+            id: self.next_group_id(),
+            name,
+            paper_ids: Vec::new(),
+        };
+        self.paper_groups.push(group.clone());
+        Ok(group)
+    }
+
+    pub fn rename_group(&mut self, id: &str, name: &str) -> Result<(), String> {
+        let name = checked_group_name(name)?;
+        if self
+            .paper_groups
+            .iter()
+            .any(|g| g.id != id && g.name.to_lowercase() == name.to_lowercase())
+        {
+            return Err(format!("分组「{name}」已存在"));
+        }
+        let group = self
+            .paper_groups
+            .iter_mut()
+            .find(|g| g.id == id)
+            .ok_or_else(|| "分组不存在".to_string())?;
+        group.name = name;
+        Ok(())
+    }
+
+    pub fn delete_group(&mut self, id: &str) -> Result<(), String> {
+        let before = self.paper_groups.len();
+        self.paper_groups.retain(|g| g.id != id);
+        if self.paper_groups.len() == before {
+            return Err("分组不存在".to_string());
+        }
+        Ok(())
+    }
+
+    /// Puts a paper into `group_id`, or leaves it ungrouped when `None`. Only
+    /// papers (`kind == "paper"`) can be grouped, and a paper belongs to at most
+    /// one group.
+    pub fn set_paper_group(&mut self, paper_id: &str, group_id: Option<&str>) -> Result<(), String> {
+        let course = self
+            .courses
+            .iter()
+            .find(|c| c.id == paper_id)
+            .ok_or_else(|| format!("unknown course id: {paper_id}"))?;
+        if course.kind != "paper" {
+            return Err("只能对论文分组".to_string());
+        }
+        if let Some(group_id) = group_id {
+            if !self.paper_groups.iter().any(|g| g.id == group_id) {
+                return Err("分组不存在".to_string());
+            }
+        }
+        for group in &mut self.paper_groups {
+            group.paper_ids.retain(|id| id != paper_id);
+        }
+        if let Some(group_id) = group_id {
+            if let Some(group) = self.paper_groups.iter_mut().find(|g| g.id == group_id) {
+                group.paper_ids.push(paper_id.to_string());
+            }
+        }
+        Ok(())
+    }
+
+    fn next_group_id(&self) -> String {
+        let mut n = 1;
+        loop {
+            let candidate = format!("g-{n}");
+            if !self.paper_groups.iter().any(|g| g.id == candidate) {
+                return candidate;
+            }
+            n += 1;
+        }
+    }
+}
+
+fn checked_group_name(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("分组名称不能为空".to_string());
+    }
+    if name.chars().count() > 40 {
+        return Err("分组名称过长（上限 40 字）".to_string());
+    }
+    Ok(name.to_string())
 }
 
 /// Loads `library.json`, or migrates a single-course install into one on first
@@ -651,6 +766,102 @@ pub(crate) mod tests {
         assert_eq!(lib.courses.len(), 2);
     }
 
+    fn paper_course(id: &str, dir: &Path) -> Course {
+        let mut course = Course::new(id, id, dir.join(id));
+        course.kind = "paper".to_string();
+        course
+    }
+
+    #[test]
+    fn paper_groups_are_created_trimmed_and_deduplicated() {
+        let dir = tmp();
+        let mut lib = Library::with_default_course(
+            "a",
+            "A",
+            dir.path().join("media"),
+            dir.path().join("data"),
+        );
+        let group = lib.create_group("  组A ").unwrap();
+        assert_eq!(group.name, "组A");
+        assert!(lib.create_group("   ").is_err());
+        assert!(lib.create_group("组A").is_err());
+        assert!(lib.create_group("组a").is_err());
+        let second = lib.create_group("组B").unwrap();
+        assert_ne!(second.id, group.id);
+        assert_eq!(lib.paper_groups, vec![group, second]);
+    }
+
+    #[test]
+    fn a_paper_belongs_to_one_group_and_only_papers_can_join() {
+        let dir = tmp();
+        let mut lib = Library::with_default_course(
+            "a",
+            "A",
+            dir.path().join("media"),
+            dir.path().join("data"),
+        );
+        lib.add(paper_course("p1", dir.path())).unwrap();
+        lib.add(paper_course("p2", dir.path())).unwrap();
+        let g1 = lib.create_group("一").unwrap();
+        let g2 = lib.create_group("二").unwrap();
+        lib.set_paper_group("p1", Some(&g1.id)).unwrap();
+        lib.set_paper_group("p2", Some(&g1.id)).unwrap();
+        assert!(lib.set_paper_group("a", Some(&g1.id)).is_err());
+        assert!(lib.set_paper_group("p1", Some("nope")).is_err());
+        lib.set_paper_group("p1", Some(&g2.id)).unwrap();
+        let in_g1 = lib.paper_groups.iter().find(|g| g.id == g1.id).unwrap();
+        let in_g2 = lib.paper_groups.iter().find(|g| g.id == g2.id).unwrap();
+        assert_eq!(in_g1.paper_ids, vec!["p2".to_string()]);
+        assert_eq!(in_g2.paper_ids, vec!["p1".to_string()]);
+        lib.set_paper_group("p1", None).unwrap();
+        assert!(lib
+            .paper_groups
+            .iter()
+            .all(|g| !g.paper_ids.contains(&"p1".to_string())));
+    }
+
+    #[test]
+    fn renaming_and_deleting_groups_keeps_members_consistent() {
+        let dir = tmp();
+        let mut lib = Library::with_default_course(
+            "a",
+            "A",
+            dir.path().join("media"),
+            dir.path().join("data"),
+        );
+        lib.add(paper_course("p1", dir.path())).unwrap();
+        lib.add(paper_course("p2", dir.path())).unwrap();
+        let g1 = lib.create_group("旧").unwrap();
+        let g2 = lib.create_group("别的").unwrap();
+        lib.set_paper_group("p1", Some(&g1.id)).unwrap();
+        lib.rename_group(&g1.id, " 新 ").unwrap();
+        assert_eq!(lib.paper_groups[0].name, "新");
+        assert!(lib.rename_group(&g1.id, " ").is_err());
+        assert!(lib.rename_group(&g1.id, "别的").is_err());
+        assert!(lib.rename_group("nope", "x").is_err());
+        lib.delete_group(&g1.id).unwrap();
+        assert_eq!(lib.paper_groups, vec![g2]);
+        assert!(lib.delete_group(&g1.id).is_err());
+        lib.set_paper_group("p2", Some(lib.paper_groups[0].id.clone().as_str())).unwrap();
+        lib.remove("p2").unwrap();
+        assert!(lib.paper_groups[0].paper_ids.is_empty());
+    }
+
+    #[test]
+    fn a_library_without_paper_groups_still_loads() {
+        let dir = tmp();
+        let path = dir.path().join(LIBRARY_FILE);
+        let raw = r#"{
+            "activeCourseId": "a",
+            "courses": [
+                {"id": "a", "title": "A", "path": "/tmp/a"}
+            ]
+        }"#;
+        std::fs::write(&path, raw).unwrap();
+        let lib = Library::load(&path).unwrap().unwrap();
+        assert!(lib.paper_groups.is_empty());
+    }
+
     #[test]
     fn removing_the_active_course_selects_another_one() {
         let dir = tmp();
@@ -722,6 +933,7 @@ pub(crate) mod tests {
         let empty = Library {
             active_course_id: String::new(),
             courses: Vec::new(),
+            paper_groups: Vec::new(),
         };
         empty.save(&lib_path).unwrap();
         let lib = load_or_migrate(

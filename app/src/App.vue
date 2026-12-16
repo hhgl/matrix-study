@@ -27,7 +27,7 @@ import Divider from "./components/Divider.vue";
 import EpisodePicker from "./components/EpisodePicker.vue";
 import { paperInsights, annotateText, closeReadText, importNotebookPaper, loadIndex, type PaperNotebook } from "./api";
 import { looksChinese } from "./lib/textDetect";
-import type { Citation, Course, Derivation, Highlight, PaperSummary, FormulaExplanation, FormulaLevel } from "./api";
+import type { Citation, Course, Derivation, Highlight, PaperSummary, FormulaExplanation, FormulaLevel, ResearchMode } from "./api";
 import ModelPicker from "./components/ModelPicker.vue";
 import AddCourseDialog from "./components/AddCourseDialog.vue";
 import AddPaperDialog from "./components/AddPaperDialog.vue";
@@ -153,9 +153,13 @@ const onPapers = computed(() => mainView.value === "papers");
 const onTopics = computed(() => mainView.value === "topics");
 const onResearch = computed(() => mainView.value === "research");
 const researchRef = ref<InstanceType<typeof ResearchAssistant>>();
-function openResearch(sourceIds?: string[], notebookId?: string, question?: string) {
+function openResearch(sourceIds?: string[], notebookId?: string, question?: string, mode?: ResearchMode) {
   mainView.value = "research";
-  if (sourceIds) researchRef.value?.setSources(sourceIds, notebookId, question);
+  if (sourceIds) researchRef.value?.setSources(sourceIds, notebookId, question, mode);
+}
+function analyzePaperGroup(ids: string[], name: string) {
+  const question = `这组论文「${name}」之间有什么关联？请比较它们的研究问题、方法、结果和局限，指出可以直接比较的证据、继承关系与分歧。`;
+  openResearch(ids, undefined, question, "compare");
 }
 /** Which catalogue the 探索 page opens on; each library column sends the user to its own one. */
 const discoverSource = ref<"arxiv" | "bilibili">("arxiv");
@@ -1857,6 +1861,7 @@ async function reloadLlm() {
       @add-spec="specDialogOpen = true"
       @discover="openPapers('arxiv')"
       @discover-bili="openPapers('bilibili')"
+      @analyze-group="analyzePaperGroup"
     />
     <PaperNotebooks
       v-if="onTopics"

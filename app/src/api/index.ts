@@ -57,10 +57,18 @@ export interface Course {
   pageOffset: number;
 }
 
+/** A named group of papers in the library. A paper belongs to at most one. */
+export interface PaperGroup {
+  id: string;
+  name: string;
+  paperIds: string[];
+}
+
 /** The persisted list of course packages plus the active one. */
 export interface CourseLibrary {
   activeCourseId: string;
   courses: Course[];
+  paperGroups?: PaperGroup[];
 }
 
 /** What a directory offers, shown before adding it as a course. */
@@ -100,6 +108,22 @@ export function switchCourse(id: string): Promise<Course> {
 
 export function removeCourse(id: string): Promise<void> {
   return invoke<void>("remove_course", { id });
+}
+
+export function createPaperGroup(name: string): Promise<PaperGroup> {
+  return invoke<PaperGroup>("create_paper_group", { name });
+}
+
+export function renamePaperGroup(id: string, name: string): Promise<void> {
+  return invoke<void>("rename_paper_group", { id, name });
+}
+
+export function deletePaperGroup(id: string): Promise<void> {
+  return invoke<void>("delete_paper_group", { id });
+}
+
+export function setPaperGroup(paperId: string, groupId: string | null): Promise<void> {
+  return invoke<void>("set_paper_group", { paperId, groupId });
 }
 
 /** What a Bilibili URL offers, shown before downloading it. */

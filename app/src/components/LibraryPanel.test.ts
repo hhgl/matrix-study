@@ -29,7 +29,17 @@ const STATUSES: Record<string, CourseStatus> = {
   "paper-mistral": { videos: 0, transcripts: 0, episodes: 0, chapters: 0, sections: 0, hasIndex: true, placeholderIndex: false, textbook: "paper.pdf", textbookPages: 9 },
 };
 
-let backend: { switchCourse: ReturnType<typeof vi.fn>; removeCourse: ReturnType<typeof vi.fn> };
+let backend: {
+  listCourses: ReturnType<typeof vi.fn>;
+  switchCourse: ReturnType<typeof vi.fn>;
+  removeCourse: ReturnType<typeof vi.fn>;
+  createPaperGroup: ReturnType<typeof vi.fn>;
+  renamePaperGroup: ReturnType<typeof vi.fn>;
+  deletePaperGroup: ReturnType<typeof vi.fn>;
+  setPaperGroup: ReturnType<typeof vi.fn>;
+};
+
+const ALL_COURSES = [...COURSES, ...PAPERS, ...SPECS];
 
 type PanelProps = Partial<{ open: boolean; focus: "course" | "paper" | "spec" }>;
 function mountPanel(props: PanelProps = {}) {
@@ -45,14 +55,26 @@ describe("LibraryPanel", () => {
     setActivePinia(createPinia());
     const store = useCoursesStore();
     const fake: CoursesBackend = {
-      listCourses: vi.fn(async () => ({ activeCourseId: "matrix", courses: [...COURSES, ...PAPERS, ...SPECS] })),
+      listCourses: vi.fn(async () => ({ activeCourseId: "matrix", courses: ALL_COURSES, paperGroups: [] })),
       scanCourse: vi.fn(),
       addCourse: vi.fn(),
-      switchCourse: vi.fn(async (id: string) => [...COURSES, ...PAPERS, ...SPECS].find((c) => c.id === id)!),
+      switchCourse: vi.fn(async (id: string) => ALL_COURSES.find((c) => c.id === id)!),
       removeCourse: vi.fn(async () => undefined),
+      createPaperGroup: vi.fn(async (name: string) => ({ id: "g-1", name, paperIds: [] })),
+      renamePaperGroup: vi.fn(async () => undefined),
+      deletePaperGroup: vi.fn(async () => undefined),
+      setPaperGroup: vi.fn(async () => undefined),
     };
     store.bindBackend(fake);
-    backend = { switchCourse: fake.switchCourse as never, removeCourse: fake.removeCourse as never };
+    backend = {
+      listCourses: fake.listCourses as never,
+      switchCourse: fake.switchCourse as never,
+      removeCourse: fake.removeCourse as never,
+      createPaperGroup: fake.createPaperGroup as never,
+      renamePaperGroup: fake.renamePaperGroup as never,
+      deletePaperGroup: fake.deletePaperGroup as never,
+      setPaperGroup: fake.setPaperGroup as never,
+    };
     courseStatuses.mockReset().mockResolvedValue(
       Object.entries(STATUSES).map(([courseId, status]) => ({ courseId, status })),
     );
@@ -237,5 +259,69 @@ describe("LibraryPanel", () => {
     const papers = mountPanel({ focus: "paper" });
     await flushPromises();
     expect(papers.findAll('[data-kind="spec"]')).toHaveLength(0);
+  });
+
+  it("creates a paper group from the papers column", async () => {
+    const store = useCoursesStore();
+    backend.listCourses
+      .mockResolvedValueOnce({ activeCourseId: "matrix", courses: ALL_COURSES, paperGroups: [] })
+      .mockResolvedValueOnce({ activeCourseId: "matrix", courses: ALL_COURSES, paperGroups: [{ id: "g-1", name: "必读", paperIds: [] }] });
+    await store.load();
+    const w = mountPanel({ focus: "paper" });
+    await flushPromises();
+    await w.find('[data-action="library-new-group"]').trigger("click");
+    await w.find('[data-role="new-group-name"]').setValue(" 必读 ");
+    await w.find('[data-role="new-group-form"]').trigger("submit");
+    await flushPromises();
+    expect(backend.createPaperGroup).toHaveBeenCalledWith("必读");
+    expect(w.find('[data-group-id="g-1"]').text()).toContain("必读");
+    expect(w.find('[data-group-analyze="g-1"]').attributes("disabled")).toBeDefined();
+  });
+
+  it("assigns papers to a group and starts a group analysis with at least two papers", async () => {
+    const store = useCoursesStore();
+    const ONE = { id: "g-1", name: "必读", paperIds: ["paper-attn"] };
+    const BOTH = { ...ONE, paperIds: ["paper-attn", "paper-mistral"] };
+    backend.listCourses
+      .mockResolvedValueOnce({ activeCourseId: "matrix", courses: ALL_COURSES, paperGroups: [ONE] })
+      .mockResolvedValueOnce({ activeCourseId: "matrix", courses: ALL_COURSES, paperGroups: [BOTH] });
+    await store.load();
+    const w = mountPanel({ focus: "paper" });
+    await flushPromises();
+    expect(w.find('[data-group-analyze="g-1"]').attributes("disabled")).toBeDefined();
+    expect(w.find('[data-group-id="g-1"] [data-course-id="paper-attn"]').exists()).toBe(true);
+    await w.find('[data-paper-group="paper-mistral"]').setValue("g-1");
+    await flushPromises();
+    expect(backend.setPaperGroup).toHaveBeenCalledWith("paper-mistral", "g-1");
+    expect(w.find('[data-group-analyze="g-1"]').attributes("disabled")).toBeUndefined();
+    expect(w.find('[data-group-id="g-1"] [data-course-id="paper-mistral"]').exists()).toBe(true);
+    await w.find('[data-group-analyze="g-1"]').trigger("click");
+    expect(w.emitted("analyze-group")).toEqual([[["paper-attn", "paper-mistral"], "必读"]]);
+  });
+
+  it("renames and deletes a paper group", async () => {
+    const store = useCoursesStore();
+    const group = { id: "g-1", name: "旧名", paperIds: [] as string[] };
+    backend.listCourses
+      .mockResolvedValueOnce({ activeCourseId: "matrix", courses: ALL_COURSES, paperGroups: [group] })
+      .mockResolvedValueOnce({ activeCourseId: "matrix", courses: ALL_COURSES, paperGroups: [{ ...group, name: "新名" }] })
+      .mockResolvedValueOnce({ activeCourseId: "matrix", courses: ALL_COURSES, paperGroups: [] });
+    await store.load();
+    const confirm = vi.fn(() => true);
+    Object.defineProperty(globalThis, "confirm", { value: confirm, configurable: true });
+    const w = mountPanel({ focus: "paper" });
+    await flushPromises();
+    await w.find('[data-group-rename="g-1"]').trigger("click");
+    await w.find('[data-role="rename-group-input"]').setValue("新名");
+    await w.find('[data-role="rename-group-input"]').trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    expect(backend.renamePaperGroup).toHaveBeenCalledWith("g-1", "新名");
+    expect(w.find('[data-group-id="g-1"]').text()).toContain("新名");
+    await w.find('[data-group-delete="g-1"]').trigger("click");
+    await flushPromises();
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(backend.deletePaperGroup).toHaveBeenCalledWith("g-1");
+    expect(w.find('[data-group-id="g-1"]').exists()).toBe(false);
+    delete (globalThis as { confirm?: unknown }).confirm;
   });
 });

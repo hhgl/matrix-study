@@ -743,6 +743,7 @@ impl AppState {
             crate::courses::Library {
                 active_course_id: self.course().id,
                 courses: vec![self.course()],
+                paper_groups: Vec::new(),
             }
         }))
     }
@@ -787,6 +788,31 @@ impl AppState {
         }
         let mut library = self.library()?;
         library.remove(id)?;
+        self.persist_library(&library)
+    }
+
+    pub fn create_paper_group(&self, name: &str) -> Result<crate::courses::PaperGroup, String> {
+        let mut library = self.library()?;
+        let group = library.create_group(name)?;
+        self.persist_library(&library)?;
+        Ok(group)
+    }
+
+    pub fn rename_paper_group(&self, id: &str, name: &str) -> Result<(), String> {
+        let mut library = self.library()?;
+        library.rename_group(id, name)?;
+        self.persist_library(&library)
+    }
+
+    pub fn delete_paper_group(&self, id: &str) -> Result<(), String> {
+        let mut library = self.library()?;
+        library.delete_group(id)?;
+        self.persist_library(&library)
+    }
+
+    pub fn set_paper_group(&self, paper_id: &str, group_id: Option<&str>) -> Result<(), String> {
+        let mut library = self.library()?;
+        library.set_paper_group(paper_id, group_id)?;
         self.persist_library(&library)
     }
 
@@ -2649,6 +2675,32 @@ mod tests {
         state.add_course(Course::new("c", "课程C", c.clone())).unwrap();
         assert_eq!(state.library().unwrap().courses.len(), 3);
         assert!(state.add_course(Course::new("d", "重复目录", c)).is_err());
+    }
+
+    #[test]
+    fn paper_groups_persist_with_the_library() {
+        let (dir, state) = two_course_state();
+        let mut library = state.library().unwrap();
+        for course in &mut library.courses {
+            course.kind = "paper".to_string();
+        }
+        library.save(&dir.path().join(crate::courses::LIBRARY_FILE)).unwrap();
+        let group = state.create_paper_group(" 读过的 ").unwrap();
+        assert_eq!(group.name, "读过的");
+        state.set_paper_group("a", Some(&group.id)).unwrap();
+        state.set_paper_group("b", Some(&group.id)).unwrap();
+        let saved = Library::load(&dir.path().join(crate::courses::LIBRARY_FILE))
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.paper_groups.len(), 1);
+        assert_eq!(saved.paper_groups[0].paper_ids, vec!["a".to_string(), "b".to_string()]);
+        state.rename_paper_group(&group.id, "必读").unwrap();
+        let saved = Library::load(&dir.path().join(crate::courses::LIBRARY_FILE))
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.paper_groups[0].name, "必读");
+        state.delete_paper_group(&group.id).unwrap();
+        assert!(state.library().unwrap().paper_groups.is_empty());
     }
 
     #[test]

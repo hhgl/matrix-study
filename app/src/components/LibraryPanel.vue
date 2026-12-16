@@ -5,7 +5,7 @@
 // courses column and the papers column are the same component shown one kind
 // at a time, so the two never mix.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { courseStatuses, type Course, type CourseStatus } from "../api";
+import { courseStatuses, type Course, type CourseStatus, type PaperGroup } from "../api";
 import { useCoursesStore } from "../stores/courses";
 
 export type LibraryFocus = "course" | "paper" | "spec";
@@ -21,6 +21,7 @@ const emit = defineEmits<{
   (event: "discover"): void;
   (event: "add-spec"): void;
   (event: "discover-bili"): void;
+  (event: "analyze-group", paperIds: string[], name: string): void;
 }>();
 
 const store = useCoursesStore();
@@ -28,6 +29,11 @@ const statuses = ref<Record<string, CourseStatus>>({});
 const busyId = ref("");
 const removingId = ref("");
 const query = ref("");
+const creatingGroup = ref(false);
+const newGroupName = ref("");
+const renamingId = ref("");
+const renameName = ref("");
+const groupBusy = ref(false);
 
 function matches(course: Course): boolean {
   const q = query.value.trim().toLowerCase();
@@ -40,9 +46,116 @@ const isPaper = (course: Course) => kindOf(course) === "paper";
 const isSpec = (course: Course) => kindOf(course) === "spec";
 const isOther = (course: Course) => !isPaper(course) && !isSpec(course);
 const courses = computed(() => (focus.value === "course" ? store.courses.filter((c) => isOther(c) && matches(c)) : []));
-const papers = computed(() => (isPaperFocus.value ? store.courses.filter((c) => isPaper(c) && matches(c)).reverse() : []));
+const allPapers = computed(() => store.courses.filter(isPaper));
+const papers = computed(() => (isPaperFocus.value ? allPapers.value.filter(matches).reverse() : []));
 const specs = computed(() => (isSpecFocus.value ? store.courses.filter((c) => isSpec(c) && matches(c)).reverse() : []));
 const empty = computed(() => !courses.value.length && !papers.value.length && !specs.value.length);
+
+interface PaperSection {
+  id: string;
+  name: string;
+  group: PaperGroup | null;
+  papers: Course[];
+}
+const paperSections = computed<PaperSection[]>(() => {
+  if (!isPaperFocus.value) return [];
+  const groups = store.paperGroups;
+  if (!groups.length) return [{ id: "", name: "论文", group: null, papers: papers.value }];
+  const groupedIds = new Set(groups.flatMap((group) => group.paperIds));
+  const filtering = !!query.value.trim();
+  const sections: PaperSection[] = groups
+    .map((group) => ({
+      id: group.id,
+      name: group.name,
+      group,
+      papers: papers.value.filter((paper) => group.paperIds.includes(paper.id)),
+    }))
+    .filter((section) => !filtering || section.papers.length > 0);
+  const ungrouped = papers.value.filter((paper) => !groupedIds.has(paper.id));
+  if (ungrouped.length) {
+    sections.push({ id: "__ungrouped__", name: "未分组", group: null, papers: ungrouped });
+  }
+  return sections;
+});
+const hasGroups = computed(() => store.paperGroups.length > 0);
+
+function groupOf(paperId: string): string {
+  return store.paperGroups.find((group) => group.paperIds.includes(paperId))?.id ?? "";
+}
+
+/** All existing papers in a group, ignoring the current search filter. */
+function groupMembers(group: PaperGroup): Course[] {
+  return allPapers.value.filter((paper) => group.paperIds.includes(paper.id)).reverse();
+}
+
+function paperCount(group: PaperGroup): number {
+  return groupMembers(group).length;
+}
+
+async function createGroup() {
+  const name = newGroupName.value.trim();
+  if (!name || groupBusy.value) return;
+  groupBusy.value = true;
+  try {
+    await store.createGroup(name);
+    newGroupName.value = "";
+    creatingGroup.value = false;
+  } catch {
+    // the store keeps `error`
+  } finally {
+    groupBusy.value = false;
+  }
+}
+
+function startRename(group: PaperGroup) {
+  renamingId.value = group.id;
+  renameName.value = group.name;
+}
+
+async function submitRename(group: PaperGroup) {
+  const name = renameName.value.trim();
+  if (!name || groupBusy.value) return;
+  groupBusy.value = true;
+  try {
+    await store.renameGroup(group.id, name);
+    renamingId.value = "";
+    renameName.value = "";
+  } catch {
+    // keep the input open so the user can fix the name
+  } finally {
+    groupBusy.value = false;
+  }
+}
+
+async function removeGroup(group: PaperGroup) {
+  const ask = (globalThis as { confirm?: (message: string) => boolean }).confirm;
+  if (ask && !ask(`删除分组《${group.name}》？\n组内的论文不会被删除，只会变为未分组。`)) return;
+  groupBusy.value = true;
+  try {
+    await store.deleteGroup(group.id);
+    if (renamingId.value === group.id) renamingId.value = "";
+  } catch {
+    // the store keeps `error`
+  } finally {
+    groupBusy.value = false;
+  }
+}
+
+async function assignGroup(course: Course, event: Event) {
+  const target = event.target as HTMLSelectElement;
+  const groupId = target.value || null;
+  try {
+    await store.setPaperGroup(course.id, groupId);
+  } catch {
+    target.value = groupOf(course.id);
+  }
+}
+
+function analyzeGroup(group: PaperGroup) {
+  const ids = groupMembers(group).map((paper) => paper.id);
+  if (ids.length < 2) return;
+  emit("analyze-group", ids, group.name);
+}
 
 /** Badges are optional: a failed probe must not block switching courses. */
 async function loadStatuses() {
@@ -112,7 +225,23 @@ onMounted(() => {
 });
 onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 
-defineExpose({ courses, papers, specs, statuses, query, pick, remove, focus });
+defineExpose({
+  courses,
+  papers,
+  specs,
+  statuses,
+  query,
+  pick,
+  remove,
+  focus,
+  paperSections,
+  createGroup,
+  submitRename,
+  removeGroup,
+  assignGroup,
+  analyzeGroup,
+  groupOf,
+});
 </script>
 
 <template>
@@ -153,7 +282,24 @@ defineExpose({ courses, papers, specs, statuses, query, pick, remove, focus });
       <button v-else-if="focus === 'paper'" type="button" class="ghost" data-action="library-discover" @click="emit('discover')">
         ⌕ 探索 arXiv
       </button>
+      <button v-if="focus === 'paper'" type="button" class="ghost" data-action="library-new-group" @click="creatingGroup = !creatingGroup">
+        ＋ 新建分组
+      </button>
     </div>
+
+    <form v-if="isPaperFocus && creatingGroup" class="group-form" data-role="new-group-form" @submit.prevent="createGroup">
+      <input
+        v-model="newGroupName"
+        type="text"
+        maxlength="40"
+        placeholder="分组名称"
+        aria-label="新分组名称"
+        data-role="new-group-name"
+        class="group-input"
+      />
+      <button type="submit" class="group-btn" data-action="new-group-confirm" :disabled="groupBusy || !newGroupName.trim()">创建</button>
+      <button type="button" class="group-btn" data-action="new-group-cancel" @click="creatingGroup = false; newGroupName = ''">取消</button>
+    </form>
 
     <p v-if="store.error" class="error" data-role="library-error">{{ store.error }}</p>
 
@@ -223,35 +369,83 @@ defineExpose({ courses, papers, specs, statuses, query, pick, remove, focus });
       </template>
       <template v-else>
       <p class="group">论文</p>
-      <button
-        v-for="course in papers"
-        :key="course.id"
-        type="button"
-        class="item"
-        :class="{ active: course.id === store.activeCourseId, busy: busyId === course.id }"
-        :data-course-id="course.id"
-        data-kind="paper"
-        :aria-current="course.id === store.activeCourseId ? 'page' : undefined"
-        @click="pick(course)"
-      >
-        <span class="glyph">📄</span>
-        <span class="text">
-          <span class="title">{{ course.title }}</span>
-          <span v-if="course.instructor" class="sub">{{ course.instructor }}</span>
-          <span v-if="statusLine(course.id)" class="sub status">{{ statusLine(course.id) }}</span>
-        </span>
-        <span
-          v-if="course.id !== store.activeCourseId"
-          class="x"
-          role="button"
-          title="从列表移除"
-          data-action="remove-course"
-          :data-course-remove="course.id"
-          @click.stop="remove(course)"
-        >×</span>
-        <span v-else class="now">当前</span>
-      </button>
-
+      <template v-for="section in paperSections" :key="section.id || '__all__'">
+        <div class="paper-group" :data-group-id="section.group ? section.group.id : undefined">
+        <div v-if="section.group" class="paper-group-head">
+          <template v-if="renamingId === section.group.id">
+            <input
+              v-model="renameName"
+              type="text"
+              maxlength="40"
+              class="group-input"
+              aria-label="分组名称"
+              data-role="rename-group-input"
+              :data-group-rename-input="section.group.id"
+              @keydown.enter.prevent="submitRename(section.group)"
+            />
+            <button type="button" class="group-btn" data-action="save-group-name" :data-group-save="section.group.id" :disabled="groupBusy || !renameName.trim()" @click="submitRename(section.group)">保存</button>
+            <button type="button" class="group-btn" data-action="cancel-group-rename" @click="renamingId = ''; renameName = ''">取消</button>
+          </template>
+          <template v-else>
+            <span class="paper-group-title">{{ section.name }}</span>
+            <span class="paper-group-count">{{ paperCount(section.group) }} 篇</span>
+            <button
+              type="button"
+              class="group-btn"
+              data-action="group-analyze"
+              :data-group-analyze="section.group.id"
+              :disabled="paperCount(section.group) < 2"
+              :title="paperCount(section.group) < 2 ? '至少 2 篇论文才能关联分析' : '用这一组论文做关联分析'"
+              @click="analyzeGroup(section.group)"
+            >关联分析</button>
+            <button type="button" class="group-btn" data-action="rename-group" :data-group-rename="section.group.id" @click="startRename(section.group)">改名</button>
+            <button type="button" class="group-btn danger" data-action="delete-group" :data-group-delete="section.group.id" @click="removeGroup(section.group)">删除</button>
+          </template>
+        </div>
+        <p v-else-if="hasGroups && section.id === '__ungrouped__'" class="paper-group-title ungrouped">{{ section.name }}</p>
+        <div v-for="course in section.papers" :key="course.id" class="paper-entry">
+          <button
+            type="button"
+            class="item"
+            :class="{ active: course.id === store.activeCourseId, busy: busyId === course.id }"
+            :data-course-id="course.id"
+            data-kind="paper"
+            :aria-current="course.id === store.activeCourseId ? 'page' : undefined"
+            @click="pick(course)"
+          >
+            <span class="glyph">📄</span>
+            <span class="text">
+              <span class="title">{{ course.title }}</span>
+              <span v-if="course.instructor" class="sub">{{ course.instructor }}</span>
+              <span v-if="statusLine(course.id)" class="sub status">{{ statusLine(course.id) }}</span>
+            </span>
+            <span
+              v-if="course.id !== store.activeCourseId"
+              class="x"
+              role="button"
+              title="从列表移除"
+              data-action="remove-course"
+              :data-course-remove="course.id"
+              @click.stop="remove(course)"
+            >×</span>
+            <span v-else class="now">当前</span>
+          </button>
+          <label v-if="hasGroups" class="paper-assign">
+            <span>分组</span>
+            <select
+              data-role="paper-group-select"
+              :data-paper-group="course.id"
+              :value="groupOf(course.id)"
+              :aria-label="`论文《${course.title}》的分组`"
+              @change="assignGroup(course, $event)"
+            >
+              <option value="">未分组</option>
+              <option v-for="group in store.paperGroups" :key="group.id" :value="group.id">{{ group.name }}</option>
+            </select>
+          </label>
+        </div>
+        </div>
+      </template>
       </template>
       <p v-if="empty" class="empty" data-role="library-empty">
         <template v-if="query.trim()">{{ isPaperFocus ? "没有匹配的论文。" : isSpecFocus ? "没有匹配的协议。" : "没有匹配的课程。" }}</template>
@@ -423,6 +617,102 @@ defineExpose({ courses, papers, specs, statuses, query, pick, remove, focus });
   background: var(--bg-active);
   color: var(--fg-dim);
   font-size: 11px;
+}
+.group-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.group-input {
+  flex: 1 1 120px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-elev);
+  color: var(--fg);
+  font-size: 13px;
+  outline: none;
+}
+.group-input:focus {
+  border-color: var(--accent);
+}
+.group-btn {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: 12px;
+  cursor: pointer;
+}
+.group-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--fg);
+}
+.group-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.group-btn.danger:hover:not(:disabled) {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.paper-group-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 10px 4px 2px;
+  padding: 4px 4px 4px 8px;
+  border-radius: 6px;
+  background: var(--bg-elev);
+}
+.paper-group-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.paper-group-title.ungrouped {
+  margin: 10px 8px 2px;
+  color: var(--fg-dim);
+  font-weight: 500;
+}
+.paper-group-count {
+  font-size: 11px;
+  color: var(--fg-dim);
+  font-variant-numeric: tabular-nums;
+}
+.paper-entry {
+  margin-bottom: 2px;
+}
+.paper-assign {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px 6px 32px;
+  font-size: 11px;
+  color: var(--fg-dim);
+}
+.paper-assign select {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-elev);
+  color: var(--fg);
+  font-size: 12px;
 }
 .empty {
   margin: 24px 10px;

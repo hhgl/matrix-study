@@ -9,9 +9,14 @@ import {
   addCourse as apiAddCourse,
   switchCourse as apiSwitchCourse,
   removeCourse as apiRemoveCourse,
+  createPaperGroup as apiCreatePaperGroup,
+  renamePaperGroup as apiRenamePaperGroup,
+  deletePaperGroup as apiDeletePaperGroup,
+  setPaperGroup as apiSetPaperGroup,
   type Course,
   type CourseLibrary,
   type CourseScan,
+  type PaperGroup,
 } from "../api";
 
 export interface CoursesBackend {
@@ -24,6 +29,10 @@ export interface CoursesBackend {
   ) => Promise<Course>;
   switchCourse: (id: string) => Promise<Course>;
   removeCourse: (id: string) => Promise<void>;
+  createPaperGroup: (name: string) => Promise<PaperGroup>;
+  renamePaperGroup: (id: string, name: string) => Promise<void>;
+  deletePaperGroup: (id: string) => Promise<void>;
+  setPaperGroup: (paperId: string, groupId: string | null) => Promise<void>;
 }
 
 function defaultBackend(): CoursesBackend {
@@ -33,6 +42,10 @@ function defaultBackend(): CoursesBackend {
     addCourse: apiAddCourse,
     switchCourse: apiSwitchCourse,
     removeCourse: apiRemoveCourse,
+    createPaperGroup: apiCreatePaperGroup,
+    renamePaperGroup: apiRenamePaperGroup,
+    deletePaperGroup: apiDeletePaperGroup,
+    setPaperGroup: apiSetPaperGroup,
   };
 }
 
@@ -40,6 +53,7 @@ interface CoursesState {
   backend: CoursesBackend;
   activeCourseId: string;
   courses: Course[];
+  paperGroups: PaperGroup[];
   loading: boolean;
   error: string;
 }
@@ -49,6 +63,7 @@ export const useCoursesStore = defineStore("courses", {
     backend: defaultBackend(),
     activeCourseId: "",
     courses: [],
+    paperGroups: [],
     loading: false,
     error: "",
   }),
@@ -73,6 +88,7 @@ export const useCoursesStore = defineStore("courses", {
       try {
         const lib = await this.backend.listCourses();
         this.courses = lib.courses;
+        this.paperGroups = lib.paperGroups ?? [];
         this.activeCourseId = lib.activeCourseId;
         this.error = "";
       } catch (e) {
@@ -123,6 +139,27 @@ export const useCoursesStore = defineStore("courses", {
 
     async scan(path: string): Promise<CourseScan> {
       return this.backend.scanCourse(path);
+    },
+
+    async createGroup(name: string): Promise<PaperGroup> {
+      const group = await this.backend.createPaperGroup(name);
+      await this.load();
+      return group;
+    },
+
+    async renameGroup(id: string, name: string) {
+      await this.backend.renamePaperGroup(id, name);
+      await this.load();
+    },
+
+    async deleteGroup(id: string) {
+      await this.backend.deletePaperGroup(id);
+      await this.load();
+    },
+
+    async setPaperGroup(paperId: string, groupId: string | null) {
+      await this.backend.setPaperGroup(paperId, groupId);
+      await this.load();
     },
   },
 });

@@ -2134,6 +2134,33 @@ pub fn remove_course(state: State<'_, AppState>, id: String) -> Result<(), Strin
     state.remove_course(&id)
 }
 
+#[tauri::command]
+pub fn create_paper_group(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<crate::courses::PaperGroup, String> {
+    state.create_paper_group(&name)
+}
+
+#[tauri::command]
+pub fn rename_paper_group(state: State<'_, AppState>, id: String, name: String) -> Result<(), String> {
+    state.rename_paper_group(&id, &name)
+}
+
+#[tauri::command]
+pub fn delete_paper_group(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.delete_paper_group(&id)
+}
+
+#[tauri::command]
+pub fn set_paper_group(
+    state: State<'_, AppState>,
+    paper_id: String,
+    group_id: Option<String>,
+) -> Result<(), String> {
+    state.set_paper_group(&paper_id, group_id.as_deref())
+}
+
 /// Stable, filesystem-safe id from the course title (plus a hash of the path so
 /// two courses with the same title can coexist).
 fn course_id_from(title: &str, path: &str) -> String {

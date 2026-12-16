@@ -146,14 +146,15 @@ function switchTo(conversation?: ResearchConversation) {
   void nextTick(() => composer.value?.focus());
 }
 
-function setSources(ids: string[], topicId?: string, initialQuestion?: string) {
+function setSources(ids: string[], topicId?: string, initialQuestion?: string, initialMode?: ResearchMode) {
   switchTo();
   notebookId.value = topicId ?? null;
   restoreBinding();
   sourceIds.value = [...new Set(ids)];
+  if (initialMode) mode.value = initialMode;
   if (initialQuestion?.trim()) {
     question.value = initialQuestion.trim();
-    mode.value = "closeReading";
+    if (!initialMode) mode.value = "closeReading";
   }
   if (sourceIds.value.length > 8) scopeNotice.value = "请移除部分文献，本轮最多可使用 8 篇。";
 }
