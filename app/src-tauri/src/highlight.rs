@@ -49,6 +49,10 @@ pub struct Highlight {
     /// The question the reader had about this passage.
     #[serde(default)]
     pub question: String,
+    /// The AI's answer to that question, filed on the passage so the card shows
+    /// both without the chat.
+    #[serde(default)]
+    pub answer: String,
     /// 精读：the sentence taken apart plus how to write like it (papers only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close_reading: Option<crate::annotation::CloseReading>,
@@ -97,7 +101,7 @@ pub fn new_highlight(
     if width <= 0.0 || height <= 0.0 {
         return Err("高亮区域为空".to_string());
     }
-    let color = if COLORS.contains(&color) { color } else { "yellow" };
+    let color = normalize_color(color);
     Ok(Highlight {
         close_reading: None,
         id: format!("h-{created_at}"),
@@ -109,6 +113,7 @@ pub fn new_highlight(
         translation: String::new(),
         explanation: String::new(),
         question: String::new(),
+        answer: String::new(),
         color: color.to_string(),
         rect: HighlightRect {
             x,
@@ -118,6 +123,19 @@ pub fn new_highlight(
         },
         created_at,
     })
+}
+
+pub fn normalize_color(color: &str) -> &str {
+    if COLORS.contains(&color) {
+        color
+    } else {
+        "yellow"
+    }
+}
+
+/// Recolour an annotation: the reader picks the colour before or after filing.
+pub fn set_color(highlight: &mut Highlight, color: &str) {
+    highlight.color = normalize_color(color).to_string();
 }
 
 /// Notes are editable after the fact; keep them bounded.
@@ -152,6 +170,33 @@ pub fn set_question(highlight: &mut Highlight, question: &str) -> Result<(), Str
     Ok(())
 }
 
+/// The longest answer kept on a passage; a longer one is refused whole.
+pub const MAX_ANSWER_CHARS: usize = 20_000;
+
+/// The reader's question and the AI's answer to it, filed on the passage.
+pub fn set_answer(highlight: &mut Highlight, question: &str, answer: &str) -> Result<(), String> {
+    let (question, answer) = checked_answer(question, answer)?;
+    if !question.is_empty() {
+        highlight.question = question;
+    }
+    highlight.answer = answer;
+    Ok(())
+}
+
+/// A (question, answer) pair as it may be stored: trimmed and within bounds.
+/// The question may be empty (the one already filed is kept then).
+pub fn checked_answer(question: &str, answer: &str) -> Result<(String, String), String> {
+    let question = question.trim();
+    if question.chars().count() > MAX_NOTE_CHARS {
+        return Err(format!("疑问过长（上限 {MAX_NOTE_CHARS} 字）"));
+    }
+    let answer = answer.trim();
+    if answer.chars().count() > MAX_ANSWER_CHARS {
+        return Err(format!("回答过长（上限 {MAX_ANSWER_CHARS} 字）"));
+    }
+    Ok((question.to_string(), answer.to_string()))
+}
+
 /// Markdown export of a paper's highlights, grouped by page.
 pub fn to_markdown(title: &str, highlights: &[Highlight]) -> String {
     let mut out = String::new();
@@ -173,6 +218,9 @@ pub fn to_markdown(title: &str, highlights: &[Highlight]) -> String {
             if !h.question.is_empty() {
                 out.push_str(&format!("- 疑问：{}\n", h.question.replace('\n', " ")));
             }
+            if !h.answer.is_empty() {
+                out.push_str(&format!("- AI 回答：{}\n", h.answer.replace('\n', " ")));
+            }
             if !h.translation.is_empty() {
                 out.push_str(&format!("- 译文：{}\n", h.translation.replace('\n', " ")));
             }
@@ -191,6 +239,54 @@ pub fn to_markdown(title: &str, highlights: &[Highlight]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn passage(color: &str) -> Highlight {
+        new_highlight(
+            "paper-a",
+            1,
+            None,
+            "We propose X.",
+            HighlightRect { x: 0.0, y: 0.0, width: 0.5, height: 0.02 },
+            color,
+            1,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn an_answer_is_filed_with_its_question_and_bounded() {
+        let mut h = passage("yellow");
+        assert_eq!(h.answer, "");
+        set_answer(&mut h, "为什么？", " 因为 X。 ").unwrap();
+        assert_eq!(h.question, "为什么？");
+        assert_eq!(h.answer, "因为 X。");
+        // A highlight saved before answers existed still loads.
+        let mut json = serde_json::to_value(&h).unwrap();
+        json.as_object_mut().unwrap().remove("answer");
+        let old: Highlight = serde_json::from_value(json).unwrap();
+        assert_eq!(old.answer, "");
+        // Too long an answer is refused whole, never cut.
+        let long = "a".repeat(MAX_ANSWER_CHARS + 1);
+        assert!(set_answer(&mut h, "q", &long).is_err());
+        assert_eq!(h.answer, "因为 X。", "the refused call changed nothing");
+    }
+
+    #[test]
+    fn markdown_export_shows_the_answer_under_its_question() {
+        let mut h = passage("blue");
+        set_answer(&mut h, "为何", "因为 X。").unwrap();
+        let md = to_markdown("t", &[h]);
+        assert!(md.contains("- 疑问：为何\n- AI 回答：因为 X。\n"), "{md}");
+    }
+
+    #[test]
+    fn recolouring_accepts_the_known_colours_only() {
+        let mut h = passage("yellow");
+        set_color(&mut h, "blue");
+        assert_eq!(h.color, "blue");
+        set_color(&mut h, "neon");
+        assert_eq!(h.color, "yellow", "an unknown colour falls back like a new highlight");
+    }
 
     fn rect(x: f64, y: f64, width: f64, height: f64) -> HighlightRect {
         HighlightRect {

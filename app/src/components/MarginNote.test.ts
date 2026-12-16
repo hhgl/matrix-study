@@ -136,6 +136,49 @@ describe("MarginNote", () => {
     expect(w.emitted("close")).toBeTruthy();
   });
 
+  it("shows the question with the AI's answer and opens that part as soon as there is one", () => {
+    const w = mount(MarginNote, {
+      props: {
+        status: "ready",
+        translation: "译文",
+        explanation: "",
+        question: "为何只用注意力？",
+        answer: "因为序列可以并行。",
+      },
+    });
+    expect(w.find('[data-role="annotation-question"]').text()).toBe("为何只用注意力？");
+    expect(w.find('[data-role="annotation-answer"]').text()).toContain("因为序列可以并行。");
+    expect(w.find('[data-action="toggle-qa"]').exists()).toBe(true);
+    // A card with no question does not grow an empty 提问 part.
+    const plain = mount(MarginNote, { props: { status: "ready", translation: "译文", explanation: "" } });
+    expect(plain.find('[data-action="toggle-qa"]').exists()).toBe(false);
+  });
+
+  it("says the answer is on its way, and when none was filed", async () => {
+    const w = mount(MarginNote, {
+      props: { status: "ready", translation: "译文", explanation: "", question: "为何？", answering: true },
+    });
+    expect(w.find('[data-role="annotation-answering"]').exists()).toBe(true);
+    expect(w.find('[data-role="annotation-no-answer"]').exists()).toBe(false);
+    await w.setProps({ answering: false });
+    expect(w.find('[data-role="annotation-no-answer"]').exists()).toBe(true);
+    await w.setProps({ answer: "因为 X。" });
+    expect(w.find('[data-role="annotation-answer"]').text()).toBe("因为 X。");
+    expect(w.find('[data-role="annotation-answering"]').exists()).toBe(false);
+  });
+
+  it("shows the colour the passage is filed under and reports a new pick", async () => {
+    const w = mount(MarginNote, {
+      props: { status: "ready", translation: "译文", explanation: "", color: "blue" },
+    });
+    expect(w.find('[data-role="margin-colors"] [aria-checked="true"]').attributes("data-color")).toBe("blue");
+    await w.find('[data-role="margin-colors"] [data-color="red"]').trigger("click");
+    expect(w.emitted("color")).toEqual([["red"]]);
+    // A passage that is not filed yet has no colour row.
+    const fresh = mount(MarginNote, { props: { status: "loading", translation: "", explanation: "" } });
+    expect(fresh.find('[data-role="margin-colors"]').exists()).toBe(false);
+  });
+
   it("pins and unpins through the header button", async () => {
     const w = mount(MarginNote, {
       props: { status: "ready", translation: "译文", explanation: "解释" },

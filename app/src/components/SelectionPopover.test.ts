@@ -67,6 +67,15 @@ describe("SelectionPopover", () => {
     expect(textbook.emitted("clear")).toHaveLength(1);
   });
 
+  it("tells the page at once which colour is picked, and starts from the page's", async () => {
+    const w = mountPopover({ color: "blue" });
+    expect(w.find('[data-role="color-dot"][aria-checked="true"]').attributes("data-color")).toBe("blue");
+    // The page paints the passage in it while the dots are being tried.
+    await dots(w)[2].trigger("click");
+    expect(w.emitted("update:color")).toEqual([["yellow"]]);
+    expect(w.find('[data-role="color-dot"][aria-checked="true"]').attributes("data-color")).toBe("yellow");
+  });
+
   it("does not let its own buttons steal the caret from the box", async () => {
     const w = mountPopover();
     input(w).element.focus();

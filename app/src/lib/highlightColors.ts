@@ -24,3 +24,21 @@ export const HIGHLIGHT_SWATCH: Record<HighlightColor, string> = {
 export function isHighlightColor(value: unknown): value is HighlightColor {
   return typeof value === "string" && (HIGHLIGHT_COLORS as readonly string[]).includes(value);
 }
+
+// The colour the reader picked last: the next passage starts in it, the way a
+// real highlighter keeps its nib colour between sentences.
+let lastColor: HighlightColor = DEFAULT_HIGHLIGHT_COLOR;
+
+export function lastHighlightColor(): HighlightColor {
+  return lastColor;
+}
+
+/** Only a colour the page can actually paint is remembered. */
+export function rememberHighlightColor(color: string): void {
+  if (isHighlightColor(color)) lastColor = color;
+}
+
+/** For tests: back to the default nib. */
+export function resetHighlightColor(): void {
+  lastColor = DEFAULT_HIGHLIGHT_COLOR;
+}

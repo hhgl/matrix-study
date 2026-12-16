@@ -10,6 +10,7 @@ async function settleFrames(frames = 3) {
 }
 import PdfViewer from "./PdfViewer.vue";
 import type { AnnotationState } from "./PdfViewer.vue";
+import { resetHighlightColor } from "../lib/highlightColors";
 
 // A fake pdf.js document: 3 pages, each render() records its call.
 function makeFakeDoc(numPages: number, items: unknown[] = []) {
@@ -77,6 +78,7 @@ function setDoc(doc: ReturnType<typeof makeFakeDoc>) {
 }
 
 beforeEach(() => {
+  resetHighlightColor();
   mockGetDocument.mockReset();
   translateDocument.mockReset();
   // happy-dom returns null for getContext("2d"); provide a minimal stub so the
@@ -339,7 +341,9 @@ describe("PdfViewer margin note strip", () => {
     expect(w.find('[data-role="margin-note"]').exists()).toBe(false);
     expect(w.find(".pdf-body > [data-role='note-rail']").classes()).not.toContain("open");
     expect(w.find('[data-role="note-strip"]').exists()).toBe(true);
-    expect(w.find('[data-role="selection-mark"]').exists()).toBe(true);
+    // The picked passage stays painted, in the colour it will be filed under.
+    expect(w.find('[data-role="pending-highlight"]').exists()).toBe(true);
+    expect(w.find('[data-role="selection-mark"]').exists()).toBe(false);
   });
 
   it("asks the chat about the picked passage in the chosen colour, then lets the selection go", async () => {
@@ -383,6 +387,83 @@ describe("PdfViewer margin note strip", () => {
     ]);
     expect(w.emitted("ask")).toBeUndefined();
     expect(w.find('[data-test="text-actions"]').exists()).toBe(false);
+  });
+
+  it("paints the picked passage in the colour being tried, and the next one starts in it", async () => {
+    const w = await mountWithSelection();
+    const pending = () => w.find('[data-role="pending-highlight"]');
+    // While the popover is up the passage itself shows the colour it will be
+    // filed under; nothing blue is left to hide it.
+    expect(pending().classes()).toContain("hl-yellow");
+    expect(w.find(".page").classes()).toContain("picking");
+    expect(w.find('[data-role="selection-mark"]').exists()).toBe(false);
+    await w.find('[data-test="text-actions"] [data-color="pink"]').trigger("click");
+    expect(pending().classes()).toContain("hl-pink");
+    await w.find('[data-action="mode-note"]').trigger("click");
+    await w.find('[data-action="popover-send"]').trigger("click");
+    expect(w.emitted("note")?.[0]?.[0]).toMatchObject({ color: "pink" });
+    expect(pending().exists()).toBe(false);
+    expect(w.find(".page").classes()).not.toContain("picking");
+    // The next passage starts in the colour just used, like a real highlighter.
+    fakeSelectionFor(w.find('[data-test="text-layer"]').element, "the Transformer, based solely on attention.");
+    await w.find('[data-test="text-layer"]').trigger("mouseup");
+    await settleFrames();
+    expect(pending().classes()).toContain("hl-pink");
+  });
+
+  it("a click on a filed highlight opens its card: question, answer and colour", async () => {
+    const doc = makeFakeDoc(1, PARAGRAPHS);
+    setDoc(doc);
+    const highlight = {
+      id: "h-1",
+      courseId: "paper",
+      pdfPage: 1,
+      text: "We propose a new simple architecture,",
+      note: "我的笔记",
+      question: "为何只用注意力？",
+      answer: "因为序列可以并行。",
+      color: "blue",
+      rect: { x: 0.05, y: 0.06, width: 0.1, height: 0.014 },
+      createdAt: 1,
+    };
+    const w = mount(PdfViewer, {
+      props: {
+        src: "asset://paper.pdf",
+        page: 1,
+        paper: true,
+        highlights: [highlight],
+        annotation: ANNOTATION,
+        question: highlight.question,
+        answer: highlight.answer,
+        highlightColor: "blue",
+      },
+    });
+    await settleFrames();
+    Object.defineProperty(window, "getSelection", {
+      configurable: true,
+      value: () => ({ isCollapsed: true, rangeCount: 0, getRangeAt: () => { throw new Error("none"); }, toString: () => "", removeAllRanges: () => {} }),
+    });
+    const layer = w.find('[data-test="text-layer"]');
+    vi.spyOn(layer.element, "getBoundingClientRect").mockReturnValue({
+      left: 0, top: 0, width: 800, height: 1000, right: 800, bottom: 1000,
+    } as DOMRect);
+    await layer.trigger("mouseup", { clientX: 60, clientY: 66 });
+    await settleFrames();
+    expect(w.emitted("highlightOpen")?.[0]).toEqual([highlight]);
+    // The card opens by itself: the reader clicked the passage to see it.
+    const card = w.find('[data-role="margin-note"]');
+    expect(card.exists()).toBe(true);
+    // A filed highlight is not painted over in blue: it keeps its own colour.
+    expect(w.find('[data-role="pending-highlight"]').exists()).toBe(false);
+    expect(w.find('[data-role="selection-mark"]').exists()).toBe(false);
+    expect(w.find('[data-role="annotation-question"]').text()).toBe("为何只用注意力？");
+    expect(w.find('[data-role="annotation-answer"]').text()).toContain("因为序列可以并行。");
+    await card.find('[data-color="red"]').trigger("click");
+    expect(w.emitted("color")?.[0]).toEqual(["red"]);
+    // A click away from every highlight folds the card back.
+    await layer.trigger("mouseup", { clientX: 400, clientY: 900 });
+    await settleFrames();
+    expect(w.find('[data-role="margin-note"]').exists()).toBe(false);
   });
 
   it("shows the strip while the translation is loading", async () => {

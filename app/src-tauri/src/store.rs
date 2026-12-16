@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 17;
+pub const SCHEMA_VERSION: i64 = 18;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -288,6 +288,29 @@ impl SessionStore {
                  PRAGMA user_version = 17;
                  COMMIT;",
             )
+            .map_err(e)?;
+        }
+        if version < 18 {
+            // 向 AI 提问：回答随高亮保存，批注卡不打开对话也能看到（旧行为空串）。
+            let has_column = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info('highlights') WHERE name = 'answer'",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(e)?
+                > 0;
+            let alter = if has_column {
+                ""
+            } else {
+                "ALTER TABLE highlights ADD COLUMN answer TEXT NOT NULL DEFAULT '';"
+            };
+            conn.execute_batch(&format!(
+                "BEGIN IMMEDIATE;
+                 {alter}
+                 PRAGMA user_version = 18;
+                 COMMIT;"
+            ))
             .map_err(e)?;
         }
         Ok(Self { conn })
@@ -940,8 +963,8 @@ impl SessionStore {
             .execute(
                 "INSERT OR REPLACE INTO highlights
                  (id, course_id, pdf_page, section, text, note, question, translation,
-                  explanation, color, rect_x, rect_y, rect_width, rect_height, created_at, close_reading)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                  explanation, color, rect_x, rect_y, rect_width, rect_height, created_at, close_reading, answer)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
                 rusqlite::params![
                     highlight.id,
                     highlight.course_id,
@@ -959,6 +982,7 @@ impl SessionStore {
                     highlight.rect.height,
                     highlight.created_at,
                     highlight.close_reading.as_ref().map(serde_json::to_string).transpose().map_err(e)?,
+                    highlight.answer,
                 ],
             )
             .map_err(e)?;
@@ -973,13 +997,13 @@ impl SessionStore {
         let sql = match page {
             Some(_) => {
                 "SELECT id, course_id, pdf_page, section, text, note, question, translation,
-                        explanation, color, rect_x, rect_y, rect_width, rect_height, created_at, close_reading
+                        explanation, color, rect_x, rect_y, rect_width, rect_height, created_at, close_reading, answer
                  FROM highlights WHERE course_id = ?1 AND pdf_page = ?2
                  ORDER BY created_at ASC"
             }
             None => {
                 "SELECT id, course_id, pdf_page, section, text, note, question, translation,
-                        explanation, color, rect_x, rect_y, rect_width, rect_height, created_at, close_reading
+                        explanation, color, rect_x, rect_y, rect_width, rect_height, created_at, close_reading, answer
                  FROM highlights WHERE course_id = ?1
                  ORDER BY pdf_page ASC, created_at ASC"
             }
@@ -1011,6 +1035,7 @@ impl SessionStore {
                             .map_err(|err| rusqlite::Error::FromSqlConversionFailure(15, rusqlite::types::Type::Text, Box::new(err)))
                     })
                     .transpose()?,
+                answer: row.get(16)?,
             })
         };
         let rows = match page {
@@ -1025,6 +1050,29 @@ impl SessionStore {
         let changed = self
             .conn
             .execute("UPDATE highlights SET note = ?2 WHERE id = ?1", rusqlite::params![id, note])
+            .map_err(e)?;
+        Ok(changed > 0)
+    }
+
+    /// Files the AI's answer (and the question it answers) on the highlight.
+    pub fn update_highlight_answer(&self, id: &str, question: &str, answer: &str) -> Result<bool, String> {
+        let changed = self
+            .conn
+            .execute(
+                // An empty question means "the one already filed", never "none".
+                "UPDATE highlights SET question = COALESCE(NULLIF(?2, ''), question), answer = ?3 WHERE id = ?1",
+                rusqlite::params![id, question.trim(), answer.trim()],
+            )
+            .map_err(e)?;
+        Ok(changed > 0)
+    }
+
+    /// Recolours a highlight; the page redraws it in the new colour.
+    pub fn update_highlight_color(&self, id: &str, color: &str) -> Result<bool, String> {
+        let color = crate::highlight::normalize_color(color);
+        let changed = self
+            .conn
+            .execute("UPDATE highlights SET color = ?2 WHERE id = ?1", rusqlite::params![id, color])
             .map_err(e)?;
         Ok(changed > 0)
     }
@@ -1056,8 +1104,11 @@ impl SessionStore {
         let changed = self
             .conn
             .execute(
+                // An empty question means "the one already filed", never "none":
+                // saving a note next to a question must not wipe the question.
                 "UPDATE highlights
-                 SET translation = ?2, explanation = ?3, question = ?4
+                 SET translation = ?2, explanation = ?3,
+                     question = COALESCE(NULLIF(?4, ''), question)
                  WHERE id = ?1",
                 rusqlite::params![id, translation, explanation, question],
             )
@@ -1724,6 +1775,39 @@ mod tests {
     }
 
     #[test]
+    fn a_highlights_answer_and_colour_are_changed_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(dir.path().join("study.db")).unwrap();
+        let h = crate::highlight::new_highlight(
+            "paper-a",
+            1,
+            None,
+            "We propose X.",
+            crate::highlight::HighlightRect { x: 0.0, y: 0.0, width: 0.5, height: 0.02 },
+            "yellow",
+            10,
+        )
+        .unwrap();
+        store.insert_highlight(&h).unwrap();
+        assert!(store.update_highlight_answer(&h.id, "为什么", " 因为 X。 ").unwrap());
+        assert!(store.update_highlight_color(&h.id, "blue").unwrap());
+        let got = &store.list_highlights("paper-a", None).unwrap()[0];
+        assert_eq!((got.question.as_str(), got.answer.as_str(), got.color.as_str()), ("为什么", "因为 X。", "blue"));
+        let on_page = &store.list_highlights("paper-a", Some(1)).unwrap()[0];
+        assert_eq!(on_page.answer, "因为 X。");
+        // Saved with the answer in the first place: it is listed back too.
+        let mut saved = h.clone();
+        crate::highlight::set_answer(&mut saved, "q2", "a2").unwrap();
+        store.insert_highlight(&saved).unwrap();
+        assert_eq!(store.list_highlights("paper-a", None).unwrap()[0].answer, "a2");
+        // A follow-up answer filed without restating the question keeps the question.
+        store.update_highlight_answer(&saved.id, "", "a3").unwrap();
+        assert_eq!(store.list_highlights("paper-a", None).unwrap()[0].question, "q2");
+        assert!(!store.update_highlight_answer("nope", "q", "a").unwrap());
+        assert!(!store.update_highlight_color("nope", "red").unwrap());
+    }
+
+    #[test]
     fn keeps_a_close_reading_with_its_highlight() {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::open(dir.path().join("study.db")).unwrap();
@@ -1752,8 +1836,10 @@ mod tests {
         let reading = listed[0].close_reading.as_ref().expect("close reading saved with the highlight");
         assert_eq!(reading.structure, vec!["主干：We propose X"]);
 
-        // attaching the annotation later must not wipe the reading
+        // attaching the annotation later must not wipe the reading or the question
+        store.update_highlight_answer(&highlight.id, "为何？", "因为 X。").unwrap();
         store.update_highlight_annotation(&highlight.id, "译文", "解释", "").unwrap();
+        assert_eq!(store.list_highlights("paper-a", Some(3)).unwrap()[0].question, "为何？");
         let after = store.list_highlights("paper-a", None).unwrap();
         assert!(after[0].close_reading.is_some());
     }
@@ -1883,7 +1969,7 @@ mod tests {
             sentence: sentence.into(),
             reading: crate::annotation::CloseReading {
                 structure: vec!["主干：X".into()],
-                words: vec![crate::annotation::HardWord { w: "hybrid".into(), pos: "term".into(), meaning: "混合的".into() }],
+                words: vec![crate::annotation::HardWord { w: "hybrid".into(), pos: "term".into(), meaning: "混合的".into(), ..Default::default() }],
                 translation: translation.into(),
                 writing: crate::annotation::WritingNotes {
                     technique: "先亮主张".into(),
@@ -1940,9 +2026,9 @@ mod tests {
     fn readings_search_hits_translation_words_and_pattern_in_both_languages() {
         let (_dir, store) = store();
         let mut a = new_reading("p1", 3, "We propose a hybrid controller.", "我们提出一种混合控制器", "We propose X");
-        a.reading.words[0] = crate::annotation::HardWord { w: "hybrid".into(), pos: "term".into(), meaning: "混合的".into() };
+        a.reading.words[0] = crate::annotation::HardWord { w: "hybrid".into(), pos: "term".into(), meaning: "混合的".into(), ..Default::default() };
         let mut b = new_reading("p1", 4, "The error decays.", "定理保证误差衰减", "X guarantees that Y");
-        b.reading.words[0] = crate::annotation::HardWord { w: "decays".into(), pos: "v.".into(), meaning: "衰减".into() };
+        b.reading.words[0] = crate::annotation::HardWord { w: "decays".into(), pos: "v.".into(), meaning: "衰减".into(), ..Default::default() };
         store.upsert_reading(&a).unwrap();
         store.upsert_reading(&b).unwrap();
         let hit = |q: &str| {

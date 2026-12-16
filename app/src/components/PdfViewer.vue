@@ -27,7 +27,11 @@ export interface AnnotationState {
 }
 import { expandToSentence, sentenceContext } from "../lib/sentence";
 import SelectionPopover from "./SelectionPopover.vue";
-import type { HighlightColor } from "../lib/highlightColors";
+import {
+  lastHighlightColor,
+  rememberHighlightColor,
+  type HighlightColor,
+} from "../lib/highlightColors";
 import { fitScale } from "../lib/pdfFit";
 import { scaleBox, type Box } from "../lib/pdfBox";
 import { translateDocument } from "../api";
@@ -56,6 +60,14 @@ const props = defineProps<{
   note?: string;
   /** The selected passage text, shown as the first (collapsed) section. */
   annotationText?: string;
+  /** What the reader asked about the passage (empty when nothing was asked). */
+  question?: string;
+  /** The AI's answer to that question, filed on the highlight. */
+  answer?: string;
+  /** The answer is still streaming. */
+  answering?: boolean;
+  /** The colour the passage is filed under (null until it is filed). */
+  highlightColor?: HighlightColor | null;
   /** Show a bilingual reading pane beside the original PDF page. */
   translated?: boolean;
   /** The document is an English paper: offers 精读 in the selection toolbar. */
@@ -79,6 +91,10 @@ const emit = defineEmits<{
   ): void;
   /** 精读: answered in its own tab; the text is all the parent needs. */
   (e: "reading", payload: { text: string }): void;
+  /** A click on a filed highlight: the parent loads its card's state. */
+  (e: "highlightOpen", highlight: Highlight): void;
+  /** A new colour picked on the card; the parent recolours the highlight. */
+  (e: "color", color: HighlightColor): void;
   (e: "textSelect", payload: { text: string; flipped: boolean; rect: { x: number; y: number; width: number; height: number } }): void;
   (
     e: "note",
@@ -369,6 +385,11 @@ const textSel = ref<{
   /** The page scale the box was measured at, so it survives a re-fit. */
   scale: number;
 } | null>(null);
+/** The filed highlight whose card is open: it keeps its own colour, no mark. */
+const openedHighlight = ref<Highlight | null>(null);
+/** The colour the next passage is filed under; the reader keeps their nib. */
+const pickColor = ref<HighlightColor>(lastHighlightColor());
+watch(pickColor, (color) => rememberHighlightColor(color));
 const canvasWrapRef = ref<HTMLDivElement | null>(null);
 const mixPaneRef = ref<HTMLDivElement | null>(null);
 const wrapSize = ref({ width: 0, height: 0 });
@@ -650,11 +671,66 @@ watch(
   { flush: "post" },
 );
 
-function onTextMouseUp() {
+/** The filed highlight under a click, if any (the topmost drawn one wins). */
+function highlightAt(event: MouseEvent): Highlight | null {
+  const el = textLayerRef.value;
+  const list = props.highlights ?? [];
+  if (!el || !list.length) return null;
+  const layerRect = el.getBoundingClientRect();
+  const w = layerRect.width || 1;
+  const h = layerRect.height || 1;
+  const x = (event.clientX - layerRect.left) / w;
+  const y = (event.clientY - layerRect.top) / h;
+  for (let i = list.length - 1; i >= 0; i--) {
+    const r = list[i].rect;
+    if (x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height) return list[i];
+  }
+  return null;
+}
+
+/** A click on a filed highlight opens its card beside the page. */
+function openHighlight(highlight: Highlight) {
+  const el = textLayerRef.value;
+  if (!el) return;
+  const layerRect = el.getBoundingClientRect();
+  const w = layerRect.width || 1;
+  const h = layerRect.height || 1;
+  openedHighlight.value = highlight;
+  textSel.value = {
+    text: highlight.text,
+    left: 0,
+    top: 0,
+    flipped: false,
+    rect: highlight.rect,
+    box: {
+      left: highlight.rect.x * w,
+      top: highlight.rect.y * h,
+      width: highlight.rect.width * w,
+      height: highlight.rect.height * h,
+    },
+    scale: pageScale.value,
+  };
+  textSelPage.value = props.page;
+  actionsVisible.value = false;
+  noteOpen.value = true;
+  emit("highlightOpen", highlight);
+}
+
+function onTextMouseUp(event?: Event) {
   const el = textLayerRef.value;
   const sel = window.getSelection();
   if (!el || !sel || sel.isCollapsed || sel.rangeCount === 0) {
     actionsVisible.value = false;
+    // A click on a filed highlight opens its card (question, answer, note,
+    // colour) instead of just folding everything away.
+    if (event instanceof MouseEvent) {
+      const hit = highlightAt(event);
+      if (hit) {
+        openHighlight(hit);
+        return;
+      }
+    }
+    openedHighlight.value = null;
     // A pinned note keeps its own anchor; a live one has nothing left to hold
     // once the browser selection is gone.
     if (!pinned.value) {
@@ -665,6 +741,7 @@ function onTextMouseUp() {
     noteOpen.value = false;
     return;
   }
+  openedHighlight.value = null;
   const picked = sel.toString().replace(/\s+/g, " ").trim();
   // A single word carries too little context for translation: widen it to the
   // sentence that contains it, and use that sentence for the annotation.
@@ -727,6 +804,7 @@ function onTextMouseUp() {
 /** ✕ on the selection bar: drop the pick, and the note that hung on it. */
 function clearTextSelection() {
   pinned.value = null;
+  openedHighlight.value = null;
   textSel.value = null;
   noteOpen.value = false;
   actionsVisible.value = false;
@@ -764,6 +842,7 @@ function openReading() {
 
 /** The passage is filed: its popover and mark go with the browser selection. */
 function dismissSelection() {
+  openedHighlight.value = null;
   textSel.value = null;
   textSelPage.value = null;
   actionsVisible.value = false;
@@ -850,8 +929,20 @@ const railStyle = computed(() => {
   return { right: `${Math.max(0, inset)}px` };
 });
 
-/** Persistent blue mark so the picked words stay highlighted after focus moves. */
-const markBox = computed(() => (noteVisible.value ? activeBox.value : null));
+/** The picked passage painted while it is being decided: the colour on the
+ *  popover is what the page shows, not the browser's blue selection. */
+const pendingBox = computed<Box | null>(() => {
+  if (openedHighlight.value || pinned.value) return null;
+  if (!selectionOnThisPage.value || !textSel.value) return null;
+  return activeBox.value;
+});
+
+/** Persistent blue mark for a pinned note or a filed highlight; a live pick is
+ *  painted by `pendingBox` in the colour it is about to be filed under. */
+const markBox = computed(() => {
+  if (!noteVisible.value || pendingBox.value || openedHighlight.value) return null;
+  return activeBox.value;
+});
 
 /** Height of the open card, measured so it can be clamped inside the rail. */
 const noteHeight = ref(0);
@@ -945,6 +1036,7 @@ function unpinNote() {
 
 function closeNote() {
   pinned.value = null;
+  openedHighlight.value = null;
   textSel.value = null;
   noteOpen.value = false;
   actionsVisible.value = false;
@@ -1179,7 +1271,8 @@ watch(
 watch(
   () => textSel.value?.text,
   () => {
-    if (!pinned.value) noteOpen.value = false;
+    // An opened filed highlight keeps its card open; a fresh pick starts as a strip.
+    if (!pinned.value && !openedHighlight.value) noteOpen.value = false;
   },
 );
 
@@ -1288,7 +1381,7 @@ onBeforeUnmount(() => {
     <div ref="bodyRef" class="pdf-body" :class="{ 'with-translation': translated, 'source-hidden': sourceHidden }">
       
       <div v-show="!sourceHidden" ref="canvasWrapRef" class="canvas-wrap" @scroll="measurePage">
-        <div ref="pageRef" class="page" :style="pageStyle">
+        <div ref="pageRef" class="page" :class="{ picking: !!pendingBox }" :style="pageStyle">
           <canvas ref="canvasRef" />
           <div v-if="headingMark" class="paper-heading-mark" :style="headingMark" aria-hidden="true" />
           <div
@@ -1302,6 +1395,18 @@ onBeforeUnmount(() => {
               top: `${h.rect.y * 100}%`,
               width: `${h.rect.width * 100}%`,
               height: `${h.rect.height * 100}%`,
+            }"
+          />
+          <div
+            v-if="pendingBox"
+            class="hl pending"
+            :class="`hl-${pickColor}`"
+            data-role="pending-highlight"
+            :style="{
+              left: `${pendingBox.left}px`,
+              top: `${pendingBox.top}px`,
+              width: `${pendingBox.width}px`,
+              height: `${pendingBox.height}px`,
             }"
           />
           <div
@@ -1324,6 +1429,7 @@ onBeforeUnmount(() => {
           />
           <SelectionPopover
             v-if="textSel && actionsVisible"
+            v-model:color="pickColor"
             :paper="paper"
             :style="{ left: `${textSel.left}px`, top: `${textSel.top}px` }"
             @ask="onPopoverAsk"
@@ -1469,6 +1575,11 @@ onBeforeUnmount(() => {
             :pinned="isPinned"
             :note="props.note ?? ''"
             :text="props.annotationText ?? ''"
+            :question="openedHighlight ? props.question ?? '' : ''"
+            :answer="openedHighlight ? props.answer ?? '' : ''"
+            :answering="openedHighlight ? !!props.answering : false"
+            :color="openedHighlight ? props.highlightColor ?? null : null"
+            @color="emit('color', $event)"
             @save="saveNote"
             @pin="pinNote"
             @unpin="unpinNote"
@@ -1734,6 +1845,11 @@ canvas {
 }
 .textLayer ::selection {
   background: rgba(106, 166, 255, 0.45);
+}
+/* A picked passage is painted by .hl.pending in the colour on the popover:
+   the browser's blue selection would sit on top of it. */
+.page.picking .textLayer ::selection {
+  background: transparent;
 }
 .pdf-body {
   position: relative;

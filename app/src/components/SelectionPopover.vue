@@ -2,15 +2,12 @@
 // The box that appears under a picked passage: one field that either asks the
 // chat about the passage (向 AI 提问) or keeps a note on it (笔记), plus the
 // highlight colour both are filed under. Pure presentation — the page decides
-// what a question or a note becomes. 翻译 / 解释 are not here: they live in the
-// margin strip beside the page.
+// what a question or a note becomes, and the colour is the page's (`v-model`):
+// it paints the passage in it as the dots are tried. 翻译 / 解释 are not here:
+// they live in the margin strip beside the page.
 import { computed, onMounted, ref } from "vue";
-import {
-  DEFAULT_HIGHLIGHT_COLOR,
-  HIGHLIGHT_COLORS,
-  HIGHLIGHT_SWATCH,
-  type HighlightColor,
-} from "../lib/highlightColors";
+import { DEFAULT_HIGHLIGHT_COLOR, type HighlightColor } from "../lib/highlightColors";
+import HighlightColorPicker from "./HighlightColorPicker.vue";
 
 withDefaults(
   defineProps<{
@@ -29,7 +26,8 @@ const emit = defineEmits<{
 
 const mode = ref<"ask" | "note">("ask");
 const value = ref("");
-const color = ref<HighlightColor>(DEFAULT_HIGHLIGHT_COLOR);
+/** The colour the page is painting the passage in right now; shared both ways. */
+const color = defineModel<HighlightColor>("color", { default: DEFAULT_HIGHLIGHT_COLOR });
 const inputRef = ref<HTMLInputElement | null>(null);
 
 const placeholder = computed(() => (mode.value === "ask" ? "向 AI 提问…" : "记一条笔记…"));
@@ -104,24 +102,7 @@ onMounted(() => inputRef.value?.focus({ preventScroll: true }));
           笔记
         </button>
       </div>
-      <div class="colors" role="radiogroup" aria-label="高亮颜色">
-        <button
-          v-for="c in HIGHLIGHT_COLORS"
-          :key="c"
-          type="button"
-          role="radio"
-          class="dot"
-          :class="{ picked: color === c }"
-          :style="{ background: HIGHLIGHT_SWATCH[c] }"
-          :aria-checked="color === c"
-          :aria-label="c"
-          :title="c"
-          :data-color="c"
-          data-role="color-dot"
-          @mousedown.prevent
-          @click="color = c"
-        />
-      </div>
+      <HighlightColorPicker :color="color" @pick="color = $event" />
       <span class="spacer" />
       <button
         v-if="paper"
@@ -217,22 +198,6 @@ onMounted(() => inputRef.value?.focus({ preventScroll: true }));
 .mode button.active {
   background: var(--accent);
   color: var(--on-accent);
-}
-.colors {
-  display: flex;
-  gap: 6px;
-}
-.dot {
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  border: 2px solid transparent;
-  border-radius: 50%;
-  cursor: pointer;
-}
-.dot.picked {
-  border-color: var(--fg);
-  box-shadow: 0 0 0 2px var(--bg-elev) inset;
 }
 .spacer {
   flex: 1;

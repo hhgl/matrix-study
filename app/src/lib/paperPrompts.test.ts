@@ -37,8 +37,10 @@ describe("the selection popover in the app", () => {
 
   it("a typed question is sent to the chat with the passage quoted, and filed on the passage in its colour", () => {
     expect(ask).toContain('askPrompt(payload.text, Math.max(1, linkage.pdfPage), payload.question)');
-    expect(ask).toMatch(/saveSelectionHighlight\(\{ text: payload\.text, rect: payload\.rect \}, "", payload\.question, payload\.color\)/);
+    expect(ask).toMatch(/saveSelectionHighlight\(\s*\{ text: payload\.text, rect: payload\.rect \},\s*"",\s*payload\.question,\s*payload\.color,?\s*\)/);
     expect(ask).toContain("chat.send(prompt)");
+    // The answer is filed on the passage it was asked about.
+    expect(ask).toContain("highlights.setAnswer(");
   });
 
   it("the viewer's popover events are wired, and the old button-row ones are gone", () => {
@@ -47,5 +49,7 @@ describe("the selection popover in the app", () => {
     expect(app).toContain('@note="onPdfNote"');
     expect(app).not.toContain("@text-action=");
     expect(app).not.toContain("@highlight=");
+    expect(app).toContain('@highlight-open="onHighlightOpen"');
+    expect(app).toContain('@color="onHighlightColor"');
   });
 });

@@ -1,9 +1,12 @@
 <script setup lang="ts">
 // Margin note for the 划词 annotation, the way Word shows a comment in the
-// margin. Collapsible parts — 原文 / 翻译 / AI 理解 / 我的批注 — collapsed by
-// default so the card stays small. 精读 (the grammar / terminology study of
-// the sentence) is not here: it has its own tab, ReadingPanel.
+// margin. Collapsible parts — 原文 / 翻译 / AI 理解 / 提问 / 我的批注 —
+// collapsed by default so the card stays small (翻译 starts open). 精读 (the
+// grammar / terminology study of the sentence) is not here: it has its own
+// tab, ReadingPanel.
 import { computed, reactive, ref, watch } from "vue";
+import type { HighlightColor } from "../lib/highlightColors";
+import HighlightColorPicker from "./HighlightColorPicker.vue";
 
 const props = withDefaults(
   defineProps<{
@@ -13,11 +16,23 @@ const props = withDefaults(
     text?: string;
     pinned?: boolean;
     note?: string;
+    /** What the reader asked about this passage (空 = 没问过). */
+    question?: string;
+    /** The AI's answer to it, filed on the highlight (may be partial while answering). */
+    answer?: string;
+    /** The answer is still streaming. */
+    answering?: boolean;
+    /** The colour the passage is filed under; null for a passage not filed yet. */
+    color?: HighlightColor | null;
   }>(),
   {
     pinned: false,
     note: "",
     text: "",
+    question: "",
+    answer: "",
+    answering: false,
+    color: null,
   },
 );
 
@@ -26,6 +41,7 @@ const emit = defineEmits<{
   (e: "pin"): void;
   (e: "unpin"): void;
   (e: "save", payload: { note: string }): void;
+  (e: "color", color: HighlightColor): void;
 }>();
 
 const open = reactive({
@@ -33,8 +49,19 @@ const open = reactive({
   // 翻译 is what the reader picked the sentence to see: it starts open.
   translation: true,
   understanding: false,
+  qa: false,
   note: false,
 });
+
+/** A card with a question opens on it: that is what the reader came back for. */
+const hasQuestion = computed(() => props.question.trim().length > 0);
+watch(
+  () => props.question,
+  (value) => {
+    if (value.trim()) open.qa = true;
+  },
+  { immediate: true },
+);
 
 const noteDraft = ref(props.note);
 const saved = ref(false);
@@ -107,6 +134,11 @@ async function copy() {
       </span>
     </header>
 
+    <div v-if="color" class="card-colors" data-role="margin-colors">
+      <span class="colors-label">颜色</span>
+      <HighlightColorPicker :color="color" label="批注颜色" size="sm" @pick="emit('color', $event)" />
+    </div>
+
     <section class="fold" :class="{ open: open.original }" data-role="fold-original">
       <button type="button" class="fold-head" data-action="toggle-original" @mousedown.prevent @click="toggle('original')">
         <span class="chev">▸</span><span class="name">原文</span><span class="hint">{{ preview(text) }}</span>
@@ -144,6 +176,18 @@ async function copy() {
             {{ copied ? "已复制" : "复制译文与解释" }}
           </button>
         </template>
+      </div>
+    </section>
+
+    <section v-if="hasQuestion" class="fold" :class="{ open: open.qa }" data-role="fold-qa">
+      <button type="button" class="fold-head" data-action="toggle-qa" @mousedown.prevent @click="toggle('qa')">
+        <span class="chev">▸</span><span class="name">提问</span><span class="hint">{{ preview(question) }}</span>
+      </button>
+      <div v-if="open.qa" class="body">
+        <p class="qa-question" data-role="annotation-question">{{ question }}</p>
+        <p v-if="answering" class="state" data-role="annotation-answering">AI 正在回答…</p>
+        <p v-if="answer" class="qa-answer" data-role="annotation-answer">{{ answer }}</p>
+        <p v-else-if="!answering" class="state" data-role="annotation-no-answer">回答还没有记在这条批注上</p>
       </div>
     </section>
 
@@ -348,5 +392,25 @@ footer {
 .saved {
   font-size: 11px;
   color: var(--accent);
+}
+.card-colors {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0 4px;
+  border-bottom: 1px solid var(--line);
+}
+.colors-label {
+  font-size: 11px;
+  color: var(--fg-dim);
+}
+.qa-question {
+  margin: 0 0 4px;
+  font-weight: 600;
+  white-space: pre-wrap;
+}
+.qa-answer {
+  margin: 0;
+  white-space: pre-wrap;
 }
 </style>

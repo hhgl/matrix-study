@@ -97,6 +97,47 @@ describe("NotesPanel", () => {
     expect(store.items[0].note).toBe("这一步是关键");
   });
 
+  it("shows the question and the AI's answer under the passage, and says when none was filed", () => {
+    const store = useHighlightsStore();
+    store.bindBackend(backend());
+    store.items = [
+      sample({ id: "a", question: "为何只用注意力？", answer: "因为序列可以并行。" }),
+      sample({ id: "b", pdfPage: 3, question: "那并行呢？" }),
+    ];
+    const w = mount(NotesPanel);
+    const first = w.find('[data-note-id="a"]');
+    expect(first.find('[data-role="note-question"]').text()).toContain("为何只用注意力？");
+    expect(first.find('[data-role="note-answer"]').text()).toContain("因为序列可以并行。");
+    const second = w.find('[data-note-id="b"]');
+    expect(second.find('[data-role="note-answer"]').exists()).toBe(false);
+    expect(second.find('[data-role="note-answer-missing"]').exists()).toBe(true);
+    // A passage nobody asked about shows no Q&A block at all.
+    expect(w.find('[data-note-id="b"] [data-role="note-qa"]').exists()).toBe(true);
+  });
+
+  it("recolours a highlight from the list, and shows nothing picked for a colour it does not know", async () => {
+    const setColor = vi.fn().mockResolvedValue(true);
+    const store = useHighlightsStore();
+    store.bindBackend(backend({ setColor }));
+    store.items = [sample({ color: "yellow" }), sample({ id: "h-2", pdfPage: 3, color: "neon" })];
+    const w = mount(NotesPanel);
+    const item = w.find('[data-note-id="h-1"]');
+    expect(item.find('[data-role="highlight-colors"] [aria-checked="true"]').attributes("data-color")).toBe("yellow");
+    await item.find('[data-role="highlight-colors"] [data-color="purple"]').trigger("click");
+    expect(setColor).toHaveBeenCalledWith("h-1", "purple");
+    expect(store.items[0].color).toBe("purple");
+    const odd = w.find('[data-note-id="h-2"]');
+    expect(odd.findAll('[data-role="color-dot"][aria-checked="true"]')).toHaveLength(0);
+  });
+
+  it("leaves the Q&A block out for a passage nobody asked about", () => {
+    const store = useHighlightsStore();
+    store.bindBackend(backend());
+    store.items = [sample()];
+    const w = mount(NotesPanel);
+    expect(w.find('[data-role="note-qa"]').exists()).toBe(false);
+  });
+
   it("deletes a highlight", async () => {
     const remove = vi.fn().mockResolvedValue(true);
     const store = useHighlightsStore();

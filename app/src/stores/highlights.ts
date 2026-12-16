@@ -8,11 +8,14 @@ import {
   deleteHighlight,
   listHighlights,
   saveHighlight,
+  setHighlightAnswer,
+  setHighlightColor,
   updateHighlightNote,
   type CloseReading,
   type Highlight,
   type SaveHighlightInput,
 } from "../api";
+import type { HighlightColor } from "../lib/highlightColors";
 
 export interface HighlightsBackend {
   list(courseId: string): Promise<Highlight[]>;
@@ -25,6 +28,10 @@ export interface HighlightsBackend {
     question: string,
   ): Promise<boolean>;
   attachCloseReading?(id: string, reading: CloseReading): Promise<boolean>;
+  /** Files the AI's answer to the passage's question on the highlight. */
+  setAnswer?(id: string, question: string, answer: string): Promise<boolean>;
+  /** Recolours the highlight on the page. */
+  setColor?(id: string, color: HighlightColor): Promise<boolean>;
   remove(id: string): Promise<boolean>;
 }
 
@@ -36,6 +43,8 @@ function defaultBackend(): HighlightsBackend {
     attachAnnotation: (id, translation, explanation, question) =>
       attachAnnotation(id, translation, explanation, question),
     attachCloseReading: (id, reading) => attachCloseReading(id, reading),
+    setAnswer: (id, question, answer) => setHighlightAnswer(id, question, answer),
+    setColor: (id, color) => setHighlightColor(id, color),
     remove: (id) => deleteHighlight(id),
   };
 }
@@ -111,7 +120,7 @@ export const useHighlightsStore = defineStore("highlights", {
     ) {
       if (!translation && !explanation && !question) return;
       this.items = this.items.map((h) =>
-        h.id === id ? { ...h, translation, explanation, question } : h,
+        h.id === id ? { ...h, translation, explanation, question: question || h.question || "" } : h,
       );
       try {
         await this.backend.attachAnnotation?.(id, translation, explanation, question);
@@ -128,6 +137,40 @@ export const useHighlightsStore = defineStore("highlights", {
         this.error = e instanceof Error ? e.message : String(e);
       }
     },
+    /** The AI answered the passage's question: keep the answer with the passage. */
+    async setAnswer(id: string, question: string, answer: string) {
+      const previous = this.items.find((h) => h.id === id);
+      if (!previous) return;
+      const questionText = question.trim() || previous?.question || "";
+      const answerText = answer.trim();
+      // An empty answer clears the filed one: a new question on the same
+      // passage must not show the answer to the old one.
+      this.items = this.items.map((h) => (h.id === id ? { ...h, question: questionText, answer: answerText } : h));
+      try {
+        const ok = await this.backend.setAnswer?.(id, questionText, answerText);
+        if (!ok) throw new Error("回答没有保存到这条高亮");
+        this.error = "";
+      } catch (e) {
+        this.error = e instanceof Error ? e.message : String(e);
+        this.items = this.items.map((h) => (h.id === id ? previous : h));
+      }
+    },
+
+    /** Recolour a highlight; the page and the notes list follow the store. */
+    async setColor(id: string, color: HighlightColor) {
+      const previous = this.items.find((h) => h.id === id);
+      if (!previous || previous.color === color) return;
+      this.items = this.items.map((h) => (h.id === id ? { ...h, color } : h));
+      try {
+        const ok = await this.backend.setColor?.(id, color);
+        if (!ok) throw new Error("颜色没有保存到这条高亮");
+        this.error = "";
+      } catch (e) {
+        this.error = e instanceof Error ? e.message : String(e);
+        this.items = this.items.map((h) => (h.id === id ? previous : h));
+      }
+    },
+
     async remove(id: string) {
       const before = this.items;
       this.items = this.items.filter((h) => h.id !== id);

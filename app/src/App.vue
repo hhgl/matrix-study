@@ -27,7 +27,7 @@ import Divider from "./components/Divider.vue";
 import EpisodePicker from "./components/EpisodePicker.vue";
 import { paperInsights, annotateText, closeReadText, importNotebookPaper, loadIndex, type PaperNotebook } from "./api";
 import { looksChinese } from "./lib/textDetect";
-import type { Citation, Course, Derivation, PaperSummary, FormulaExplanation, FormulaLevel } from "./api";
+import type { Citation, Course, Derivation, Highlight, PaperSummary, FormulaExplanation, FormulaLevel } from "./api";
 import ModelPicker from "./components/ModelPicker.vue";
 import AddCourseDialog from "./components/AddCourseDialog.vue";
 import AddPaperDialog from "./components/AddPaperDialog.vue";
@@ -45,7 +45,7 @@ import SubtitlePanel from "./components/SubtitlePanel.vue";
 import { loadTranscriptLines, type SubtitleLine } from "./api";
 import { subtitleRowHeight } from "./lib/subtitles";
 import { askPrompt } from "./lib/paperPrompts";
-import { DEFAULT_HIGHLIGHT_COLOR, type HighlightColor } from "./lib/highlightColors";
+import { DEFAULT_HIGHLIGHT_COLOR, isHighlightColor, type HighlightColor } from "./lib/highlightColors";
 import { withWatchdog, READING_WATCHDOG_MS } from "./lib/watchdog";
 import type { Section, SectionLocation } from "./lib/segmentQuery";
 import { nearestVideoLocation } from "./lib/segmentQuery";
@@ -614,6 +614,70 @@ const selectionNote = computed(
   () => highlights.items.find((h) => h.id === activeHighlightId.value)?.note ?? "",
 );
 
+/** The filed highlight the open card belongs to (the reader clicked its passage). */
+const activeHighlight = computed(
+  () => highlights.items.find((h) => h.id === activeHighlightId.value) ?? null,
+);
+const selectionQuestion = computed(() => activeHighlight.value?.question ?? "");
+const selectionColor = computed<HighlightColor | null>(() => {
+  const color = activeHighlight.value?.color;
+  return isHighlightColor(color) ? color : null;
+});
+
+/** The highlight whose question the chat is answering right now. */
+const pendingAnswerHighlight = ref<string | null>(null);
+const selectionAnswering = computed(
+  () => chat.streaming && !!pendingAnswerHighlight.value && pendingAnswerHighlight.value === activeHighlightId.value,
+);
+/** While the answer streams the card shows it live; afterwards the filed answer. */
+const selectionAnswer = computed(() => {
+  if (selectionAnswering.value) {
+    const last = chat.messages[chat.messages.length - 1];
+    if (last?.role === "assistant" && last.text.trim()) return last.text;
+  }
+  return activeHighlight.value?.answer ?? "";
+});
+
+function onHighlightColor(color: HighlightColor) {
+  const id = activeHighlightId.value;
+  if (id) void highlights.setColor(id, color);
+}
+
+/**
+ * A click on a filed highlight: the card shows its question, answer, note and
+ * colour. A highlight filed before it was translated gets its translation now.
+ */
+async function onHighlightOpen(highlight: Highlight) {
+  activeHighlightId.value = highlight.id;
+  activeSelection.value = { text: highlight.text, rect: highlight.rect };
+  closeSelectionReading();
+  if (highlight.translation || highlight.explanation) {
+    selectionAnnotation.value = {
+      status: "ready",
+      translation: highlight.translation ?? "",
+      explanation: highlight.explanation ?? "",
+    };
+    return;
+  }
+  const seq = ++translationSeq;
+  selectionAnnotation.value = { status: "loading", translation: "", explanation: "" };
+  try {
+    const annotation = await annotateText(highlight.text);
+    if (seq !== translationSeq || activeHighlightId.value !== highlight.id) return;
+    selectionAnnotation.value = { status: "ready", ...annotation };
+    void highlights.attachAnnotation(
+      highlight.id,
+      annotation.translation,
+      annotation.explanation,
+      highlight.question ?? "",
+    );
+  } catch (err) {
+    if (seq !== translationSeq) return;
+    const message = err instanceof Error ? err.message : String(err);
+    selectionAnnotation.value = { status: "error", translation: message, explanation: "" };
+  }
+}
+
 /** Fires on every pdf.js text selection; shows the translation beside it. */
 async function onPdfTextSelect(payload: {
   text: string;
@@ -710,7 +774,7 @@ async function onPdfNote(payload: PickedPassage & { note: string; color?: Highli
       activeHighlightId.value,
       annotation.translation,
       annotation.explanation,
-      "",
+      activeHighlight.value?.question ?? "",
     );
     return;
   }
@@ -1097,11 +1161,47 @@ function onPdfReading(payload: { text: string }) {
 async function onPdfAsk(payload: PickedPassage & { question: string; color: HighlightColor }) {
   const prompt = askPrompt(payload.text, Math.max(1, linkage.pdfPage), payload.question);
   if (!prompt) return;
-  await saveSelectionHighlight({ text: payload.text, rect: payload.rect }, "", payload.question, payload.color);
+  // Asking again about a passage that is already filed reuses its highlight:
+  // the new question and colour replace the old ones instead of stacking a
+  // twin on the same words.
+  let record: Highlight | null = null;
+  if (activeHighlight.value) {
+    const existing = activeHighlight.value;
+    await highlights.setColor(existing.id, payload.color);
+    await highlights.attachAnnotation(
+      existing.id,
+      existing.translation ?? "",
+      existing.explanation ?? "",
+      payload.question,
+    );
+    await highlights.setAnswer(existing.id, payload.question, "");
+    record = { ...existing, question: payload.question, answer: "", color: payload.color };
+  } else {
+    record = await saveSelectionHighlight(
+      { text: payload.text, rect: payload.rect },
+      "",
+      payload.question,
+      payload.color,
+    );
+  }
   // The chat drops a second question while an answer is still streaming:
   // then the question waits in the composer instead of vanishing.
-  if (chat.streaming) chat.setDraft(prompt);
-  else await chat.send(prompt);
+  if (chat.streaming) {
+    chat.setDraft(prompt);
+    return;
+  }
+  const turn = chat.messages.length;
+  pendingAnswerHighlight.value = record?.id ?? null;
+  try {
+    await chat.send(prompt);
+    // The answer is filed on the passage it was asked about.
+    const reply = chat.messages[turn + 1];
+    if (record && reply?.role === "assistant" && reply.text.trim()) {
+      void highlights.setAnswer(record.id, payload.question, reply.text.trim());
+    }
+  } finally {
+    pendingAnswerHighlight.value = null;
+  }
 }
 
 function toggleSelectionMode() {
@@ -2066,6 +2166,12 @@ async function reloadLlm() {
             :annotation="selectionAnnotation"
             :note="selectionNote"
             :annotation-text="activeSelection?.text ?? ''"
+            :question="selectionQuestion"
+            :answer="selectionAnswer"
+            :answering="selectionAnswering"
+            :highlight-color="selectionColor"
+            @highlight-open="onHighlightOpen"
+            @color="onHighlightColor"
             :paper="isPaper"
             :translated="isPaper && pdfTranslated"
             :section-target="paperSection"

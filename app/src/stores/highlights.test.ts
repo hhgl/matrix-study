@@ -130,6 +130,40 @@ describe("highlights store", () => {
     expect(store.items[0].closeReading?.writing.pattern).toBe("We propose X");
   });
 
+  it("files the AI's answer on its highlight, and puts the old one back when saving fails", async () => {
+    const backend = fakeBackend({ setAnswer: vi.fn().mockResolvedValueOnce(true).mockRejectedValueOnce(new Error("db locked")) });
+    const store = useHighlightsStore();
+    store.bindBackend(backend);
+    store.items = [sample()];
+    await store.setAnswer("h-1", "为什么", " 因为 X。 ");
+    expect(backend.setAnswer).toHaveBeenCalledWith("h-1", "为什么", "因为 X。");
+    expect(store.items[0]).toMatchObject({ question: "为什么", answer: "因为 X。" });
+    await store.setAnswer("h-1", "为什么", "第二个回答");
+    expect(store.items[0].answer).toBe("因为 X。");
+    expect(store.error).toContain("db locked");
+    await store.setAnswer("nope", "q", "a");
+    expect(store.items).toHaveLength(1);
+  });
+
+  it("recolours a highlight in place and keeps the colour when that is refused", async () => {
+    const backend = fakeBackend({ setColor: vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false) });
+    const store = useHighlightsStore();
+    store.bindBackend(backend);
+    store.items = [sample()];
+    await store.setColor("h-1", "blue");
+    expect(backend.setColor).toHaveBeenCalledWith("h-1", "blue");
+    expect(store.items[0].color).toBe("blue");
+    await store.setColor("h-1", "red");
+    expect(store.items[0].color).toBe("blue");
+    expect(store.error).toBeTruthy();
+  });
+
+  it("carries the question and its answer into the Markdown export", () => {
+    const md = highlightsToMarkdown("Attention", [sample({ question: "为何", answer: "因为 X。" })]);
+    expect(md).toContain("- 疑问：为何");
+    expect(md).toContain("- AI 回答：因为 X。");
+  });
+
   it("carries the close reading into the saved highlight and the Markdown export", () => {
     const reading = {
       structure: ["主干：We propose X", "in which 从句修饰 X"],

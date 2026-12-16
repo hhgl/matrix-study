@@ -5,6 +5,8 @@ import { computed, reactive, ref } from "vue";
 import { highlightsToMarkdown, Highlight } from "../api";
 import { useHighlightsStore } from "../stores/highlights";
 import { useCoursesStore } from "../stores/courses";
+import { isHighlightColor, type HighlightColor } from "../lib/highlightColors";
+import HighlightColorPicker from "./HighlightColorPicker.vue";
 
 /** `section` is the clause/section the highlight sits in, so a spec (which has no pages) can still jump. */
 const emit = defineEmits<{ (e: "jump", page: number, section?: string): void }>();
@@ -22,6 +24,15 @@ function toggleReading(id: string) {
 
 const groups = computed(() => [...store.byPage.entries()]);
 const total = computed(() => store.items.length);
+
+/** A colour the page can draw; anything else leaves every dot unpicked. */
+function colorOf(h: Highlight): HighlightColor | null {
+  return isHighlightColor(h.color) ? h.color : null;
+}
+
+function recolor(h: Highlight, color: HighlightColor) {
+  void store.setColor(h.id, color);
+}
 
 function noteValue(highlight: Highlight): string {
   return editing.value[highlight.id] ?? highlight.note;
@@ -74,7 +85,7 @@ async function exportMarkdown() {
 
     <p v-if="store.error" class="notes-error" data-role="notes-error">{{ store.error }}</p>
     <p v-if="!total" class="notes-empty" data-role="notes-empty">
-      在 PDF 里选中一句话，点浮条上的「高亮」，这里就会出现。
+      在 PDF 里选中一句话，记一条笔记或向 AI 提问，这里就会出现。
     </p>
 
     <section v-for="[page, items] in groups" :key="page" class="notes-group">
@@ -84,7 +95,24 @@ async function exportMarkdown() {
       </h3>
       <article v-for="h in items" :key="h.id" class="note-item" :data-note-id="h.id">
         <blockquote :class="`quote-${h.color}`">{{ h.text }}</blockquote>
-        <p v-if="h.section" class="where">§{{ h.section }} · p.{{ h.pdfPage }}</p>
+        <div class="item-top">
+          <p v-if="h.section" class="where">§{{ h.section }} · p.{{ h.pdfPage }}</p>
+          <span class="spacer" />
+          <HighlightColorPicker
+            :color="colorOf(h)"
+            label="高亮颜色"
+            size="sm"
+            @pick="recolor(h, $event)"
+          />
+        </div>
+        <div v-if="h.question" class="qa" data-role="note-qa">
+          <p class="qa-q">
+            <span class="qa-label">提问</span>
+            <span data-role="note-question">{{ h.question }}</span>
+          </p>
+          <p v-if="h.answer" class="qa-a" data-role="note-answer">{{ h.answer }}</p>
+          <p v-else class="qa-missing" data-role="note-answer-missing">回答还没有记在这条高亮上</p>
+        </div>
         <div v-if="h.closeReading" class="reading" data-role="highlight-reading">
           <button type="button" class="reading-head" data-action="toggle-reading" @click="toggleReading(h.id)">
             <span class="chev" :class="{ open: !!readingOpen[h.id] }">▸</span>精读
@@ -190,9 +218,57 @@ blockquote {
 .quote-pink {
   border-left-color: #ffa0c8;
 }
-.where {
+.quote-red {
+  border-left-color: #f26d6d;
+}
+.quote-orange {
+  border-left-color: #f7b267;
+}
+.quote-purple {
+  border-left-color: #a870e0;
+}
+.item-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin: 0 0 6px;
+}
+.item-top .spacer {
+  flex: 1;
+}
+.where {
+  margin: 0;
   font-size: 11px;
+  color: var(--fg-dim);
+}
+.qa {
+  margin: 0 0 6px;
+  padding: 4px 8px;
+  border-left: 2px solid var(--accent);
+  background: var(--bg);
+  border-radius: 0 4px 4px 0;
+  font-size: 12px;
+}
+.qa p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.qa-q {
+  display: flex;
+  gap: 6px;
+  font-weight: 600;
+}
+.qa-label {
+  flex: 0 0 auto;
+  color: var(--accent);
+  font-weight: 400;
+}
+.qa-a {
+  margin-top: 2px !important;
+  color: var(--fg);
+}
+.qa-missing {
+  margin-top: 2px !important;
   color: var(--fg-dim);
 }
 .reading {

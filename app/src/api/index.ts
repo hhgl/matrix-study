@@ -2,6 +2,7 @@
 // calls here keeps stores/components free of command-name strings and makes
 // the API surface mockable in tests.
 
+import type { HighlightColor } from "../lib/highlightColors";
 import { Channel, invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { Index } from "../lib/segmentQuery";
@@ -854,6 +855,8 @@ export interface Highlight {
   question?: string;
   /** 精读：sentence structure + writing notes, when one was made for this passage. */
   closeReading?: CloseReading | null;
+  /** The AI's answer to `question`, filed on the passage ("" when none was asked). */
+  answer?: string;
   color: string;
   rect: HighlightRect;
   createdAt: number;
@@ -871,6 +874,7 @@ export interface SaveHighlightInput {
   explanation?: string;
   question?: string;
   closeReading?: CloseReading | null;
+  answer?: string;
 }
 
 export function listHighlights(courseId?: string, page?: number): Promise<Highlight[]> {
@@ -893,7 +897,18 @@ export function saveHighlight(input: SaveHighlightInput): Promise<Highlight> {
     question: input.question ?? null,
     closeReading: input.closeReading ?? null,
     color: input.color ?? "yellow",
+    answer: input.answer ?? null,
   });
+}
+
+/** Files the AI's answer on the highlight it was asked about. */
+export function setHighlightAnswer(id: string, question: string, answer: string): Promise<boolean> {
+  return invoke<boolean>("set_highlight_answer", { id, question, answer });
+}
+
+/** Recolours a highlight; the page redraws it at once. */
+export function setHighlightColor(id: string, color: HighlightColor): Promise<boolean> {
+  return invoke<boolean>("set_highlight_color", { id, color });
 }
 
 /** Saves a close reading on a highlight that already exists (高亮在前、精读在后). */
@@ -1051,6 +1066,8 @@ export function highlightsToMarkdown(title: string, highlights: Highlight[]): st
     for (const h of highlights.filter((x) => x.pdfPage === page)) {
       lines.push(`> ${h.text.replace(/\n/g, " ")}`, "");
       if (h.section) lines.push(`- 位置：§${h.section} · p.${page}`);
+      if (h.question) lines.push(`- 疑问：${h.question.replace(/\n/g, " ")}`);
+      if (h.answer) lines.push(`- AI 回答：${h.answer.replace(/\n/g, " ")}`);
       if (h.note) lines.push(`- 笔记：${h.note.replace(/\n/g, " ")}`);
       const reading = h.closeReading;
       if (reading) {

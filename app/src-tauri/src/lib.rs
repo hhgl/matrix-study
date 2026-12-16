@@ -138,6 +138,8 @@ pub fn run() {
             commands::attach_close_reading,
             commands::update_highlight_note,
             commands::delete_highlight,
+            commands::set_highlight_answer,
+            commands::set_highlight_color,
             commands::list_derivations,
             commands::delete_derivation,
             commands::cancel_task,

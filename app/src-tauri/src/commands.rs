@@ -2335,6 +2335,7 @@ pub fn save_highlight(
     explanation: Option<String>,
     question: Option<String>,
     close_reading: Option<crate::annotation::CloseReading>,
+    answer: Option<String>,
 ) -> Result<crate::highlight::Highlight, String> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2359,6 +2360,9 @@ pub fn save_highlight(
     );
     if let Some(question) = question.as_deref() {
         crate::highlight::set_question(&mut highlight, question)?;
+    }
+    if let Some(answer) = answer.as_deref() {
+        crate::highlight::set_answer(&mut highlight, "", answer)?;
     }
     if let Some(reading) = close_reading.as_ref() {
         crate::highlight::set_close_reading(&mut highlight, reading);
@@ -2415,6 +2419,29 @@ pub fn update_highlight_note(
 #[tauri::command]
 pub fn delete_highlight(state: tauri::State<'_, AppState>, id: String) -> Result<bool, String> {
     state.open_store()?.delete_highlight(&id)
+}
+
+/// 把 AI 对这段话的回答记在高亮上（批注卡与「高亮与笔记」里都能看到）。
+#[tauri::command]
+pub fn set_highlight_answer(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    question: Option<String>,
+    answer: String,
+) -> Result<bool, String> {
+    let (question, answer) =
+        crate::highlight::checked_answer(question.as_deref().unwrap_or(""), &answer)?;
+    state.open_store()?.update_highlight_answer(&id, &question, &answer)
+}
+
+/// 改一条高亮的颜色。
+#[tauri::command]
+pub fn set_highlight_color(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    color: String,
+) -> Result<bool, String> {
+    state.open_store()?.update_highlight_color(&id, &color)
 }
 
 
