@@ -45,6 +45,7 @@ import SubtitlePanel from "./components/SubtitlePanel.vue";
 import { loadTranscriptLines, type SubtitleLine } from "./api";
 import { subtitleRowHeight } from "./lib/subtitles";
 import { textActionPrompt, type TextAction } from "./lib/paperPrompts";
+import { withWatchdog, READING_WATCHDOG_MS } from "./lib/watchdog";
 import type { Section, SectionLocation } from "./lib/segmentQuery";
 import { nearestVideoLocation } from "./lib/segmentQuery";
 import { resolveAsset, onAutoChapters, autoChapters, dubEpisode, listDubbed, onDubProgress, type AutoChaptersEvent, type DubProgress } from "./api";
@@ -563,7 +564,10 @@ async function closeReadSelection(text: string) {
   // The reading is studied in its own tab, not in the margin card.
   centerTab.value = "reading";
   try {
-    const reading = await closeReadText(
+    // A reply that never comes must not leave the tab spinning: give up after
+    // the watchdog and fall through to the retry button.
+    const reading = await withWatchdog(
+      closeReadText(
       sentence,
       context || undefined,
       {
@@ -572,6 +576,9 @@ async function closeReadSelection(text: string) {
         section: pdfViewerRef.value?.sectionOf(sentence) || undefined,
         context: context || undefined,
       },
+      ),
+      READING_WATCHDOG_MS,
+      "精读超时（150 秒无响应）：模型没有回话，请点「重试」或换一个模型",
     );
     if (seq !== readingSeq || readingText !== sentence) return;
     selectionReading.value = { status: "ready", reading, error: "" };
@@ -2085,6 +2092,7 @@ async function reloadLlm() {
             :page="readingPassage?.page ?? 0"
             :state="selectionReading"
             :filed="selectionReading.status === 'ready'"
+            @cancel="closeSelectionReading"
             @retry="readingPassage && closeReadSelection(readingPassage.sentence)"
             @back="centerTab = 'pdf'"
             @open-library="centerTab = 'knowledge'"

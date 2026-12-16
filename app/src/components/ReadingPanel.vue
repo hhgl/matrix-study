@@ -38,6 +38,7 @@ const emit = defineEmits<{
   (e: "back"): void;
   (e: "open-library"): void;
   (e: "remove"): void;
+  (e: "cancel"): void;
 }>();
 
 const reading = computed(() => props.state.reading);
@@ -72,7 +73,10 @@ const isTerm = (pos: string) => pos.trim().toLowerCase() === "term";
         <p>{{ context }}</p>
       </details>
 
-      <p v-if="state.status === 'loading'" class="state" data-role="reading-loading">正在拆解句子结构、查术语…</p>
+      <p v-if="state.status === 'loading'" class="state" data-role="reading-loading">
+        正在拆解句子结构、查术语…
+        <button type="button" data-action="cancel-reading" @click="emit('cancel')">取消</button>
+      </p>
       <p v-else-if="state.status === 'error'" class="state error" data-role="reading-error">
         {{ state.error || "精读失败" }}
         <button type="button" data-action="retry-reading" @click="emit('retry')">重试</button>
