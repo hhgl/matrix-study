@@ -12,11 +12,11 @@ describe("margin annotation", () => {
     expect(src).toContain("const markBox = computed");
   });
 
-  it("is no longer draggable: the strip and the card are docked on the right edge", () => {
+  it("is no longer draggable: the strip and the card sit in a rail on the right", () => {
     const src = viewer();
     expect(src).not.toContain("onCardPointerDown");
     expect(src).not.toContain("cardPos");
-    expect(src).toMatch(/const STRIP_WIDTH = 36;/);
+    expect(src).toContain('data-role="note-rail"');
   });
 
   it("widens the selection to the surrounding sentence", () => {
@@ -25,11 +25,10 @@ describe("margin annotation", () => {
     expect(src).toMatch(/expandToSentence\(pageText\.value, picked\)/);
   });
 
-  it("clamps the strip and the card into the visible scroll area", () => {
+  it("clamps the strip and the card into the visible rail height", () => {
     const src = viewer();
-    expect(src).toContain("wrapScrollTop");
-    expect(src).toMatch(/function anchorTop\(height: number\)/);
-    expect(src).toMatch(/visibleBottom - height - DOCK_MARGIN/);
+    expect(src).toMatch(/function anchorTop\(height: number, centre: boolean, floor = DOCK_MARGIN\)/);
+    expect(src).toMatch(/bodySize\.value\.height - height - DOCK_MARGIN/);
   });
 
   it("ties the note to the page the words came from", () => {
@@ -39,10 +38,17 @@ describe("margin annotation", () => {
     expect(src).toMatch(/watch\(\s*\(\) => props\.page/);
   });
 
-  it("docks the strip and the card against the right edge so they cannot be clipped", () => {
+  it("is a Word-style markup column: folded it overlays nothing that matters, open it takes real width beside the page", () => {
     const src = viewer();
-    expect(src).toMatch(/\.note-strip\s*\{[^}]*right:\s*12px/);
-    expect(src).toMatch(/right: `\$\{DOCK_MARGIN\}px`/);
-    expect(src).toMatch(/\.annotation-layer\s*\{[^}]*position:\s*absolute/);
+    // folded: an overlay, so picking a sentence never re-fits the page
+    expect(src).toMatch(/\.note-rail\s*\{[^}]*position:\s*absolute/);
+    // open: in the flex row, so the scroller gives up the width instead of being covered
+    expect(src).toMatch(/\.note-rail\.open\s*\{[^}]*position:\s*relative[^}]*width:\s*clamp\(220px, 30%, 300px\)/);
+    // the rail is a direct child of the flex row, after the translation pane
+    const body = src.slice(src.indexOf('class="pdf-body"'), src.lastIndexOf("</template>"));
+    expect(body.indexOf('data-role="note-rail"')).toBeGreaterThan(body.indexOf('data-test="mix-pane"'));
+    expect(src).toMatch(/\.annotation-layer\s*\{[^}]*position:\s*absolute[^}]*inset:\s*0/);
+    // an anchor measured at an earlier scale is carried to the pixels of now
+    expect(src).toMatch(/scaleBox\(textSel\.value\.box, textSel\.value\.scale, pageScale\.value\)/);
   });
 });

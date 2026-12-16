@@ -318,6 +318,30 @@ describe("PdfViewer margin note strip", () => {
     expect(w.find('[data-role="note-strip"]').exists()).toBe(false);
   });
 
+  it("docks the card in a rail beside the page — never over the text", async () => {
+    const w = await mountWithSelection();
+    // Word's 标记区: a column next to the scroller, so opening it makes the page
+    // narrower instead of covering it. The card is not part of the scroller.
+    const rail = w.find(".pdf-body > [data-role='note-rail']");
+    expect(rail.exists()).toBe(true);
+    expect(w.find(".canvas-wrap [data-role='note-rail']").exists()).toBe(false);
+    expect(w.find(".pdf-body > [data-role='annotation-layer']").exists()).toBe(false);
+    expect(rail.classes()).not.toContain("open");
+
+    await w.find('[data-role="note-strip"]').trigger("click");
+    const open = w.find(".pdf-body > [data-role='note-rail']");
+    expect(open.classes()).toContain("open");
+    expect(w.find(".pdf-body > [data-role='annotation-layer']").exists()).toBe(true);
+    expect(w.find(".pdf-body > [data-role='annotation-layer'] [data-role='annotation-leader']").exists()).toBe(true);
+
+    // folding the card back to the strip keeps the sentence and the note
+    await w.find('[data-action="collapse-note"]').trigger("click");
+    expect(w.find('[data-role="margin-note"]').exists()).toBe(false);
+    expect(w.find(".pdf-body > [data-role='note-rail']").classes()).not.toContain("open");
+    expect(w.find('[data-role="note-strip"]').exists()).toBe(true);
+    expect(w.find('[data-role="selection-mark"]').exists()).toBe(true);
+  });
+
   it("offers only 追问 / 精读 / 高亮 / ✕ — the translation lives in the strip alone", async () => {
     const w = await mountWithSelection();
     const labels = w.findAll('[data-action^="text-"]').map((b) => b.text());

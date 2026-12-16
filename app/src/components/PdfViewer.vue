@@ -28,6 +28,7 @@ export interface AnnotationState {
 import { expandToSentence, sentenceContext } from "../lib/sentence";
 import type { TextAction } from "../lib/paperPrompts";
 import { fitScale } from "../lib/pdfFit";
+import { scaleBox, type Box } from "../lib/pdfBox";
 import { translateDocument } from "../api";
 import { looksChinese } from "../lib/textDetect";
 import { bodyFontOf, columnOf, figureRegions, findGutter, findPaperHeading, groupLines, groupParagraphs, headingLevel, isInk, isJunkLine, MIN_CHARS, ruledTableRows, signatureBlock, trimBandTop, type FigureRegion, type ReflowParagraph } from "../lib/pdfReflow";
@@ -347,7 +348,6 @@ type PositionedText = { str: string; x: number; y: number; w: number; h: number 
 let positionedText: PositionedText[] = [];
 let activeRenderTask: pdfjsLib.RenderTask | null = null;
 let activeTextLayer: pdfjsLib.TextLayer | null = null;
-const wrapScrollTop = ref(0);
 const textSel = ref<{
   text: string;
   left: number;
@@ -355,7 +355,9 @@ const textSel = ref<{
   flipped: boolean;
   rect: { x: number; y: number; width: number; height: number };
   /** Selection box in page-local CSS pixels, used to anchor the margin leader. */
-  box: { left: number; top: number; width: number; height: number };
+  box: Box;
+  /** The page scale the box was measured at, so it survives a re-fit. */
+  scale: number;
 } | null>(null);
 const canvasWrapRef = ref<HTMLDivElement | null>(null);
 const mixPaneRef = ref<HTMLDivElement | null>(null);
@@ -375,6 +377,8 @@ let refitQueued = false;
 let canvasPainted = false;
 /** The scale the current canvas was rendered at, to detect a changed fit. */
 let lastBaseScale = 0;
+/** The same scale, reactive: anchors measured earlier are carried to it. */
+const pageScale = ref(0);
 let resolvedSection: Section | null = null;
 
 const selectedHeading = computed(() =>
@@ -693,6 +697,7 @@ function onTextMouseUp() {
       width: rect.width,
       height: rect.height,
     },
+    scale: lastBaseScale,
   };
   // Guard against drag selections that cover most of the page: those usually
   // mean the user swept across the whole document and the text is unusable.
@@ -747,23 +752,32 @@ const pageWidth = computed(() => parseFloat(pageStyle.value.width || "0") || 0);
 
 const bodyRef = ref<HTMLDivElement | null>(null);
 const pageRef = ref<HTMLElement | null>(null);
+const railRef = ref<HTMLElement | null>(null);
 
-/** Page origin inside the pdf-body box (accounts for scrolling). */
-const pageOffset = ref({ left: 0, top: 0 });
-const layerSize = ref({ width: 0, height: 0 });
-const contentSize = ref({ width: 0, height: 0 });
-/** Width of the note layer: at least the visible pane so the card sits on its right edge. */
-const layerWidth = computed(() => Math.max(contentSize.value.width, layerSize.value.width));
+/**
+ * The comment rail is a column beside the scroller (Word's 标记区), so its
+ * anchors live in pdf-body pixels as seen right now — the scroll offset is
+ * already applied by getBoundingClientRect and nothing has to track it.
+ */
+const bodySize = ref({ width: 0, height: 0 });
+const pageScreen = ref({ left: 0, top: 0 });
+/** Left edge of the rail inside pdf-body; where the leader ends. */
+const railLeft = ref(0);
+/** Outer width of the scroller, to park the folded rail beside the source page. */
+const wrapOuterWidth = ref(0);
 
 const DOCK_MARGIN = 12;
-const CARD_WIDTH = 288;
+/** Collapsed rail: a strip with a pin mark and a dot. Open: the card column. */
+const STRIP_HEIGHT = 72;
 
 type NoteSource = { status: "idle" | "loading" | "ready" | "error"; translation: string; explanation: string };
 
 /** A pinned note keeps its wording and anchor even after the selection goes away. */
 const pinned = ref<{
   page: number;
-  box: { left: number; top: number; width: number; height: number };
+  box: Box;
+  /** The page scale `box` was measured at. */
+  scale: number;
   note: NoteSource;
   text?: string;
 } | null>(null);
@@ -777,77 +791,106 @@ const noteSource = computed<NoteSource>(() => {
   if (pinned.value && pinned.value.page === props.page) return pinned.value.note;
   return liveNote.value ?? { status: "idle", translation: "", explanation: "" };
 });
-const activeBox = computed(() => {
-  if (pinned.value && pinned.value.page === props.page) return pinned.value.box;
-  if (!selectionOnThisPage.value) return null;
-  return textSel.value?.box ?? null;
+/** The anchor in the page pixels of now: a re-fit (rail opening, window resize)
+ * must not leave the strip pointing beside its sentence. */
+const activeBox = computed<Box | null>(() => {
+  if (pinned.value && pinned.value.page === props.page) return scaleBox(pinned.value.box, pinned.value.scale, pageScale.value);
+  if (!selectionOnThisPage.value || !textSel.value) return null;
+  return scaleBox(textSel.value.box, textSel.value.scale, pageScale.value);
 });
 const noteVisible = computed(() => !!activeBox.value && noteSource.value.status !== "idle");
 
 const dockedRef = ref<HTMLDivElement | null>(null);
 /**
- * The note lives on the right edge as a narrow strip until the reader opens
- * it. Closed, it covers 36px of the margin; open, it is the full card.
+ * The note lives in the rail as a narrow strip until the reader opens it.
+ * Closed, the rail is a slim column; open, it is card-wide and the page
+ * re-fits into the narrower scroller, so the text is never covered.
  */
 const noteOpen = ref(false);
+
+function toggleNote() {
+  noteOpen.value = !noteOpen.value;
+  // Opening the comment is a change of focus, as in Word: the selection bar
+  // (追问 / 精读 / 高亮) steps aside while the card is being read.
+  if (noteOpen.value) actionsVisible.value = false;
+}
+
+/**
+ * Collapsed, the rail is an overlay on the scroller's right edge: picking a
+ * sentence must not change the page's width and re-render it. Open, it is a
+ * real column (the CSS does that) and the page re-fits beside it.
+ */
+const railStyle = computed(() => {
+  if (noteOpen.value) return {};
+  // With the translation pane open the rail belongs beside the source page,
+  // not at the far right of the translation.
+  const inset = props.translated ? bodySize.value.width - wrapOuterWidth.value : 0;
+  return { right: `${Math.max(0, inset)}px` };
+});
 
 /** Persistent blue mark so the picked words stay highlighted after focus moves. */
 const markBox = computed(() => (noteVisible.value ? activeBox.value : null));
 
-/** Width of the collapsed strip; the open card is CARD_WIDTH wide. */
-const STRIP_WIDTH = 36;
-const STRIP_HEIGHT = 72;
+/** Height of the open card, measured so it can be clamped inside the rail. */
+const noteHeight = ref(0);
+let noteObserver: ResizeObserver | null = null;
+watch(dockedRef, (el) => {
+  noteObserver?.disconnect();
+  noteObserver = null;
+  if (!el) return;
+  noteObserver = new ResizeObserver(() => (noteHeight.value = el.offsetHeight));
+  noteObserver.observe(el);
+  noteHeight.value = el.offsetHeight;
+});
+onBeforeUnmount(() => noteObserver?.disconnect());
 
-/** Vertical position shared by the strip and the card, centred on the sentence. */
-function anchorTop(height: number) {
+/**
+ * Vertical position inside pdf-body, shared by the strip and the card. The
+ * strip is centred on the sentence; the card hangs from just above it, the
+ * way a Word balloon does, and is kept inside the visible rail height.
+ */
+function anchorTop(height: number, centre: boolean, floor = DOCK_MARGIN) {
   const box = activeBox.value;
-  if (!box) return DOCK_MARGIN;
-  const anchorY = pageOffset.value.top + box.top + box.height / 2;
-  // The layer lives inside the scroller: keep the top inside the part that is
-  // on screen right now, so the strip and the close button stay reachable.
-  const visibleTop = wrapScrollTop.value + DOCK_MARGIN;
-  const visibleBottom = wrapScrollTop.value + (wrapSize.value.height || layerSize.value.height);
-  const minTop = visibleTop;
-  const maxTop = Math.max(minTop, visibleBottom - height - DOCK_MARGIN);
-  return Math.min(Math.max(minTop, anchorY - height / 2), maxTop);
+  if (!box) return floor;
+  const anchorY = pageScreen.value.top + box.top + box.height / 2;
+  const minTop = floor;
+  const maxTop = Math.max(minTop, bodySize.value.height - height - DOCK_MARGIN);
+  const wanted = centre ? anchorY - height / 2 : anchorY - 20;
+  return Math.min(Math.max(minTop, wanted), maxTop);
 }
 
-const stripStyle = computed(() => ({ top: `${anchorTop(STRIP_HEIGHT)}px`, right: `${DOCK_MARGIN}px`, width: `${STRIP_WIDTH}px` }));
+const stripStyle = computed(() => ({ top: `${anchorTop(STRIP_HEIGHT, true)}px` }));
 
-/** Strip and card live in the same box; only the width changes when it opens. */
-const stackStyle = computed(() => ({
-  width: `${Math.min(CARD_WIDTH, Math.max(200, layerSize.value.width - DOCK_MARGIN * 2))}px`,
-  top: `${anchorTop(STRIP_HEIGHT)}px`,
-  right: `${DOCK_MARGIN}px`,
-}));
-
-function toggleNote() {
-  noteOpen.value = !noteOpen.value;
-}
+/** Header height of the open rail; the card never slides under it. */
+const RAIL_HEAD = 30;
+const stackStyle = computed(() => {
+  const height = noteHeight.value || 160;
+  const top = anchorTop(height, false, RAIL_HEAD + 6);
+  return { top: `${top}px`, maxHeight: `calc(100% - ${top + DOCK_MARGIN}px)` };
+});
 
 /** Point on the page where the leader starts (pdf-body coordinates). */
 const anchorPoint = computed(() => {
   const box = activeBox.value;
   if (!box || !noteOpen.value) return null;
   return {
-    x: Math.min(pageOffset.value.left + box.left + box.width, pageOffset.value.left + pageWidth.value - 2) + 2,
-    y: pageOffset.value.top + box.top + box.height / 2,
+    x: pageScreen.value.left + Math.min(box.left + box.width, pageWidth.value - 2),
+    y: pageScreen.value.top + box.top + box.height / 2,
   };
 });
 
-/** Elbow polyline from the highlight to the docked card on the right edge. */
+/** Elbow polyline from the highlight to the card docked in the rail. */
 const leaderPath = computed(() => {
   const anchor = anchorPoint.value;
   if (!anchor) return "";
-  const cardLeft = parseFloat(String(stackStyle.value.width)) || CARD_WIDTH;
-  const cardRight = DOCK_MARGIN;
-  const cardLeftOnPage = Math.max(0, layerWidth.value - cardRight - cardLeft);
-  const cardTop = anchorTop(STRIP_HEIGHT);
-  const endY = cardTop + 18;
-  const elbowX = pageOffset.value.left + pageWidth.value + 8;
-  return `M ${anchor.x.toFixed(1)} ${anchor.y.toFixed(1)} L ${elbowX.toFixed(1)} ${anchor.y.toFixed(1)} L ${elbowX.toFixed(1)} ${endY.toFixed(1)} L ${cardLeftOnPage.toFixed(1)} ${endY.toFixed(1)}`;
+  // A sentence scrolled out of view has nothing to point at.
+  if (anchor.y < 0 || anchor.y > bodySize.value.height) return "";
+  const endX = (railLeft.value || bodySize.value.width) + 6;
+  const elbowX = Math.max(anchor.x, endX - 14);
+  const endY = anchorTop(noteHeight.value || 160, false, RAIL_HEAD + 6) + 20;
+  return `M ${anchor.x.toFixed(1)} ${anchor.y.toFixed(1)} L ${elbowX.toFixed(1)} ${anchor.y.toFixed(1)} L ${elbowX.toFixed(1)} ${endY.toFixed(1)} L ${endX.toFixed(1)} ${endY.toFixed(1)}`;
 });
-
+const leaderBox = computed(() => ({ width: Math.max(bodySize.value.width, 0), height: Math.max(bodySize.value.height, 0) }));
 function saveNote(payload: { note: string }) {
   const sel = activeBox.value;
   const text = pinned.value && pinned.value.page === props.page ? "" : textSel.value?.text ?? "";
@@ -866,6 +909,7 @@ function pinNote() {
   pinned.value = {
     page: props.page,
     box: { ...box },
+    scale: pageScale.value,
     note: { ...note },
     text: textSel.value?.text ?? props.annotationText ?? "",
   };
@@ -884,25 +928,21 @@ function closeNote() {
   actionsVisible.value = false;
 }
 
-/** Keep the leader anchored while the user scrolls the page. */
+/** Keep the leader anchored while the user scrolls or the columns resize. */
 function measurePage() {
   const wrap = canvasWrapRef.value;
   const page = pageRef.value;
   const body = bodyRef.value;
   if (!wrap || !body) return;
-  layerSize.value = { width: body.clientWidth, height: body.clientHeight };
-  wrapScrollTop.value = wrap.scrollTop;
-  contentSize.value = { width: wrap.scrollWidth, height: wrap.scrollHeight };
+  bodySize.value = { width: body.clientWidth, height: body.clientHeight };
+  const bodyRect = body.getBoundingClientRect();
+  railLeft.value = railRef.value ? railRef.value.getBoundingClientRect().left - bodyRect.left : bodyRect.width;
+  wrapOuterWidth.value = wrap.offsetWidth;
   if (!page) return;
-  const wrapRect = wrap.getBoundingClientRect();
   const pageRect = page.getBoundingClientRect();
-  // Content coordinates: the note layer lives inside the scroll container, so
-  // anchors must include the current scroll offset to track the page.
-  pageOffset.value = {
-    left: pageRect.left - wrapRect.left + wrap.scrollLeft,
-    top: pageRect.top - wrapRect.top + wrap.scrollTop,
-  };
-
+  // pdf-body coordinates: the rail sits beside the scroller, so the scroll
+  // offset is already in the page's screen position and needs no bookkeeping.
+  pageScreen.value = { left: pageRect.left - bodyRect.left, top: pageRect.top - bodyRect.top };
 }
 
 async function renderPage(pageNum: number) {
@@ -932,6 +972,7 @@ async function renderPage(pageNum: number) {
     measureWrap();
     const baseScale = props.scale ?? fitScale(wrapSize.value, naturalSize.value, props.fit ?? "width");
     lastBaseScale = baseScale;
+    pageScale.value = baseScale;
     const viewport = pdfPage.getViewport({ scale: baseScale * dpr });
     const canvas = canvasRef.value;
     const ctx = canvas.getContext("2d");
@@ -1357,34 +1398,28 @@ onBeforeUnmount(() => {
         </div>
         <div v-if="loading" class="overlay">加载中…</div>
         <div v-if="error" class="overlay error">{{ error }}</div>
-      <div
+
+      <!-- Word 式批注区：页面右侧独立的一栏。折叠时是一条细边条，展开时页面
+           变窄重新适配，卡片永远不压住正文。 -->
+      <aside
         v-if="noteVisible && !sourceHidden"
-        class="annotation-layer"
-        data-role="annotation-layer"
-        :style="{ width: `${layerSize.width || layerWidth}px`, height: `${contentSize.height}px` }"
+        ref="railRef"
+        class="note-rail"
+        :class="{ open: noteOpen }"
+        :style="railStyle"
+        data-role="note-rail"
       >
-        <svg
-          v-if="noteOpen"
-          class="leader-overlay"
-          :width="layerWidth"
-          :height="contentSize.height"
-          data-role="annotation-leader"
-        >
-          <defs>
-            <marker id="leader-arrow" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto">
-              <path d="M0,0 L7,3 L0,6 Z" fill="var(--accent)" />
-            </marker>
-          </defs>
-          <path
-            v-if="leaderPath"
-            :d="leaderPath"
-            fill="none"
-            stroke="var(--accent)"
-            stroke-width="1.4"
-            marker-end="url(#leader-arrow)"
-          />
-          <circle v-if="anchorPoint" :cx="anchorPoint.x" :cy="anchorPoint.y" r="3" fill="var(--accent)" />
-        </svg>
+        <div v-if="noteOpen" class="note-rail-head">
+          <span>批注</span>
+          <button
+            type="button"
+            class="fold"
+            data-action="collapse-note"
+            title="折叠到侧边"
+            @mousedown.prevent
+            @click="toggleNote"
+          >收起 ›</button>
+        </div>
         <button
           v-if="!noteOpen"
           type="button"
@@ -1392,7 +1427,7 @@ onBeforeUnmount(() => {
           :style="stripStyle"
           data-role="note-strip"
           :aria-expanded="false"
-          :title="noteSource.status === 'loading' ? '正在翻译…' : '点击展开'"
+          :title="noteSource.status === 'loading' ? '正在翻译…' : '点击展开批注'"
           @click="toggleNote"
         >
           <!-- 钉 / 译 / · : pin mark, what this is, and a live dot while loading -->
@@ -1420,6 +1455,33 @@ onBeforeUnmount(() => {
             @close="closeNote"
           />
         </div>
+      </aside>
+      <div
+        v-if="noteVisible && !sourceHidden && noteOpen"
+        class="annotation-layer"
+        data-role="annotation-layer"
+      >
+        <svg
+          class="leader-overlay"
+          :width="leaderBox.width"
+          :height="leaderBox.height"
+          data-role="annotation-leader"
+        >
+          <defs>
+            <marker id="leader-arrow" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto">
+              <path d="M0,0 L7,3 L0,6 Z" fill="var(--accent)" />
+            </marker>
+          </defs>
+          <path
+            v-if="leaderPath"
+            :d="leaderPath"
+            fill="none"
+            stroke="var(--accent)"
+            stroke-width="1.4"
+            marker-end="url(#leader-arrow)"
+          />
+          <circle v-if="anchorPoint && leaderPath" :cx="anchorPoint.x" :cy="anchorPoint.y" r="3" fill="var(--accent)" />
+        </svg>
       </div>
     </div>
   </div>
@@ -1650,10 +1712,57 @@ canvas {
   min-height: 0;
   display: flex;
 }
+/* Word's 标记区: a real column beside the scroller. Collapsed it is a slim
+   strip; open it is card-wide and the scroller gives up the width, so the page
+   re-fits and the card never lies over the text. */
+.note-rail {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 32px;
+  overflow: hidden;
+  pointer-events: none;
+}
+.note-rail.open {
+  position: relative;
+  flex: 0 0 auto;
+  width: clamp(220px, 30%, 300px);
+  border-left: 1px solid var(--line);
+  background: var(--bg-elev);
+  pointer-events: auto;
+}
+.note-rail-head {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 6px 0 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--fg-dim);
+}
+.note-rail-head .fold {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 11px;
+  color: var(--fg-dim);
+  cursor: pointer;
+}
+.note-rail-head .fold:hover {
+  border-color: var(--line);
+  color: var(--fg);
+}
 .annotation-layer {
   position: absolute;
-  left: 0;
-  top: 0;
+  inset: 0;
   pointer-events: none;
   z-index: 6;
 }
@@ -1662,15 +1771,28 @@ canvas {
   left: 0;
   top: 0;
   overflow: visible;
+  pointer-events: none;
 }
 .docked-note {
   position: absolute;
+  left: 8px;
+  right: 8px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   pointer-events: auto;
+}
+.docked-note :deep(.margin-note) {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  box-shadow: none;
 }
 .note-strip {
   position: absolute;
-  right: 12px;
-  width: 36px;
+  left: 3px;
+  width: 26px;
+  background: var(--bg-elev);
   padding: 8px 0;
   display: flex;
   flex-direction: column;
@@ -1684,7 +1806,6 @@ canvas {
   font-size: 13px;
   line-height: 1;
   pointer-events: auto;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
 }
 .note-strip:hover {
   background: var(--accent-soft);
