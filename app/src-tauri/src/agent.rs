@@ -64,6 +64,8 @@ struct Toolbox<'a> {
     store: crate::store::SessionStore,
     steps: Vec<AgentStep>,
     loaded_skills: BTreeMap<String, String>,
+    /// On-demand reference files already handed to the model (`skill::path`).
+    loaded_refs: HashSet<String>,
     skill_chars: usize,
     /// Every passage handed to the model, so `[S1]` in the final text can be
     /// resolved to a real page/section/excerpt.
@@ -137,19 +139,61 @@ impl<'a> Toolbox<'a> {
         if !entry.loadable {
             return Err(format!("技能 {id} 需要运行脚本，本应用不执行脚本，无法加载。"));
         }
-        if let Some(text) = self.loaded_skills.get(&id) {
-            return Ok((text.clone(), format!("{id} 已加载过")));
+        let on_demand = skill_refs(input);
+        let mut parts: Vec<String> = Vec::new();
+        let mut summary = String::new();
+        if let Some(text) = self.loaded_skills.get(&id).cloned() {
+            if on_demand.is_empty() {
+                return Ok((text, format!("{id} 已加载过")));
+            }
+        } else {
+            let digest = self.state.skills_load(&id, &skills::LoadQuery::default())?;
+            let mut text = digest.text;
+            if !digest.on_demand.is_empty() {
+                text.push_str(&on_demand_list(&digest.on_demand));
+            }
+            if text.chars().count() > MAX_SKILL_TOTAL_CHARS {
+                text = text.chars().take(MAX_SKILL_TOTAL_CHARS).collect();
+                text.push_str("\n[技能内容超出本次加载预算，已截断]");
+            }
+            let chars = text.chars().count();
+            self.skill_chars += chars;
+            self.loaded_skills.insert(id.clone(), text.clone());
+            summary = format!("已加载技能 {id}（{chars} 字，{} 个文件）", digest.files.len());
+            parts.push(text);
         }
-        let digest = self.state.skills_load(&id, &skills::LoadQuery::default())?;
-        let mut text = digest.text;
-        if text.chars().count() > MAX_SKILL_TOTAL_CHARS {
-            text = text.chars().take(MAX_SKILL_TOTAL_CHARS).collect();
-            text.push_str("\n[技能内容超出本次加载预算，已截断]");
+        if !on_demand.is_empty() {
+            let fresh: Vec<String> = on_demand
+                .iter()
+                .filter(|rel| !self.loaded_refs.contains(&format!("{id}::{rel}")))
+                .cloned()
+                .collect();
+            if fresh.is_empty() {
+                return Ok((parts.join("\n"), format!("{id} 的按需文件已加载过")));
+            }
+            let query = skills::LoadQuery { on_demand: fresh.clone(), ..Default::default() };
+            let digest = self.state.skills_load(&id, &query)?;
+            let mut added = 0usize;
+            for rel in &fresh {
+                if let Some((_, content)) = digest
+                    .file_texts
+                    .iter()
+                    .find(|(path, _)| skills::normalize_rel(path) == *rel)
+                {
+                    let section =
+                        format!("<skill-ref skill=\"{id}\" path=\"{rel}\">\n{content}\n</skill-ref>");
+                    self.skill_chars += section.chars().count();
+                    self.loaded_refs.insert(format!("{id}::{rel}"));
+                    parts.push(section);
+                    added += 1;
+                }
+            }
+            if added == 0 {
+                return Err(format!("技能 {id} 没有可加载的按需文件：{}", fresh.join("、")));
+            }
+            return Ok((parts.join("\n"), format!("已加载技能 {id} 的 {added} 个按需文件")));
         }
-        let chars = text.chars().count();
-        self.skill_chars += chars;
-        self.loaded_skills.insert(id.clone(), text.clone());
-        Ok((text, format!("已加载技能 {id}（{chars} 字，{} 个文件）", digest.files.len())))
+        Ok((parts.remove(0), summary))
     }
 
     fn paper_outline(&self) -> Result<(String, String), String> {
@@ -430,7 +474,15 @@ impl<'a> Toolbox<'a> {
 
 fn input_hint(name: &str, input: &Value) -> String {
     match name {
-        "load_skill" => input["id"].as_str().unwrap_or("").to_string(),
+        "load_skill" => {
+            let id = input["id"].as_str().unwrap_or("").to_string();
+            let refs = skill_refs(input);
+            if refs.is_empty() {
+                id
+            } else {
+                format!("{id} + {}", refs.join("、"))
+            }
+        }
         "search_passages" | "search_readings" => input["query"]
             .as_str()
             .unwrap_or("")
@@ -498,6 +550,32 @@ fn passage_score(text: &str, section: Option<&str>, query: &str) -> usize {
     score
 }
 
+/// On-demand reference paths from a `load_skill` call: accepts an array or a
+/// single string (models sometimes send one path as a bare string).
+fn skill_refs(input: &Value) -> Vec<String> {
+    match &input["on_demand"] {
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(skills::normalize_rel)
+            .collect(),
+        Value::String(s) if !s.trim().is_empty() => vec![skills::normalize_rel(s)],
+        _ => Vec::new(),
+    }
+}
+
+fn on_demand_list(items: &[skills::SkillOnDemand]) -> String {
+    let mut out = String::from(
+        "\n\n可用按需参考文件（需要时调用 load_skill，把路径放进 on_demand 参数）：\n",
+    );
+    for item in items {
+        out.push_str(&format!("- {}：{}\n", item.path, item.condition));
+    }
+    out
+}
+
 fn tool_defs() -> Vec<Value> {
     vec![
         json!({
@@ -507,10 +585,17 @@ fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "load_skill",
-            "description": "加载一个技能的完整说明（SKILL.md 与它声明的参考文件）。同一技能不必重复加载。",
+            "description": "加载一个技能的完整说明（SKILL.md 与它声明的参考文件）。同一技能不必重复加载；技能列出的按需参考文件可放进 on_demand。",
             "input_schema": {
                 "type": "object",
-                "properties": {"id": {"type": "string", "description": "技能 id，来自 list_skills"}},
+                "properties": {
+                    "id": {"type": "string", "description": "技能 id，来自 list_skills"},
+                    "on_demand": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "可选，要加载的按需参考文件路径（来自技能列出的路径）"
+                    }
+                },
                 "required": ["id"]
             }
         }),
@@ -703,6 +788,7 @@ pub(crate) async fn answer(
         store,
         steps: Vec::new(),
         loaded_skills: BTreeMap::new(),
+        loaded_refs: HashSet::new(),
         skill_chars: 0,
         pool: Vec::new(),
     };
@@ -917,6 +1003,19 @@ mod tests {
         let long = "We study the core hypothesis in this section.";
         let score = passage_score(long, Some("4.1"), "core hypothesis");
         assert!(score > passage_score("unrelated text", Some("1"), "core hypothesis"));
+    }
+
+    #[test]
+    fn skill_refs_accept_an_array_or_a_bare_path() {
+        assert_eq!(
+            skill_refs(&json!({"id": "x", "on_demand": ["./references/a.md", " references/b.md "]})),
+            vec!["references/a.md".to_string(), "references/b.md".to_string()]
+        );
+        assert_eq!(
+            skill_refs(&json!({"id": "x", "on_demand": "references/c.md"})),
+            vec!["references/c.md".to_string()]
+        );
+        assert!(skill_refs(&json!({"id": "x"})).is_empty());
     }
 
     #[test]

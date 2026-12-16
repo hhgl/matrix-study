@@ -1300,10 +1300,16 @@ export interface SkillFileInfo {
   truncated: boolean;
 }
 
+export interface SkillOnDemand {
+  condition: string;
+  path: string;
+}
+
 export interface SkillDigest {
   entry: SkillEntry;
   body: string;
   files: SkillFileInfo[];
+  onDemand: SkillOnDemand[];
   text: string;
   warnings: string[];
   budget: number;

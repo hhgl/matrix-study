@@ -72,13 +72,26 @@ pub struct SkillFileInfo {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SkillOnDemand {
+    pub condition: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SkillDigest {
     pub entry: SkillEntry,
     pub body: String,
     pub files: Vec<SkillFileInfo>,
+    /// Declared on-demand reference files (condition + relative path).
+    pub on_demand: Vec<SkillOnDemand>,
     pub text: String,
     pub warnings: Vec<String>,
     pub budget: usize,
+    /// Loaded content per file (path, text), for callers that need individual
+    /// reference files (the agent's `load_skill` with `on_demand`).
+    #[serde(skip)]
+    pub file_texts: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -968,8 +981,9 @@ fn safe_join(root: &Path, base: &Path, rel: &str) -> Result<PathBuf, String> {
     Ok(canonical)
 }
 
-fn normalize_rel(rel: &str) -> String {
-    rel.trim().replace('\\', "/")
+pub(crate) fn normalize_rel(rel: &str) -> String {
+    let slashed = rel.trim().replace('\\', "/");
+    slashed.trim_start_matches("./").to_string()
 }
 
 fn read_limited(path: &Path, rel: &str, warnings: &mut Vec<String>) -> String {
@@ -1076,6 +1090,7 @@ pub fn load_digest(app_data: &Path, home: &Path, id: &str, query: &LoadQuery) ->
     files.push(SkillFileInfo { path: "SKILL.md".to_string(), chars: body_used, truncated: body_truncated });
 
     let mut text = format!("<skill name=\"{}\">\n{}\n", entry.id, body_loaded.trim_end());
+    let mut file_texts: Vec<(String, String)> = Vec::new();
     for rel in paths {
         if remaining == 0 {
             warnings.push("技能内容达到字符预算，后续文件未加载".to_string());
@@ -1092,16 +1107,24 @@ pub fn load_digest(app_data: &Path, home: &Path, id: &str, query: &LoadQuery) ->
         }
         remaining -= used;
         files.push(SkillFileInfo { path: rel.clone(), chars: used, truncated });
+        file_texts.push((rel.clone(), loaded.trim_end().to_string()));
         text.push_str(&format!("\n## {rel}\n{content_trim}\n", content_trim = loaded.trim_end()));
     }
     text.push_str("</skill>");
+    let on_demand = manifest
+        .on_demand
+        .iter()
+        .map(|d| SkillOnDemand { condition: d.condition.clone(), path: d.path.clone() })
+        .collect();
     Ok(SkillDigest {
         entry,
         body: body_loaded,
         files,
+        on_demand,
         text,
         warnings,
         budget,
+        file_texts,
     })
 }
 

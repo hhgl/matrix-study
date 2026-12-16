@@ -5167,6 +5167,139 @@ mod tests {
         assert_eq!(outcome.answer.coverage[0].direct_passages, 1);
     }
 
+    async fn spawn_recording_sequence(bodies: Vec<(&'static str, String)>) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let recorded = requests.clone();
+        tokio::spawn(async move {
+            for (status, body) in bodies {
+                let (socket, _) = match listener.accept().await {
+                    Ok(pair) => pair,
+                    Err(_) => break,
+                };
+                use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+                let mut reader = tokio::io::BufReader::new(socket);
+                let mut length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    match reader.read_line(&mut line).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                    if line.is_empty() || line == "\r\n" {
+                        break;
+                    }
+                    let lower = line.to_ascii_lowercase();
+                    if let Some(rest) = lower.strip_prefix("content-length:") {
+                        length = rest.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut payload = vec![0u8; length];
+                let _ = reader.read_exact(&mut payload).await;
+                recorded
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&payload).to_string());
+                let mut socket = reader.into_inner();
+                let response = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.flush().await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        (format!("http://{addr}"), requests)
+    }
+
+    fn mock_ccswitch(home: &std::path::Path, base_url: &str) {
+        fs::create_dir_all(home.join(".claude")).unwrap();
+        fs::create_dir_all(home.join(".cc-switch")).unwrap();
+        let env = serde_json::json!({"env": {
+            "ANTHROPIC_BASE_URL": base_url,
+            "ANTHROPIC_AUTH_TOKEN": "token",
+            "ANTHROPIC_MODEL": "test-model"
+        }})
+        .to_string();
+        fs::write(home.join(".claude").join("settings.json"), &env).unwrap();
+        fs::write(
+            home.join(".cc-switch").join("settings.json"),
+            r#"{"currentProviderClaude":"uuid-1"}"#,
+        )
+        .unwrap();
+        let conn = rusqlite::Connection::open(home.join(".cc-switch").join("cc-switch.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE providers (id TEXT, app_type TEXT, name TEXT,
+             settings_config TEXT, sort_index INTEGER);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO providers (id, app_type, name, settings_config, sort_index)
+             VALUES ('uuid-1','claude','mock',?1,0)",
+            [&env],
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn research_agent_loads_a_skills_on_demand_reference() {
+        use crate::research::ResearchMode;
+        let (dir, state) = paper_state();
+        let skill_dir = dir.path().join("home/.claude/skills/demo");
+        fs::create_dir_all(skill_dir.join("references")).unwrap();
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: demo\ndescription: 演示技能\n---\n\n用三段式阅读法读论文。\n",
+        )
+        .unwrap();
+        fs::write(skill_dir.join("references/extra.md"), "按步骤检查复现条件。").unwrap();
+        fs::write(
+            skill_dir.join("manifest.yaml"),
+            "name: demo\nalways_load: []\nreferences:\n  on_demand:\n    - condition: 需要检查复现时\n      path: references/extra.md\n",
+        )
+        .unwrap();
+        let _ = state.skills_sync(None).unwrap();
+        let load = tool_turn(
+            "t1",
+            "load_skill",
+            serde_json::json!({"id": "demo", "on_demand": ["references/extra.md"]}),
+        );
+        let final_answer = serde_json::json!({
+            "content": [{"type": "text", "text": "论文采用滑动窗口注意力 [S1]。"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 20, "output_tokens": 8}
+        })
+        .to_string();
+        let (base_url, requests) = spawn_recording_sequence(vec![
+            ("200 OK", load),
+            ("200 OK", final_answer.clone()),
+        ])
+        .await;
+        mock_ccswitch(&dir.path().join("home"), &base_url);
+        let outcome = crate::agent::answer(
+            &state,
+            "怎么读？",
+            vec!["paper-demo".into()],
+            Vec::new(),
+            ResearchMode::CloseReading,
+            Vec::new(),
+            Some("demo"),
+        )
+        .await
+        .unwrap();
+        let names: Vec<&str> = outcome.steps.iter().map(|step| step.name.as_str()).collect();
+        assert!(names.contains(&"load_skill"), "{names:?}");
+        assert!(outcome.skills.contains(&"demo".to_string()));
+        let bodies = requests.lock().unwrap().clone();
+        assert_eq!(bodies.len(), 2);
+        assert!(bodies[0].contains("references/extra.md"), "{}", bodies[0]);
+        assert!(bodies[0].contains("可用按需参考文件"), "skill listing must mention on_demand refs");
+        assert!(bodies[1].contains("按步骤检查复现条件"), "on-demand file must reach the model as a tool result");
+    }
+
     #[tokio::test]
     async fn research_agent_rejects_an_unknown_skill_before_calling_the_model() {
         use crate::research::ResearchMode;

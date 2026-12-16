@@ -37,6 +37,7 @@ function fakeBackend(overrides: Partial<SkillsBackend> = {}): SkillsBackend {
       entry: CATALOG.skills[0],
       body: "正文",
       files: [],
+      onDemand: [],
       text: "正文",
       warnings: [],
       budget: 32000,
