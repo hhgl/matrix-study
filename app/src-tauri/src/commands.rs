@@ -1641,7 +1641,7 @@ impl From<crate::paper::PaperMeta> for PaperPreview {
 }
 
 /// Where paper courses live unless the user picks another folder.
-fn paper_base_dir() -> std::path::PathBuf {
+pub fn paper_base_dir() -> std::path::PathBuf {
     dirs::document_dir()
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| std::path::PathBuf::from("."))
@@ -2264,7 +2264,7 @@ pub fn set_paper_group(
 
 /// Stable, filesystem-safe id from the course title (plus a hash of the path so
 /// two courses with the same title can coexist).
-fn course_id_from(title: &str, path: &str) -> String {
+pub fn course_id_from(title: &str, path: &str) -> String {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     path.hash(&mut hasher);

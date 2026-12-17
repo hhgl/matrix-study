@@ -17,6 +17,8 @@ mod dub;
 mod compaction;
 mod history;
 mod commands;
+#[doc(hidden)]
+pub use commands::{course_id_from, paper_base_dir};
 mod config;
 pub mod failover;
 mod llm;
