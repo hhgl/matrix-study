@@ -738,11 +738,6 @@ function sendPrompt(prompt: { text: string; mode: ResearchMode }) {
               {{ busy ? "…" : "↑" }}
             </button>
           </div>
-          <div v-if="sourceIds.length" class="sources">
-            <button v-for="id in sourceIds" :key="id" type="button" :disabled="busy"
-              :aria-label="`移除文献 ${documents.find(item => item.id === id)?.title ?? id}`"
-              @click="toggleSource(id)">{{ documents.find(item => item.id === id)?.title ?? id }} ×</button>
-          </div>
           <p v-if="sourceIds.length < minimumSources" class="notice">此模式至少需要选择 {{ minimumSources }} 篇文献。</p>
           <fieldset v-if="engine === 'notebooklm'" :disabled="busy">
             <legend>绑定已有 NotebookLM 笔记本</legend>
@@ -835,7 +830,7 @@ function sendPrompt(prompt: { text: string; mode: ResearchMode }) {
 .sources-actions { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .sources-actions button { flex: 1; }
 .source-all { display: flex; gap: 4px; align-items: center; font-size: 13px; color: var(--fg-dim); white-space: nowrap; }
-.source-list { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 2px; max-height: 38vh; overflow: auto; }
+.source-list { list-style: none; margin: 0 0 14px; padding: 0; display: flex; flex-direction: column; gap: 2px; flex: 1; min-height: 120px; overflow: auto; }
 .source-list label { display: flex; gap: 6px; align-items: center; padding: 5px 6px; border-radius: 8px; cursor: pointer; font-size: 13px; }
 .source-list label:hover { background: var(--bg-elev); }
 .source-glyph { flex: none; }
@@ -879,7 +874,6 @@ button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px
 .actions { align-items: center; margin-top: 8px; }
 .scope { color: var(--fg-dim); font-size: 13px; margin-right: auto; }
 .send { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
-.sources button { max-width: 100%; overflow-wrap: anywhere; }
 .prompts { margin-top: 14px; }
 .prompts button { flex: 1; text-align: left; padding: 12px; }
 .source-picker { margin-top: 14px; max-height: 190px; overflow: auto; border-top: 1px solid var(--line); padding: 8px; }
@@ -916,7 +910,7 @@ blockquote { margin: 10px 0; white-space: pre-wrap; }
 @media (max-width: 620px) {
   .research-page { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .history { max-height: 22vh; border-right: 0; border-bottom: 1px solid var(--line); }
-  .source-list { max-height: 14vh; }
+  .source-list { flex: none; max-height: 14vh; }
 }
 .turn-status { font-size: 12px; display: flex; gap: 10px; align-items: center; color: var(--fg-dim); }
 .turn-status[data-status="failed"] { color: #b3261e; }
