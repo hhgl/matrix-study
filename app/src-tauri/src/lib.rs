@@ -179,6 +179,7 @@ pub fn run() {
             commands::spec_html,
             commands::attach_textbook,
             research_history::ask_research,
+            research_history::cancel_research,
             notebooklm::list_notebooklm_notebooks,
             notebooklm::login_notebooklm,
             research_history::load_research_history,

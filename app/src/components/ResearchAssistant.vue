@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import {
-  askResearch, deleteAgentMemory, listAgentMemories, listNotebookLmNotebooks, loginNotebookLm, loadPaperNotebooks,
-  loadResearchHistory, saveResearchNote,
-  type AgentMemory, type Course, type ResearchConversation, type ResearchMode, type ResearchRequest, type ResearchTurn,
+  askResearch, cancelResearch, deleteAgentMemory, listAgentMemories, listNotebookLmNotebooks, loginNotebookLm, loadPaperNotebooks,
+  loadResearchHistory, onResearchProgress, saveResearchNote,
+  type AgentMemory, type AgentStep, type Course, type ResearchConversation, type ResearchMode, type ResearchProgress,
+  type ResearchRequest, type ResearchTurn,
 } from "../api";
 import { renderMarkdown } from "../lib/renderMarkdown";
 import ModelPicker from "./ModelPicker.vue";
@@ -112,6 +113,22 @@ const memories = ref<AgentMemory[]>([]);
 const memoryError = ref("");
 const memoryLoading = ref(false);
 const stepLabels: Record<string, string> = { skill: "技能", tool: "工具", context: "上下文" };
+const liveSteps = ref<AgentStep[]>([]);
+const running = ref<ResearchRequest>();
+let unlistenProgress: (() => void) | undefined;
+
+function statusOf(turn: ResearchTurn) {
+  return turn.status ?? "completed";
+}
+
+async function stop() {
+  if (!running.value) return;
+  try {
+    await cancelResearch();
+  } catch (cause) {
+    error.value = String(cause);
+  }
+}
 async function toggleMemories() {
   memoriesOpen.value = !memoriesOpen.value;
   if (!memoriesOpen.value) return;
@@ -153,10 +170,16 @@ async function restoreHistory() {
     storageError.value = `无法恢复研究对话：${String(cause)}`;
   }
 }
-onMounted(() => {
+onMounted(async () => {
   restoreBinding();
   void restoreHistory();
+  unlistenProgress = await onResearchProgress((progress: ResearchProgress) => {
+    const current = running.value;
+    if (!current || progress.conversationId !== current.conversationId || progress.requestId !== current.requestId) return;
+    liveSteps.value.push(progress.step);
+  });
 });
+onUnmounted(() => unlistenProgress?.());
 
 function switchTo(conversation?: ResearchConversation) {
   draftVersion += 1;
@@ -284,6 +307,8 @@ async function send() {
   busy.value = true;
   error.value = "";
   sourcesOpen.value = false;
+  liveSteps.value = [];
+  running.value = pending;
   try {
     const conversation = await askResearch(pending);
     if (version === draftVersion) {
@@ -301,6 +326,41 @@ async function send() {
     if (version === draftVersion) error.value = String(cause);
   } finally {
     busy.value = false;
+    running.value = undefined;
+    liveSteps.value = [];
+  }
+}
+
+/// Re-runs a failed or interrupted turn with the same request id (backend replaces it).
+async function retryTurn(turn: ResearchTurn) {
+  const conversation = active.value;
+  if (busy.value || !conversation) return;
+  const request: ResearchRequest = {
+    conversationId: conversation.id,
+    requestId: turn.id,
+    notebookId: conversation.notebookId,
+    question: turn.question,
+    sourceIds: turn.sourceIds ?? conversation.sourceIds,
+    mode: turn.mode ?? "general",
+    skill: turn.skill ?? null,
+    agent: turn.agent ?? true,
+  };
+  busy.value = true;
+  error.value = "";
+  liveSteps.value = [];
+  running.value = request;
+  try {
+    const updated = await askResearch(request);
+    history.value = [updated, ...history.value.filter(({ id }) => id !== updated.id)];
+    selected.value = updated.id;
+    await nextTick();
+    lastTurn.value?.scrollIntoView?.({ block: "start" });
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    busy.value = false;
+    running.value = undefined;
+    liveSteps.value = [];
   }
 }
 
@@ -371,6 +431,20 @@ function choosePrompt(prompt: typeof prompts[number]) {
         </ul>
       </section>
       <div class="conversation">
+        <div v-if="busy && running" class="running-block" data-role="research-running">
+          <p class="running-title">
+            研究进行中…
+            <button type="button" data-action="research-stop" @click="stop">停止</button>
+          </p>
+          <ol v-if="liveSteps.length" data-role="live-steps">
+            <li v-for="(step, i) in liveSteps" :key="i">
+              <span class="step-kind">{{ stepLabels[step.kind] ?? step.kind }}</span>
+              <code>{{ step.name }}</code>
+              <span v-if="step.input" class="step-input">{{ step.input }}</span>
+              <span class="step-summary">{{ step.summary }}</span>
+            </li>
+          </ol>
+        </div>
         <div v-if="!active?.turns.length" class="intro">
           <h2>你想研究什么？</h2>
           <p>添加已导入的论文或协议，围绕文献证据提问。</p>
@@ -378,6 +452,13 @@ function choosePrompt(prompt: typeof prompts[number]) {
         <template v-for="(turn, index) in active?.turns" :key="turn.id">
           <article :ref="el => { if (el && index === active!.turns.length - 1) lastTurn = el as HTMLElement; }">
             <p class="question">{{ turn.question }}</p>
+            <p v-if="statusOf(turn) !== 'completed'" class="turn-status" :data-status="statusOf(turn)">
+              <template v-if="statusOf(turn) === 'failed'">回答失败<span v-if="turn.error">：{{ turn.error }}</span></template>
+              <template v-else-if="statusOf(turn) === 'interrupted'">已停止</template>
+              <template v-else>运行中…</template>
+              <button v-if="statusOf(turn) === 'failed' || statusOf(turn) === 'interrupted'" type="button"
+                :disabled="busy" data-action="research-retry" @click="retryTurn(turn)">重试</button>
+            </p>
             <p v-if="turn.sourceIds?.length" class="scope">
               本轮文献：{{ turn.sourceIds.map(id => documents.find(item => item.id === id)?.title ?? id).join("、") }}
             </p>
@@ -570,6 +651,13 @@ blockquote { margin: 10px 0; white-space: pre-wrap; }
   .research-page { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .history { max-height: 22vh; border-right: 0; border-bottom: 1px solid var(--line); }
 }
+.turn-status { font-size: 12px; display: flex; gap: 10px; align-items: center; color: var(--fg-dim); }
+.turn-status[data-status="failed"] { color: #b3261e; }
+.turn-status button { font-size: 12px; }
+.running-block { border: 1px solid var(--line, rgba(0, 0, 0, 0.12)); border-radius: 10px; padding: 10px 14px; margin-bottom: 12px; }
+.running-title { display: flex; gap: 12px; align-items: center; font-size: 13px; margin: 0; }
+.running-block ol { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; font-size: 12px; color: var(--fg-dim); }
+.running-block code { color: var(--fg); }
 .agent-steps ol { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; }
 .agent-steps li { font-size: 12px; color: var(--fg-dim); }
 .agent-steps code { color: var(--fg); }

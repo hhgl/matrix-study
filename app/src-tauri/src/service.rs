@@ -216,6 +216,10 @@ pub struct AppState {
     /// in flight gets a "busy" error instead of a queue.
     analysis_busy: Arc<AtomicBool>,
     analysis_cancel: Arc<AtomicBool>,
+    /// Cancellation switch for research turns only. Kept separate from
+    /// [`Self::cancel`] so stopping an answer never aborts a concurrent course
+    /// import or transcription.
+    research_cancel: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -241,6 +245,7 @@ impl AppState {
             cancel: Arc::new(AtomicBool::new(false)),
             analysis_busy: Arc::new(AtomicBool::new(false)),
             analysis_cancel: Arc::new(AtomicBool::new(false)),
+            research_cancel: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -281,6 +286,7 @@ impl AppState {
             cancel: Arc::new(AtomicBool::new(false)),
             analysis_busy: Arc::new(AtomicBool::new(false)),
             analysis_cancel: Arc::new(AtomicBool::new(false)),
+            research_cancel: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -298,6 +304,26 @@ impl AppState {
     /// Flag that aborts the in-flight frame/figure/formula analysis.
     pub fn analysis_cancel_flag(&self) -> Arc<AtomicBool> {
         self.analysis_cancel.clone()
+    }
+
+    /// Clears the research cancellation flag before a research turn starts.
+    pub fn begin_research(&self) {
+        self.research_cancel.store(false, Ordering::SeqCst);
+    }
+
+    /// Asks the running research turn to stop at its next checkpoint.
+    pub fn request_research_cancel(&self) {
+        self.research_cancel.store(true, Ordering::SeqCst);
+    }
+
+    /// A snapshot of the research cancellation flag for tests.
+    pub fn research_cancel_flag(&self) -> Arc<AtomicBool> {
+        self.research_cancel.clone()
+    }
+
+    /// Whether the running research turn has been asked to stop.
+    pub fn is_research_cancelled(&self) -> bool {
+        self.research_cancel.load(Ordering::SeqCst)
     }
 
     pub fn cancel_flag(&self) -> Arc<AtomicBool> {
@@ -3055,7 +3081,7 @@ mod tests {
         )
         .unwrap();
         conn.execute_batch(
-            "CREATE TABLE providers (id TEXT, app_type TEXT, name TEXT,
+            "CREATE TABLE IF NOT EXISTS providers (id TEXT, app_type TEXT, name TEXT,
              settings_config TEXT, website_url TEXT, category TEXT,
              created_at INTEGER, sort_index INTEGER, notes TEXT, icon TEXT,
              icon_color TEXT, meta TEXT DEFAULT '{}', is_current INTEGER DEFAULT 0,
@@ -5294,7 +5320,7 @@ mod tests {
         .unwrap();
         let conn = rusqlite::Connection::open(home.join(".cc-switch").join("cc-switch.db")).unwrap();
         conn.execute_batch(
-            "CREATE TABLE providers (id TEXT, app_type TEXT, name TEXT,
+            "CREATE TABLE IF NOT EXISTS providers (id TEXT, app_type TEXT, name TEXT,
              settings_config TEXT, sort_index INTEGER);",
         )
         .unwrap();
@@ -5304,6 +5330,154 @@ mod tests {
             [&env],
         )
         .unwrap();
+    }
+
+    fn research_request(request_id: &str) -> crate::research_history::ResearchRequest {
+        crate::research_history::ResearchRequest {
+            conversation_id: "conv-flow".into(),
+            request_id: request_id.into(),
+            notebook_id: None,
+            question: "V-C 做了什么实验？".into(),
+            source_ids: vec!["paper-demo".into()],
+            mode: crate::research::ResearchMode::CloseReading,
+            notebooklm: None,
+            skill: None,
+            agent: true,
+        }
+    }
+
+    fn conversation_turns(state: &AppState, id: &str) -> Vec<crate::research_history::Turn> {
+        let mut store = state.open_store().unwrap();
+        crate::research_history::load(store.conn_mut(), Vec::new())
+            .unwrap()
+            .into_iter()
+            .find(|conversation| conversation.id == id)
+            .map(|conversation| conversation.turns)
+            .unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn research_turn_failure_is_persisted_and_retry_replaces_it() {
+        use crate::research_history::{
+            STATUS_COMPLETED, STATUS_FAILED, run_turn,
+        };
+        let (dir, state) = paper_state();
+        let bad = spawn_mock_status_server("500 Internal Server Error", "boom".into()).await;
+        install_mock_ccswitch(&dir, &bad);
+        let mut request = research_request("turn-fail");
+        let conversation = run_turn(&state, &mut request, &|_| {}).await.unwrap();
+        assert_eq!(conversation.turns.len(), 1);
+        assert_eq!(conversation.turns[0].status, STATUS_FAILED);
+        assert!(!conversation.turns[0].error.is_empty());
+        assert!(conversation.turns[0].answer.text.is_empty());
+
+        // 同一个 requestId 重跑：这次模型直接给出最终回答。
+        let final_answer = serde_json::json!({
+            "content": [{"type": "text", "text": "V-C 做了闭环实验 [S1]。"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 20, "output_tokens": 8}
+        })
+        .to_string();
+        let good = spawn_mock_json_server_sequence(vec![("200 OK", final_answer)]).await;
+        install_mock_ccswitch(&dir, &good);
+        let mut request = research_request("turn-fail");
+        let conversation = run_turn(&state, &mut request, &|_| {}).await.unwrap();
+        assert_eq!(conversation.turns.len(), 1);
+        assert_eq!(conversation.turns[0].status, STATUS_COMPLETED);
+        assert!(conversation.turns[0].error.is_empty());
+        assert!(conversation.turns[0].answer.text.contains("闭环实验"));
+    }
+
+    #[tokio::test]
+    async fn research_turn_cancel_marks_interrupted_and_keeps_steps() {
+        use crate::research_history::{CANCELLED_MESSAGE, STATUS_INTERRUPTED, run_turn};
+        let (dir, state) = paper_state();
+        let first = tool_turn(
+            "t1",
+            "read_section",
+            serde_json::json!({"source": "S1", "section": "V-C"}),
+        );
+        let final_answer = serde_json::json!({
+            "content": [{"type": "text", "text": "不会到达。"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 20, "output_tokens": 8}
+        })
+        .to_string();
+        let base_url = spawn_mock_json_server_sequence(vec![
+            ("200 OK", first),
+            ("200 OK", final_answer),
+        ])
+        .await;
+        install_mock_ccswitch(&dir, &base_url);
+        let cancel = state.research_cancel_flag();
+        let mut request = research_request("turn-cancel");
+        let conversation = run_turn(&state, &mut request, &move |payload| {
+            // 第一步工具一出现就请求取消；循环在下一轮顶部退出。
+            // （默认技能加载失败也会广播一步，但会被丢弃——不触发取消。）
+            if payload["step"]["name"] == "read_section" {
+                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(conversation.turns.len(), 1);
+        let turn = &conversation.turns[0];
+        assert_eq!(turn.status, STATUS_INTERRUPTED);
+        assert_eq!(turn.error, CANCELLED_MESSAGE);
+        assert!(turn.answer.text.is_empty());
+        let names: Vec<&str> = turn.steps.iter().map(|step| step.name.as_str()).collect();
+        assert_eq!(names, vec!["read_section"]);
+    }
+
+    #[tokio::test]
+    async fn research_turn_streams_progress_and_records_compaction_step() {
+        use crate::research_history::{STATUS_COMPLETED, run_turn};
+        let (dir, state) = paper_state();
+        // 先攒 5 轮旧对话，让下一轮触发历史压缩。
+        for index in 0..5 {
+            let mut request = research_request(&format!("seed-{index}"));
+            let final_answer = serde_json::json!({
+                "content": [{"type": "text", "text": format!("第 {index} 轮的回答，包含闭环实验结论。")}],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 20, "output_tokens": 8}
+            })
+            .to_string();
+            let url = spawn_mock_json_server_sequence(vec![("200 OK", final_answer)]).await;
+            install_mock_ccswitch(&dir, &url);
+            run_turn(&state, &mut request, &|_| {}).await.unwrap();
+        }
+        let compacted =
+            serde_json::json!({"content": [{"type": "text", "text": "压缩摘要：前几轮讨论了闭环实验。"}], "stop_reason": "end_turn", "usage": {"input_tokens": 10, "output_tokens": 5}}).to_string();
+        let final_answer = serde_json::json!({
+            "content": [{"type": "text", "text": "V-C 是闭环实验 [S1]。"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 20, "output_tokens": 8}
+        })
+        .to_string();
+        let url = spawn_mock_json_server_sequence(vec![
+            ("200 OK", compacted),
+            ("200 OK", final_answer),
+        ])
+        .await;
+        install_mock_ccswitch(&dir, &url);
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = events.clone();
+        let mut request = research_request("turn-live");
+        let conversation = run_turn(&state, &mut request, &move |payload| {
+            let name = payload["step"]["name"].as_str().unwrap_or("").to_string();
+            sink.lock().unwrap().push(name);
+        })
+        .await
+        .unwrap();
+        let turn = &conversation.turns.iter().find(|t| t.id == "turn-live").unwrap();
+        assert_eq!(turn.status, STATUS_COMPLETED);
+        assert_eq!(turn.steps.first().map(|s| s.name.as_str()), Some("compact_history"));
+        assert!(turn.steps[0].summary.contains("1 轮"));
+        assert!(conversation.summary.contains("压缩摘要"));
+        assert_eq!(conversation.summary_upto, 1);
+        // 进度事件实时流过：压缩步骤先广播；之后失败的默认技能加载也广播（随后被丢弃）。
+        let names = events.lock().unwrap().clone();
+        assert_eq!(names, vec!["compact_history".to_string(), "load_skill".to_string()]);
     }
 
     #[tokio::test]
@@ -5351,6 +5525,7 @@ mod tests {
             Vec::new(),
             None,
             "test-conversation",
+            None,
             None,
             None,
         )
@@ -5418,6 +5593,7 @@ mod tests {
             "test-conversation",
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -5459,6 +5635,7 @@ mod tests {
             Vec::new(),
             None,
             "test-conversation",
+            None,
             None,
             None,
         )
@@ -5508,7 +5685,7 @@ mod tests {
         .unwrap();
         let conn = rusqlite::Connection::open(home.join(".cc-switch").join("cc-switch.db")).unwrap();
         conn.execute_batch(
-            "CREATE TABLE providers (id TEXT, app_type TEXT, name TEXT,
+            "CREATE TABLE IF NOT EXISTS providers (id TEXT, app_type TEXT, name TEXT,
              settings_config TEXT, sort_index INTEGER);",
         )
         .unwrap();
@@ -5527,6 +5704,7 @@ mod tests {
             Vec::new(),
             None,
             "test-conversation",
+            None,
             None,
             None,
         )
@@ -5606,7 +5784,7 @@ mod tests {
         .unwrap();
         let conn = rusqlite::Connection::open(home.join(".cc-switch").join("cc-switch.db")).unwrap();
         conn.execute_batch(
-            "CREATE TABLE providers (id TEXT, app_type TEXT, name TEXT,
+            "CREATE TABLE IF NOT EXISTS providers (id TEXT, app_type TEXT, name TEXT,
              settings_config TEXT, sort_index INTEGER);",
         )
         .unwrap();
@@ -5664,6 +5842,7 @@ mod tests {
             "test-conversation",
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -5692,10 +5871,11 @@ mod tests {
             "test-conversation",
             None,
             None,
+            None,
         )
         .await
         .unwrap_err();
-        assert!(error.contains("没有这个技能"), "{error}");
+        assert!(error.message.contains("没有这个技能"), "{}", error.message);
     }
 
     #[tokio::test]

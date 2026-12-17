@@ -49,6 +49,23 @@ pub(crate) struct AgentOutcome {
     pub skills: Vec<String>,
 }
 
+/// A failed run that still carries the steps taken so far, so the UI can show
+/// partial progress and the turn can record why it failed.
+#[derive(Debug)]
+pub(crate) struct AgentFailure {
+    pub message: String,
+    pub steps: Vec<AgentStep>,
+}
+
+impl AgentFailure {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            steps: Vec::new(),
+        }
+    }
+}
+
 struct ToolSource {
     label: String,
     id: String,
@@ -63,6 +80,8 @@ struct Toolbox<'a> {
     sources: Vec<ToolSource>,
     store: crate::store::SessionStore,
     steps: Vec<AgentStep>,
+    /// Live progress sink; called for every step as it is recorded.
+    on_step: Option<&'a (dyn Fn(&AgentStep) + Send + Sync)>,
     loaded_skills: BTreeMap<String, String>,
     /// On-demand reference files already handed to the model (`skill::path`).
     loaded_refs: HashSet<String>,
@@ -78,6 +97,14 @@ struct Toolbox<'a> {
 }
 
 impl<'a> Toolbox<'a> {
+    /// Records a step and forwards it to the live progress sink.
+    fn push_step(&mut self, step: AgentStep) {
+        if let Some(on_step) = self.on_step {
+            on_step(&step);
+        }
+        self.steps.push(step);
+    }
+
     fn run(&mut self, name: &str, input: &Value) -> Result<String, String> {
         let outcome = match name {
             "list_skills" => self.list_skills(),
@@ -100,7 +127,7 @@ impl<'a> Toolbox<'a> {
             "save_memory" | "search_memory" => "memory",
             _ => "tool",
         };
-        self.steps.push(AgentStep {
+        self.push_step(AgentStep {
             kind: kind.into(),
             name: name.to_string(),
             input: hint,
@@ -949,15 +976,20 @@ pub(crate) async fn answer(
     conversation_id: &str,
     notebook_id: Option<&str>,
     history_summary: Option<&str>,
-) -> Result<AgentOutcome, String> {
+    on_step: Option<&(dyn Fn(&AgentStep) + Send + Sync)>,
+) -> Result<AgentOutcome, AgentFailure> {
     let question = question.trim();
     if question.is_empty() || question.chars().count() > 4000 || source_ids.len() > 8 {
-        return Err("请输入 1–4000 字的问题，每次最多选择 8 篇文献。".into());
+        return Err(AgentFailure::new(
+            "请输入 1–4000 字的问题，每次最多选择 8 篇文献。",
+        ));
     }
     let minimum = if mode == ResearchMode::Compare { 2 } else { 1 };
     let distinct_sources = source_ids.iter().collect::<HashSet<_>>();
     if mode != ResearchMode::General && distinct_sources.len() < minimum {
-        return Err(format!("此研究模式至少需要选择 {minimum} 篇文献。"));
+        return Err(AgentFailure::new(format!(
+            "此研究模式至少需要选择 {minimum} 篇文献。"
+        )));
     }
 
     let mut sources: Vec<ToolSource> = Vec::new();
@@ -1006,13 +1038,16 @@ pub(crate) async fn answer(
         });
     }
     if sources.is_empty() && mode != ResearchMode::General {
-        return Err("所选文献没有可用正文（论文或规范尚未提取正文）。".into());
+        return Err(AgentFailure::new(
+            "所选文献没有可用正文（论文或规范尚未提取正文）。",
+        ));
     }
 
-    let store = state.open_store()?;
+    let store = state.open_store().map_err(AgentFailure::new)?;
     let recall_scopes = memory::scopes(conversation_id, notebook_id, &source_ids);
     let write_scope = memory::primary_scope(conversation_id, notebook_id, &source_ids);
-    let recalled = memory::recall(&store, &recall_scopes, question, memory::RECALL_LIMIT)?;
+    let recalled = memory::recall(&store, &recall_scopes, question, memory::RECALL_LIMIT)
+        .map_err(AgentFailure::new)?;
     let memory_block = memory::prompt_block(&recalled);
     let memory_seen: HashSet<String> = recalled.iter().map(|entry| entry.id.clone()).collect();
     let mut toolbox = Toolbox {
@@ -1020,6 +1055,7 @@ pub(crate) async fn answer(
         sources,
         store,
         steps: Vec::new(),
+        on_step,
         loaded_skills: BTreeMap::new(),
         loaded_refs: HashSet::new(),
         skill_chars: 0,
@@ -1031,7 +1067,12 @@ pub(crate) async fn answer(
 
     let explicit = skill.map(str::trim).filter(|value| !value.is_empty());
     if let Some(raw) = explicit {
-        toolbox.run("load_skill", &json!({"id": raw}))?;
+        toolbox
+            .run("load_skill", &json!({"id": raw}))
+            .map_err(|message| AgentFailure {
+                message,
+                steps: std::mem::take(&mut toolbox.steps),
+            })?;
     } else if mode == ResearchMode::CloseReading {
         // 文献精读默认带上 xray 的阅读协议；没有安装这个技能时照常工作。
         if toolbox
@@ -1041,7 +1082,7 @@ pub(crate) async fn answer(
             toolbox.steps.pop();
         }
     }
-    let endpoint = state.chat_endpoint()?;
+    let endpoint = state.chat_endpoint().map_err(AgentFailure::new)?;
 
     let mode_note = match mode {
         ResearchMode::General => String::new(),
@@ -1103,7 +1144,19 @@ pub(crate) async fn answer(
     let mut final_text = String::new();
     let mut rounds = 0usize;
     let mut compacted_notes: Vec<String> = Vec::new();
+    /// Fails the run with the steps taken so far (cancellation or model error).
+    macro_rules! fail {
+        ($message:expr) => {
+            return Err(AgentFailure {
+                message: $message,
+                steps: std::mem::take(&mut toolbox.steps),
+            })
+        };
+    }
     loop {
+        if state.is_research_cancelled() {
+            fail!("已取消".to_string());
+        }
         let allow_tools = rounds < MAX_STEPS;
         // Budget pass: fold old tool rounds into a summary, then (if still over)
         // clear the oldest tool results. Rebuild the system prompt each pass
@@ -1140,7 +1193,7 @@ pub(crate) async fn answer(
                         let folded_rounds = (end - start) / 2;
                         messages.drain(start..end);
                         compacted_notes.push(summary);
-                        toolbox.steps.push(AgentStep {
+                        toolbox.push_step(AgentStep {
                             kind: "context".into(),
                             name: "compact_context".into(),
                             input: String::new(),
@@ -1152,7 +1205,7 @@ pub(crate) async fn answer(
             }
             let cleared = agent_context::clear_old_tool_results(&mut messages, 1);
             if cleared > 0 {
-                toolbox.steps.push(AgentStep {
+                toolbox.push_step(AgentStep {
                     kind: "context".into(),
                     name: "clear_tool_results".into(),
                     input: String::new(),
@@ -1177,7 +1230,11 @@ pub(crate) async fn answer(
             tools_now,
             3000,
         )
-        .await?;
+        .await
+        .map_err(|error| AgentFailure {
+            message: error,
+            steps: std::mem::take(&mut toolbox.steps),
+        })?;
         state.record_usage(input_chars, reply.input_tokens.max(0) as usize);
         if reply.tool_calls.is_empty() || !allow_tools {
             final_text = reply.text.trim().to_string();
@@ -1216,7 +1273,10 @@ pub(crate) async fn answer(
         rounds += 1;
     }
     if final_text.is_empty() {
-        return Err("模型未返回内容，请重试。".into());
+        return Err(AgentFailure {
+            message: "模型未返回内容，请重试。".into(),
+            steps: std::mem::take(&mut toolbox.steps),
+        });
     }
 
     let labels = cited_labels(&final_text);

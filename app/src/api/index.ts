@@ -1288,6 +1288,12 @@ export interface AgentStep {
   summary: string;
 }
 
+export type ResearchTurnStatus =
+  | "running"
+  | "completed"
+  | "failed"
+  | "interrupted";
+
 export interface ResearchTurn extends ResearchAnswer {
   id: string;
   question: string;
@@ -1296,6 +1302,14 @@ export interface ResearchTurn extends ResearchAnswer {
   skill?: string | null;
   steps?: AgentStep[];
   agent?: boolean;
+  status?: ResearchTurnStatus;
+  error?: string;
+}
+
+export interface ResearchProgress {
+  conversationId: string;
+  requestId: string;
+  step: AgentStep;
 }
 
 export interface ResearchConversation {
@@ -1324,6 +1338,16 @@ export function loadResearchHistory(legacy: unknown[]): Promise<ResearchConversa
 
 export function askResearch(request: ResearchRequest): Promise<ResearchConversation> {
   return invoke("ask_research", { request });
+}
+
+export function cancelResearch(): Promise<void> {
+  return invoke("cancel_research");
+}
+
+export async function onResearchProgress(
+  handler: (progress: ResearchProgress) => void,
+): Promise<UnlistenFn> {
+  return listen<ResearchProgress>("research-progress", (event) => handler(event.payload));
 }
 
 export function saveResearchNote(note: {

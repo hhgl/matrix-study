@@ -1,6 +1,6 @@
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{Emitter, State};
 
 use crate::{
     paper_notebooks,
@@ -15,42 +15,59 @@ fn storage_error(err: impl std::fmt::Display) -> String {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Conversation {
-    id: String,
-    title: String,
+    pub(crate) id: String,
+    pub(crate) title: String,
     #[serde(default)]
-    notebook_id: Option<String>,
-    source_ids: Vec<String>,
-    turns: Vec<Turn>,
+    pub(crate) notebook_id: Option<String>,
+    pub(crate) source_ids: Vec<String>,
+    pub(crate) turns: Vec<Turn>,
     /// Compressed summary of turns older than the recent window.
     #[serde(default)]
-    summary: String,
+    pub(crate) summary: String,
     /// Number of leading turns already folded into `summary`.
     #[serde(default)]
-    summary_upto: usize,
+    pub(crate) summary_upto: usize,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Turn {
+pub(crate) struct Turn {
     #[serde(default)]
-    id: String,
-    question: String,
+    pub(crate) id: String,
+    pub(crate) question: String,
     #[serde(default)]
-    mode: ResearchMode,
+    pub(crate) mode: ResearchMode,
     #[serde(default)]
-    source_ids: Option<Vec<String>>,
+    pub(crate) source_ids: Option<Vec<String>>,
     /// Skill used for this turn (user-picked or preloaded default), if any.
     #[serde(default)]
-    skill: Option<String>,
+    pub(crate) skill: Option<String>,
     /// Tool steps the research agent took for this turn.
     #[serde(default)]
-    steps: Vec<crate::agent::AgentStep>,
+    pub(crate) steps: Vec<crate::agent::AgentStep>,
     /// Whether this turn was answered by the agent loop.
     #[serde(default)]
-    agent: bool,
+    pub(crate) agent: bool,
+    /// Run-state machine: running / completed / failed / interrupted.
+    #[serde(default = "default_turn_status")]
+    pub(crate) status: String,
+    /// Failure message for failed/interrupted turns (empty otherwise).
+    #[serde(default)]
+    pub(crate) error: String,
     #[serde(flatten)]
-    answer: ResearchAnswer,
+    pub(crate) answer: ResearchAnswer,
 }
+
+fn default_turn_status() -> String {
+    STATUS_COMPLETED.into()
+}
+
+pub(crate) const STATUS_RUNNING: &str = "running";
+pub(crate) const STATUS_COMPLETED: &str = "completed";
+pub(crate) const STATUS_FAILED: &str = "failed";
+pub(crate) const STATUS_INTERRUPTED: &str = "interrupted";
+/// The exact message the agent loop returns when cancellation wins the race.
+pub(crate) const CANCELLED_MESSAGE: &str = "已取消";
 
 fn read(conn: &Connection, id: &str) -> Result<Option<Conversation>, String> {
     let payload: Option<String> = conn
@@ -66,7 +83,10 @@ fn read(conn: &Connection, id: &str) -> Result<Option<Conversation>, String> {
         .transpose()
 }
 
-fn load(conn: &mut Connection, legacy: Vec<Conversation>) -> Result<Vec<Conversation>, String> {
+pub(crate) fn load(
+    conn: &mut Connection,
+    legacy: Vec<Conversation>,
+) -> Result<Vec<Conversation>, String> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(storage_error)?;
@@ -103,20 +123,20 @@ fn load(conn: &mut Connection, legacy: Vec<Conversation>) -> Result<Vec<Conversa
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ResearchRequest {
-    conversation_id: String,
-    request_id: String,
-    notebook_id: Option<String>,
-    question: String,
-    source_ids: Vec<String>,
+    pub(crate) conversation_id: String,
+    pub(crate) request_id: String,
+    pub(crate) notebook_id: Option<String>,
+    pub(crate) question: String,
+    pub(crate) source_ids: Vec<String>,
     #[serde(default)]
-    mode: ResearchMode,
+    pub(crate) mode: ResearchMode,
     #[serde(default)]
-    notebooklm: Option<crate::notebooklm::Binding>,
+    pub(crate) notebooklm: Option<crate::notebooklm::Binding>,
     /// Agent/技能字段：旧前端不传时默认走智能体、不指定技能。
     #[serde(default)]
-    skill: Option<String>,
+    pub(crate) skill: Option<String>,
     #[serde(default = "default_agent")]
-    agent: bool,
+    pub(crate) agent: bool,
 }
 
 fn default_agent() -> bool {
@@ -173,50 +193,88 @@ async fn compact_history(state: &AppState, conversation: &mut Conversation) -> R
     Ok(true)
 }
 
-fn append(
+fn empty_answer() -> ResearchAnswer {
+    ResearchAnswer {
+        text: String::new(),
+        citations: Vec::new(),
+        evidence: Vec::new(),
+        context: None,
+        provider: None,
+        unavailable: Vec::new(),
+        coverage: Vec::new(),
+    }
+}
+
+/// The placeholder persisted before any model call, so a crash mid-run leaves
+/// a visible `running` turn (demoted to `interrupted` on next load).
+fn running_turn(request: &ResearchRequest) -> Turn {
+    Turn {
+        id: request.request_id.clone(),
+        question: request.question.clone(),
+        mode: request.mode,
+        source_ids: Some(request.source_ids.clone()),
+        skill: request.skill.clone(),
+        steps: Vec::new(),
+        agent: request.agent,
+        status: STATUS_RUNNING.into(),
+        error: String::new(),
+        answer: empty_answer(),
+    }
+}
+
+/// Insert or replace a turn (keyed by turn id) and return the conversation.
+fn upsert_turn(
     conn: &mut Connection,
-    request: ResearchRequest,
-    answer: ResearchAnswer,
-    steps: Vec<crate::agent::AgentStep>,
+    request: &ResearchRequest,
+    turn: Turn,
 ) -> Result<Conversation, String> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(storage_error)?;
     let mut conversation = read(&tx, &request.conversation_id)?.unwrap_or_else(|| Conversation {
-        id: request.conversation_id,
+        id: request.conversation_id.clone(),
         title: request.question.chars().take(45).collect(),
-        notebook_id: request.notebook_id,
+        notebook_id: request.notebook_id.clone(),
         source_ids: Vec::new(),
         turns: Vec::new(),
         summary: String::new(),
         summary_upto: 0,
     });
-    if !conversation
+    conversation.source_ids = request.source_ids.clone();
+    if let Some(existing) = conversation
         .turns
-        .iter()
-        .any(|turn| turn.id == request.request_id)
+        .iter_mut()
+        .find(|entry| entry.id == turn.id)
     {
-        conversation.source_ids = request.source_ids.clone();
-        conversation.turns.push(Turn {
-            id: request.request_id,
-            question: request.question,
-            mode: request.mode,
-            source_ids: Some(request.source_ids),
-            skill: request.skill,
-            steps,
-            agent: request.agent,
-            answer,
-        });
-        let payload = serde_json::to_string(&conversation).map_err(storage_error)?;
-        tx.execute(
-            "INSERT INTO research_conversations (id, payload, updated_at)
-             VALUES (?1, ?2, (SELECT COALESCE(MAX(updated_at), 0) + 1 FROM research_conversations))
-             ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at",
-            params![conversation.id, payload],
-        ).map_err(storage_error)?;
+        *existing = turn;
+    } else {
+        conversation.turns.push(turn);
     }
+    let payload = serde_json::to_string(&conversation).map_err(storage_error)?;
+    tx.execute(
+        "INSERT INTO research_conversations (id, payload, updated_at)
+         VALUES (?1, ?2, (SELECT COALESCE(MAX(updated_at), 0) + 1 FROM research_conversations))
+         ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at",
+        params![conversation.id, payload],
+    )
+    .map_err(storage_error)?;
     tx.commit().map_err(storage_error)?;
     Ok(conversation)
+}
+
+/// A turn stuck in `running` (crash/quit mid-run) becomes `interrupted`.
+fn demote_stale_runs(history: &mut [Conversation]) -> usize {
+    let mut demoted = 0;
+    for conversation in history {
+        for turn in &mut conversation.turns {
+            if turn.status == STATUS_RUNNING {
+                turn.status = STATUS_INTERRUPTED.into();
+                turn.error = "应用在运行中被关闭".into();
+                demoted += 1;
+            }
+        }
+    }
+    demoted
 }
 
 #[tauri::command]
@@ -224,42 +282,87 @@ pub(crate) fn load_research_history(
     state: State<'_, AppState>,
     legacy: Vec<Conversation>,
 ) -> Result<Vec<Conversation>, String> {
-    load(state.open_store()?.conn_mut(), legacy)
+    let mut store = state.open_store()?;
+    let mut history = load(store.conn_mut(), legacy)?;
+    let demoted = demote_stale_runs(&mut history);
+    if demoted > 0 {
+        for conversation in &history {
+            save(store.conn_mut(), conversation)?;
+        }
+    }
+    Ok(history)
 }
 
-#[tauri::command]
-pub(crate) async fn ask_research(
-    state: State<'_, AppState>,
-    mut request: ResearchRequest,
+const PROGRESS_EVENT: &str = "research-progress";
+
+fn progress_payload(request: &ResearchRequest, step: &crate::agent::AgentStep) -> serde_json::Value {
+    serde_json::json!({
+        "conversationId": request.conversation_id,
+        "requestId": request.request_id,
+        "step": step,
+    })
+}
+
+/// Run one research turn: idempotent re-entry, persisted running placeholder,
+/// compaction step, agent/legacy/notebooklm answer, failure + cancel handling.
+pub(crate) async fn run_turn(
+    state: &AppState,
+    request: &mut ResearchRequest,
+    on_progress: &(dyn Fn(serde_json::Value) + Send + Sync),
 ) -> Result<Conversation, String> {
-    let mut conversation = read(state.open_store()?.conn(), &request.conversation_id)?;
-    if conversation
+    let conversation = read(state.open_store()?.conn(), &request.conversation_id)?;
+    // 已完成或正在运行的轮次直接返回；失败/中断的轮次用同一个 requestId 重跑并覆盖。
+    if let Some(turn) = conversation
         .as_ref()
-        .is_some_and(|entry| entry.turns.iter().any(|turn| turn.id == request.request_id))
+        .and_then(|entry| entry.turns.iter().find(|turn| turn.id == request.request_id))
     {
-        return conversation.ok_or_else(|| "找不到研究对话。".into());
+        if turn.status != STATUS_FAILED && turn.status != STATUS_INTERRUPTED {
+            return conversation.ok_or_else(|| "找不到研究对话。".into());
+        }
     }
-    if let Some(binding) = request.notebooklm.take() {
-        let answer =
-            crate::notebooklm::ask(&state, binding, &request.question, &request.source_ids).await?;
+
+    state.begin_research();
+
+    let binding = request.notebooklm.take();
+    if binding.is_some() {
         request.agent = false;
-        return append(state.open_store()?.conn_mut(), request, answer, Vec::new());
     }
+
+    // 压缩早期对话；压缩本身也是一步，会实时展示并计入最终步骤。
+    let mut context_steps: Vec<crate::agent::AgentStep> = Vec::new();
+    let mut compacted = conversation;
     if request.agent {
-        if let Some(entry) = conversation.as_mut() {
-            if entry.turns.len() > RECENT_TURNS
-                && compact_history(&state, entry).await.unwrap_or(false)
-            {
-                let _ = save(state.open_store()?.conn_mut(), entry);
+        if let Some(entry) = compacted.as_mut() {
+            if entry.turns.len() > RECENT_TURNS {
+                let before = entry.summary_upto;
+                if compact_history(state, entry).await.unwrap_or(false) {
+                    let folded = entry.summary_upto - before;
+                    let step = crate::agent::AgentStep {
+                        kind: "context".into(),
+                        name: "compact_history".into(),
+                        input: String::new(),
+                        summary: format!("将早期 {folded} 轮对话压缩为摘要"),
+                    };
+                    on_progress(progress_payload(request, &step));
+                    context_steps.push(step);
+                    let _ = save(state.open_store()?.conn_mut(), entry);
+                }
             }
         }
     }
-    let history_start = conversation.as_ref().map(|entry| entry.summary_upto).unwrap_or(0);
-    let history_summary = conversation
+
+    // 先落一条「运行中」占位：应用中途退出时也能看到被中断的一轮。
+    upsert_turn(state.open_store()?.conn_mut(), request, running_turn(request))?;
+
+    let history_start = compacted
+        .as_ref()
+        .map(|entry| entry.summary_upto)
+        .unwrap_or(0);
+    let history_summary = compacted
         .as_ref()
         .map(|entry| entry.summary.clone())
         .unwrap_or_default();
-    let history = conversation
+    let history = compacted
         .iter()
         .flat_map(|entry| {
             entry.turns[history_start.min(entry.turns.len())..]
@@ -288,7 +391,7 @@ pub(crate) async fn ask_research(
             ]
         })
         .collect();
-    let topic = conversation
+    let topic = compacted
         .as_ref()
         .map(|entry| entry.notebook_id.as_deref())
         .unwrap_or(request.notebook_id.as_deref());
@@ -302,34 +405,98 @@ pub(crate) async fn ask_research(
     } else {
         Vec::new()
     };
-    let (answer, steps) = if request.agent {
-        let outcome = crate::agent::answer(
-            &state,
-            &request.question,
-            request.source_ids.clone(),
-            history,
-            request.mode,
-            notes,
-            request.skill.as_deref(),
-            &request.conversation_id,
-            request.notebook_id.as_deref(),
-            (!history_summary.trim().is_empty()).then_some(history_summary.as_str()),
-        )
-        .await?;
-        (outcome.answer, outcome.steps)
-    } else {
-        let answer = research::answer(
-            &state,
-            &request.question,
-            request.source_ids.clone(),
-            history,
-            request.mode,
-            notes,
-        )
-        .await?;
-        (answer, Vec::new())
+
+    let result: Result<(ResearchAnswer, Vec<crate::agent::AgentStep>), (String, Vec<crate::agent::AgentStep>)> =
+        if let Some(binding) = binding {
+            crate::notebooklm::ask(state, binding, &request.question, &request.source_ids)
+                .await
+                .map(|answer| (answer, Vec::new()))
+                .map_err(|message| (message, context_steps.clone()))
+        } else if request.agent {
+            let on_step = |step: &crate::agent::AgentStep| on_progress(progress_payload(request, step));
+            crate::agent::answer(
+                state,
+                &request.question,
+                request.source_ids.clone(),
+                history,
+                request.mode,
+                notes,
+                request.skill.as_deref(),
+                &request.conversation_id,
+                request.notebook_id.as_deref(),
+                (!history_summary.trim().is_empty()).then_some(history_summary.as_str()),
+                Some(&on_step),
+            )
+            .await
+            .map(|outcome| (outcome.answer, outcome.steps))
+            .map_err(|failure| {
+                let mut steps = context_steps.clone();
+                steps.extend(failure.steps);
+                (failure.message, steps)
+            })
+        } else {
+            research::answer(
+                state,
+                &request.question,
+                request.source_ids.clone(),
+                history,
+                request.mode,
+                notes,
+            )
+            .await
+            .map(|answer| (answer, Vec::new()))
+            .map_err(|message| (message, context_steps.clone()))
+        };
+
+    let (status, error, answer, steps) = match result {
+        Ok((answer, mut steps)) => {
+            let mut all = context_steps.clone();
+            all.append(&mut steps);
+            (STATUS_COMPLETED, String::new(), answer, all)
+        }
+        Err((message, failure_steps)) => {
+            let mut all = context_steps.clone();
+            all.extend(failure_steps);
+            if message.trim() == CANCELLED_MESSAGE || message.trim().starts_with(CANCELLED_MESSAGE)
+            {
+                (STATUS_INTERRUPTED, CANCELLED_MESSAGE.into(), empty_answer(), all)
+            } else {
+                (STATUS_FAILED, message, empty_answer(), all)
+            }
+        }
     };
-    append(state.open_store()?.conn_mut(), request, answer, steps)
+
+    let turn = Turn {
+        id: request.request_id.clone(),
+        question: request.question.clone(),
+        mode: request.mode,
+        source_ids: Some(request.source_ids.clone()),
+        skill: request.skill.clone(),
+        steps,
+        agent: request.agent,
+        status: status.into(),
+        error,
+        answer,
+    };
+    upsert_turn(state.open_store()?.conn_mut(), request, turn)
+}
+
+#[tauri::command]
+pub(crate) async fn ask_research(
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+    mut request: ResearchRequest,
+) -> Result<Conversation, String> {
+    let emitter = app.clone();
+    run_turn(&state, &mut request, &move |payload| {
+        let _ = emitter.emit(PROGRESS_EVENT, payload);
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) fn cancel_research(state: State<'_, AppState>) {
+    state.request_research_cancel();
 }
 
 #[tauri::command]
@@ -363,6 +530,32 @@ mod tests {
     use super::*;
     use crate::store::SessionStore;
 
+    fn request(question: &str, request_id: &str) -> ResearchRequest {
+        ResearchRequest {
+            conversation_id: "b".into(),
+            request_id: request_id.into(),
+            notebook_id: None,
+            question: question.into(),
+            source_ids: vec!["p2".into()],
+            mode: ResearchMode::General,
+            notebooklm: None,
+            skill: None,
+            agent: false,
+        }
+    }
+
+    fn answer(text: &str) -> ResearchAnswer {
+        ResearchAnswer {
+            text: text.into(),
+            citations: vec![],
+            evidence: vec![],
+            context: None,
+            provider: None,
+            unavailable: vec![],
+            coverage: vec![],
+        }
+    }
+
     #[test]
     fn upgrades_v13_and_keeps_legacy_order_scope_and_idempotent_turns() {
         let folder = tempfile::tempdir().unwrap();
@@ -384,31 +577,24 @@ mod tests {
         assert_eq!(imported[0].id, "b");
         assert_eq!(imported[0].turns[0].id, "legacy-b-0");
         assert!(imported[0].turns[0].source_ids.is_none());
+        assert_eq!(imported[0].turns[0].status, STATUS_COMPLETED);
 
         for text in ["第一次回答", "重复请求"] {
-            append(
+            upsert_turn(
                 store.conn_mut(),
-                ResearchRequest {
-                    conversation_id: "b".into(),
-                    request_id: "new-turn".into(),
-                    notebook_id: None,
+                &request("新问题", "new-turn"),
+                Turn {
+                    id: "new-turn".into(),
                     question: "新问题".into(),
-                    source_ids: vec!["p2".into()],
                     mode: ResearchMode::General,
-                    notebooklm: None,
+                    source_ids: Some(vec!["p2".into()]),
                     skill: None,
+                    steps: vec![],
                     agent: false,
+                    status: STATUS_COMPLETED.into(),
+                    error: String::new(),
+                    answer: answer(text),
                 },
-                ResearchAnswer {
-                    text: text.into(),
-                    citations: vec![],
-                    evidence: vec![],
-                    context: None,
-                    provider: None,
-                    unavailable: vec![],
-                    coverage: vec![],
-                },
-                vec![],
             )
             .unwrap();
         }
@@ -417,7 +603,109 @@ mod tests {
         let loaded = load(store.conn_mut(), legacy()).unwrap();
         assert_eq!(loaded.len(), 2);
         assert_eq!(loaded[0].turns.len(), 2);
-        assert_eq!(loaded[0].turns[1].answer.text, "第一次回答");
+        // 新语义：同 requestId 重跑会覆盖旧回答（失败/中断重试）。
+        assert_eq!(loaded[0].turns[1].answer.text, "重复请求");
         assert_eq!(loaded[0].turns[1].source_ids.as_ref().unwrap(), &["p2"]);
+    }
+
+    #[test]
+    fn running_placeholder_is_replaced_and_stale_running_demoted() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("study.db");
+        let mut store = SessionStore::open(&path).unwrap();
+        let first = request("问题", "turn-1");
+
+        let running = upsert_turn(store.conn_mut(), &first, running_turn(&first)).unwrap();
+        assert_eq!(running.turns.len(), 1);
+        assert_eq!(running.turns[0].status, STATUS_RUNNING);
+        assert_eq!(running.source_ids, vec!["p2".to_string()]);
+
+        let finished = upsert_turn(
+            store.conn_mut(),
+            &first,
+            Turn {
+                id: "turn-1".into(),
+                question: "问题".into(),
+                mode: ResearchMode::General,
+                source_ids: Some(vec!["p2".into()]),
+                skill: None,
+                steps: vec![],
+                agent: false,
+                status: STATUS_COMPLETED.into(),
+                error: String::new(),
+                answer: answer("完成"),
+            },
+        )
+        .unwrap();
+        assert_eq!(finished.turns.len(), 1);
+        assert_eq!(finished.turns[0].status, STATUS_COMPLETED);
+        assert_eq!(finished.turns[0].answer.text, "完成");
+
+        // 崩溃恢复：重新打开数据库时 running 轮次被降级为 interrupted。
+        drop(store);
+        let mut store = SessionStore::open(&path).unwrap();
+        let mut history = load(store.conn_mut(), Vec::new()).unwrap();
+        assert_eq!(history[0].turns[0].status, STATUS_COMPLETED);
+        let next = request("问题", "turn-2");
+        let running = upsert_turn(store.conn_mut(), &next, running_turn(&next)).unwrap();
+        assert_eq!(running.turns.len(), 2);
+        assert_eq!(running.turns[1].status, STATUS_RUNNING);
+        let demoted = demote_stale_runs(&mut history);
+        assert_eq!(demoted, 0);
+        let mut reloaded = load(store.conn_mut(), Vec::new()).unwrap();
+        let demoted = demote_stale_runs(&mut reloaded);
+        assert_eq!(demoted, 1);
+        assert_eq!(reloaded[0].turns[1].status, STATUS_INTERRUPTED);
+        assert_eq!(reloaded[0].turns[1].error, "应用在运行中被关闭");
+    }
+
+    #[test]
+    fn failed_turn_is_rerun_with_same_request_id() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("study.db");
+        let mut store = SessionStore::open(&path).unwrap();
+        let request = request("问题", "turn-1");
+        upsert_turn(
+            store.conn_mut(),
+            &request,
+            Turn {
+                id: "turn-1".into(),
+                question: "问题".into(),
+                mode: ResearchMode::General,
+                source_ids: Some(vec!["p2".into()]),
+                skill: None,
+                steps: vec![crate::agent::AgentStep {
+                    kind: "tool".into(),
+                    name: "search".into(),
+                    input: String::new(),
+                    summary: "半途失败".into(),
+                }],
+                agent: true,
+                status: STATUS_FAILED.into(),
+                error: "模型未返回内容，请重试。".into(),
+                answer: empty_answer(),
+            },
+        )
+        .unwrap();
+        let retried = upsert_turn(
+            store.conn_mut(),
+            &request,
+            Turn {
+                id: "turn-1".into(),
+                question: "问题".into(),
+                mode: ResearchMode::General,
+                source_ids: Some(vec!["p2".into()]),
+                skill: None,
+                steps: vec![],
+                agent: true,
+                status: STATUS_COMPLETED.into(),
+                error: String::new(),
+                answer: answer("重跑成功"),
+            },
+        )
+        .unwrap();
+        assert_eq!(retried.turns.len(), 1);
+        assert_eq!(retried.turns[0].status, STATUS_COMPLETED);
+        assert_eq!(retried.turns[0].answer.text, "重跑成功");
     }
 }

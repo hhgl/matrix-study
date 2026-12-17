@@ -2,10 +2,12 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import ResearchAssistant from "./ResearchAssistant.vue";
-import type { Course, ResearchConversation, ResearchRequest, SkillCatalog } from "../api";
+import type { AgentStep, Course, ResearchConversation, ResearchProgress, ResearchRequest, SkillCatalog } from "../api";
 
 const askMock = vi.fn();
+const cancelMock = vi.fn();
 const loadHistoryMock = vi.fn();
+let progressHandlers: ((progress: ResearchProgress) => void)[] = [];
 const listSkillsMock = vi.fn();
 const listMindsMock = vi.fn();
 const deleteMindMock = vi.fn();
@@ -72,6 +74,11 @@ vi.mock("../api", async (importOriginal) => {
   return {
     ...actual,
     askResearch: (...a: unknown[]) => askMock(...a),
+    cancelResearch: (...a: unknown[]) => cancelMock(...a),
+    onResearchProgress: vi.fn(async (handler: (progress: ResearchProgress) => void) => {
+      progressHandlers.push(handler);
+      return () => undefined;
+    }),
     loadResearchHistory: (...a: unknown[]) => loadHistoryMock(...a),
     loadPaperNotebooks: vi.fn(() => Promise.resolve([])),
     listNotebookLmNotebooks: vi.fn(() => Promise.resolve([])),
@@ -93,6 +100,8 @@ function mountAssistant() {
 beforeEach(() => {
   setActivePinia(createPinia());
   localStorage.clear();
+  progressHandlers = [];
+  cancelMock.mockReset().mockResolvedValue(undefined);
   askMock.mockReset().mockResolvedValue(CONVERSATION);
   loadHistoryMock.mockReset().mockResolvedValue([]);
   listSkillsMock.mockReset().mockResolvedValue(CATALOG);
@@ -117,6 +126,75 @@ describe("ResearchAssistant skills", () => {
     expect(sent.mode).toBe("closeReading");
     expect(w.find('[data-role="agent-steps"]').exists()).toBe(true);
     expect(w.find('[data-role="agent-steps"]').text()).toContain("read_section");
+    w.unmount();
+  });
+
+
+  it("streams live steps while running and asks the backend to stop on demand", async () => {
+    let resolveAsk: ((conversation: ResearchConversation) => void) | undefined;
+    askMock.mockImplementation(
+      () => new Promise<ResearchConversation>((resolve) => { resolveAsk = resolve; }),
+    );
+    const w = mountAssistant();
+    await flushPromises();
+    const assistant = w.vm as unknown as { setSources: (ids: string[]) => void };
+    assistant.setSources(["paper-demo"]);
+    await flushPromises();
+    await w.get("textarea").setValue("这篇论文的方法？");
+    await w.get("form.composer").trigger("submit.prevent");
+    await flushPromises();
+    expect(w.find('[data-role="research-running"]').exists()).toBe(true);
+    const sent = askMock.mock.calls[0][0] as ResearchRequest;
+    const step: AgentStep = { kind: "tool", name: "read_section", input: "S1", summary: "已读第 2 节" };
+    progressHandlers.forEach((handler) => handler({ conversationId: sent.conversationId, requestId: sent.requestId, step }));
+    await flushPromises();
+    const live = w.get('[data-role="live-steps"]');
+    expect(live.text()).toContain("read_section");
+    await w.get('[data-action="research-stop"]').trigger("click");
+    expect(cancelMock).toHaveBeenCalledTimes(1);
+    resolveAsk!(CONVERSATION);
+    await flushPromises();
+    expect(w.find('[data-role="research-running"]').exists()).toBe(false);
+    w.unmount();
+  });
+
+  it("marks failed turns and retries them with the same request id", async () => {
+    const failed: ResearchConversation = {
+      ...CONVERSATION,
+      id: "conv-f",
+      title: "失败的一轮",
+      turns: [{
+        ...CONVERSATION.turns[0],
+        id: "turn-f",
+        text: "",
+        citations: [],
+        steps: [{ kind: "tool", name: "read_section", input: "S1", summary: "已读第 2 节" }],
+        status: "failed",
+        error: "模型未返回内容，请重试。",
+      }],
+    };
+    loadHistoryMock.mockResolvedValue([failed]);
+    const w = mountAssistant();
+    await flushPromises();
+    await w.get(".history nav button").trigger("click");
+    await flushPromises();
+    const badge = w.get('[data-status="failed"]');
+    expect(badge.text()).toContain("回答失败");
+    expect(badge.text()).toContain("模型未返回内容，请重试。");
+    const retried: ResearchConversation = {
+      ...failed,
+      turns: [{ ...failed.turns[0], status: "completed", error: "", text: "重试成功 [S1]。" }],
+    };
+    askMock.mockResolvedValue(retried);
+    await w.get('[data-action="research-retry"]').trigger("click");
+    await flushPromises();
+    const sent = askMock.mock.calls[0][0] as ResearchRequest;
+    expect(sent.requestId).toBe("turn-f");
+    expect(sent.conversationId).toBe("conv-f");
+    expect(sent.question).toBe("这篇论文的方法？");
+    expect(sent.sourceIds).toEqual(["paper-demo"]);
+    expect(w.find('[data-status="failed"]').exists()).toBe(false);
+    expect(w.get(".answer").text()).toContain("重试成功");
     w.unmount();
   });
 
