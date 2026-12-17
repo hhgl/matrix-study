@@ -98,6 +98,11 @@ function mountAssistant(paperGroups?: { id: string; name: string; paperIds: stri
   });
 }
 
+async function openConversation(w: ReturnType<typeof mountAssistant>, id = "conv-1") {
+  await w.get('[data-role="conversation-select"]').setValue(id);
+  await flushPromises();
+}
+
 beforeEach(() => {
   setActivePinia(createPinia());
   localStorage.clear();
@@ -177,8 +182,7 @@ describe("ResearchAssistant skills", () => {
     loadHistoryMock.mockResolvedValue([failed]);
     const w = mountAssistant();
     await flushPromises();
-    await w.get(".history nav button").trigger("click");
-    await flushPromises();
+    await openConversation(w, "conv-f");
     const badge = w.get('[data-status="failed"]');
     expect(badge.text()).toContain("回答失败");
     expect(badge.text()).toContain("模型未返回内容，请重试。");
@@ -205,8 +209,7 @@ describe("ResearchAssistant skills", () => {
     loadHistoryMock.mockResolvedValue([CONVERSATION]);
     const w = mountAssistant();
     await flushPromises();
-    await w.get(".history nav button").trigger("click");
-    await flushPromises();
+    await openConversation(w);
     expect(w.get(".turn-time").text()).toContain("今天 ·");
     await w.get('[data-action="copy-answer"]').trigger("click");
     expect(writeText).toHaveBeenCalledWith("论文采用滑动窗口注意力 [S1]。");
@@ -247,8 +250,7 @@ describe("ResearchAssistant skills", () => {
     loadHistoryMock.mockResolvedValue([CONVERSATION]);
     const w = mountAssistant();
     await flushPromises();
-    await w.get(".history nav button").trigger("click");
-    await flushPromises();
+    await openConversation(w);
     const chips = w.findAll('[data-role="follow-up"]');
     expect(chips.length).toBe(2);
     await chips[0].trigger("click");
@@ -287,12 +289,45 @@ describe("ResearchAssistant skills", () => {
     loadHistoryMock.mockResolvedValue([CONVERSATION]);
     const w = mountAssistant();
     await flushPromises();
-    await w.get(".history nav button").trigger("click");
-    await flushPromises();
+    await openConversation(w);
     expect((w.get('[data-role="skill-select"]').element as HTMLSelectElement).value).toBe("nature-paper-xray");
     w.unmount();
   });
 });
+
+  it("binds conversations to the open library and filters the switcher by group", async () => {
+    const inGroup: ResearchConversation = { ...CONVERSATION, id: "conv-in", title: "库内对话", groupId: "g1" };
+    const legacy: ResearchConversation = {
+      ...CONVERSATION,
+      id: "conv-legacy",
+      title: "旧对话",
+      groupId: null,
+      sourceIds: ["paper-demo"],
+    };
+    const outside: ResearchConversation = {
+      ...CONVERSATION,
+      id: "conv-out",
+      title: "别的库的对话",
+      groupId: "g2",
+      sourceIds: ["paper-demo"],
+    };
+    loadHistoryMock.mockResolvedValue([inGroup, legacy, outside]);
+    const w = mountAssistant([{ id: "g1", name: "RAN 论文组", paperIds: ["paper-demo"] }]);
+    await flushPromises();
+    await w.get('[data-role="library-select"]').setValue("g1");
+    await flushPromises();
+    const options = w.findAll('[data-role="conversation-select"] option').map(o => o.element.textContent ?? "");
+    expect(options.join("|")).toContain("库内对话");
+    expect(options.join("|")).toContain("旧对话");
+    expect(options.join("|")).not.toContain("别的库的对话");
+    await openConversation(w, "conv-in");
+    await w.get("textarea").setValue("这篇论文的方法？");
+    await w.get("form.composer").trigger("submit.prevent");
+    await flushPromises();
+    const sent = askMock.mock.calls[0][0] as ResearchRequest;
+    expect(sent.groupId).toBe("g1");
+    w.unmount();
+  });
 
 describe("ResearchAssistant memory", () => {
   it("shows the long-term memory count and lets the user review and delete memories", async () => {
@@ -307,8 +342,7 @@ describe("ResearchAssistant memory", () => {
     }]);
     const w = mountAssistant();
     await flushPromises();
-    await w.get('aside.history nav button').trigger("click");
-    await flushPromises();
+    await openConversation(w);
     expect(w.text()).toContain("2 条长期记忆");
     await w.get('[data-role="memory-toggle"]').trigger("click");
     await flushPromises();

@@ -26,7 +26,9 @@ pub(crate) struct Conversation {
     pub(crate) summary: String,
     /// Number of leading turns already folded into `summary`.
     #[serde(default)]
-    pub(crate) summary_upto: usize,
+    pub(crate) summary_upto: usize,    /// Library (paper group) this conversation belongs to (empty = all).
+    #[serde(default)]
+    pub(crate) group_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -140,6 +142,9 @@ pub(crate) struct ResearchRequest {
     pub(crate) skill: Option<String>,
     #[serde(default = "default_agent")]
     pub(crate) agent: bool,
+    /// Library (paper group) the conversation belongs to; empty = all documents.
+    #[serde(default)]
+    pub(crate) group_id: Option<String>,
 }
 
 fn default_agent() -> bool {
@@ -250,8 +255,13 @@ fn upsert_turn(
         turns: Vec::new(),
         summary: String::new(),
         summary_upto: 0,
+        group_id: request.group_id.clone(),
     });
     conversation.source_ids = request.source_ids.clone();
+    // Legacy conversations adopt the library on their next turn.
+    if conversation.group_id.is_none() {
+        conversation.group_id = request.group_id.clone();
+    }
     if let Some(existing) = conversation
         .turns
         .iter_mut()
@@ -558,6 +568,7 @@ mod tests {
             mode: ResearchMode::General,
             notebooklm: None,
             skill: None,
+            group_id: None,
             agent: false,
         }
     }
@@ -625,6 +636,27 @@ mod tests {
         // 新语义：同 requestId 重跑会覆盖旧回答（失败/中断重试）。
         assert_eq!(loaded[0].turns[1].answer.text, "重复请求");
         assert_eq!(loaded[0].turns[1].source_ids.as_ref().unwrap(), &["p2"]);
+    }
+
+    #[test]
+    fn group_id_is_recorded_and_adopted_by_legacy_conversations() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("study.db");
+        let mut store = SessionStore::open(&path).unwrap();
+        let mut req = request("问题", "turn-1");
+        req.group_id = Some("g-1".into());
+        let conversation = upsert_turn(store.conn_mut(), &req, running_turn(&req)).unwrap();
+        assert_eq!(conversation.group_id.as_deref(), Some("g-1"));
+
+        // 旧对话（无 group）下一轮补上库绑定。
+        let mut legacy = request("旧问题", "turn-2");
+        legacy.conversation_id = "legacy".into();
+        let _ = upsert_turn(store.conn_mut(), &legacy, running_turn(&legacy)).unwrap();
+        let mut adopt = request("旧问题", "turn-3");
+        adopt.conversation_id = "legacy".into();
+        adopt.group_id = Some("g-2".into());
+        let conversation = upsert_turn(store.conn_mut(), &adopt, running_turn(&adopt)).unwrap();
+        assert_eq!(conversation.group_id.as_deref(), Some("g-2"));
     }
 
     #[test]

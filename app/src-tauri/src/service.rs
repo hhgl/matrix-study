@@ -5342,6 +5342,7 @@ mod tests {
             mode: crate::research::ResearchMode::CloseReading,
             notebooklm: None,
             skill: None,
+            group_id: None,
             agent: true,
         }
     }

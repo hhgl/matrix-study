@@ -18,6 +18,17 @@ const emit = defineEmits<{
 }>();
 const key = "matrixstudy.research-history.v1";
 const history = ref<ResearchConversation[]>([]);
+/// Conversations belong to the open library, like NotebookLM notebooks.
+const visibleHistory = computed(() => {
+  const group = paperGroups.value.find(({ id }) => id === activeGroupId.value);
+  if (!group) return history.value;
+  return history.value.filter(conversation => {
+    if (conversation.groupId) return conversation.groupId === group.id;
+    const ids = new Set(group.paperIds);
+    return (conversation.sourceIds ?? []).length > 0
+      && conversation.sourceIds.every(id => ids.has(id));
+  });
+});
 const selected = ref("");
 const sourceIds = ref<string[]>([]);
 const question = ref("");
@@ -121,6 +132,12 @@ const liveSteps = ref<AgentStep[]>([]);
 const running = ref<ResearchRequest>();
 let unlistenProgress: (() => void) | undefined;
 const activeGroupId = ref("");
+watch(activeGroupId, (groupId) => {
+  const conversation = history.value.find(({ id }) => id === selected.value);
+  if (conversation && conversation.groupId && conversation.groupId !== groupId) {
+    switchTo();
+  }
+});
 const notebooks = ref<PaperNotebook[]>([]);
 const studioOpen = ref(true);
 const feedback = ref<FeedbackMap>(loadFeedback());
@@ -403,6 +420,7 @@ async function send() {
       notebooklm: remote,
       skill: chosenSkill,
       agent: true,
+      groupId: activeGroupId.value || null,
     };
   }
   busy.value = true;
@@ -446,6 +464,7 @@ async function retryTurn(turn: ResearchTurn) {
     mode: turn.mode ?? "general",
     skill: turn.skill ?? null,
     agent: turn.agent ?? true,
+    groupId: conversation.groupId ?? null,
   };
   busy.value = true;
   error.value = "";
@@ -515,6 +534,11 @@ function choosePrompt(prompt: typeof prompts[number]) {
 }
 
 /// Follow-up chips and Studio cards send right away, like NotebookLM.
+function pickConversation(id: string) {
+  const conversation = visibleHistory.value.find(({ id: cid }) => cid === id);
+  switchTo(conversation);
+}
+
 function sendPrompt(prompt: { text: string; mode: ResearchMode }) {
   if (busy.value) return;
   mode.value = prompt.mode;
@@ -554,17 +578,17 @@ function sendPrompt(prompt: { text: string; mode: ResearchMode }) {
         </li>
       </ul>
       <p v-if="!libraryDocs.length" class="scope">这个库还没有文献。点击「添加来源」或去论文页导入。</p>
-      <p class="panel-title">对话</p>
-      <button class="new" type="button" :disabled="busy" @click="switchTo()">＋ 新对话</button>
-      <nav v-if="history.length" aria-label="历史对话">
-        <button v-for="item in history" :key="item.id" type="button" :title="item.title"
-          :aria-current="item.id === selected ? 'true' : undefined" :disabled="busy"
-          @click="switchTo(item)">{{ item.title }}</button>
-      </nav>
     </aside>
     <section class="research-content">
       <header class="top">
-        <h1 id="research-title">研究助手</h1>
+        <div class="chat-switch">
+          <select :value="selected ?? ''" aria-label="历史对话" data-role="conversation-select"
+            :disabled="busy" @change="pickConversation(($event.target as HTMLSelectElement).value)">
+            <option value="">＋ 新对话</option>
+            <option v-for="item in visibleHistory" :key="item.id" :value="item.id">{{ item.title }}</option>
+          </select>
+        </div>
+        <h1 id="research-title" class="sr-only">研究助手</h1>
         <div class="top-actions">
           <button type="button" :aria-expanded="memoriesOpen" data-role="memory-toggle" @click="toggleMemories">长期记忆</button>
           <button type="button" :aria-expanded="studioOpen" data-role="studio-toggle" @click="studioOpen = !studioOpen">Studio</button>
@@ -821,6 +845,9 @@ function sendPrompt(prompt: { text: string; mode: ResearchMode }) {
 .history nav [aria-current], .new { background: var(--accent-soft); border-color: var(--line); font-weight: 600; }
 .research-content { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .top { display: flex; justify-content: space-between; align-items: center; padding: 12px 22px; border-bottom: 1px solid var(--line); gap: 12px; }
+.chat-switch { min-width: 0; flex: 1; max-width: 320px; }
+.chat-switch select { width: 100%; text-overflow: ellipsis; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .top-actions { display: flex; align-items: center; gap: 8px; }
 .memory-panel { padding: 12px 22px; border-bottom: 1px solid var(--line); max-height: 240px; overflow: auto; }
 .memory-panel ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }

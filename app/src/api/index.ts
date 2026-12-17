@@ -1319,6 +1319,8 @@ export interface ResearchConversation {
   title: string;
   notebookId: string | null;
   sourceIds: string[];
+  /** Library (paper group) the conversation belongs to; absent = all documents. */
+  groupId?: string | null;
   turns: ResearchTurn[];
 }
 
@@ -1332,6 +1334,8 @@ export interface ResearchRequest {
   sourceIds: string[];
   skill?: string | null;
   agent?: boolean;
+  /** Library (paper group) the conversation belongs to; null = all documents. */
+  groupId?: string | null;
 }
 
 export function loadResearchHistory(legacy: unknown[]): Promise<ResearchConversation[]> {
