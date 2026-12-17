@@ -28,6 +28,19 @@ describe("ChatPanel", () => {
     setActivePinia(pinia);
   });
 
+  it("labels the panel 论文精读 for paper courses and hides the transcript toggle", () => {
+    const wrapper = mountPanel({ paper: true });
+    expect(wrapper.find(".chat-title").text()).toBe("论文精读");
+    expect(wrapper.find(".ctx-toggle").exists()).toBe(false);
+    expect(wrapper.find(".chat-hint").text()).toContain("审查结论的证据强度");
+  });
+
+  it("keeps the course Q&A panel for real courses", () => {
+    const wrapper = mountPanel();
+    expect(wrapper.find(".chat-title").text()).toBe("课程问答");
+    expect(wrapper.find(".ctx-toggle").exists()).toBe(true);
+  });
+
   it("renders a textarea and a send button", () => {
     const wrapper = mountPanel();
     expect(wrapper.find("textarea").exists()).toBe(true);

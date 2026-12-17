@@ -13,7 +13,7 @@ import type { Citation } from "../api";
 const chat = useChatStore();
 const indexStore = useIndexStore();
 // Cited passages are jumped to by the parent (it owns video/PDF loading).
-const props = defineProps<{ fullscreen?: boolean; canInsertNote?: boolean }>();
+const props = defineProps<{ fullscreen?: boolean; canInsertNote?: boolean; paper?: boolean }>();
 defineEmits<{
   (e: "jump", citation: Citation): void;
   (e: "toggle-fullscreen"): void;
@@ -89,8 +89,12 @@ watch(
 <template>
   <div class="chat-panel">
     <div class="chat-head">
-      <span class="chat-title">课程问答</span>
-      <label class="ctx-toggle" title="提问时自动附带当前播放位置前后 2 分钟转写">
+      <span class="chat-title">{{ props.paper ? "论文精读" : "课程问答" }}</span>
+      <label
+        v-if="!props.paper"
+        class="ctx-toggle"
+        title="提问时自动附带当前播放位置前后 2 分钟转写"
+      >
         <input type="checkbox" v-model="chat.autoContext" />
         附带 ±2 分钟转写
       </label>
@@ -126,7 +130,10 @@ watch(
 
     <div ref="listRef" class="chat-messages" data-role="messages">
       <div v-if="!chat.messages.length" class="chat-hint">
-        <template v-if="(indexStore.index?.episodes.length ?? 0) > 0 || !indexStore.loaded">
+        <template v-if="props.paper">
+          针对当前论文提问：解释公式与推导、拆解实验设计、审查结论的证据强度。回答会标注出处；论文没写的内容会明确说明。可以在 PDF 上「框选截图」把公式或段落附在问题里。
+        </template>
+        <template v-else-if="(indexStore.index?.episodes.length ?? 0) > 0 || !indexStore.loaded">
           暂停视频后在这里提问。问题会自动附带当前播放位置前后约 2 分钟的讲课转写作为上下文。也可以在 PDF 上「框选截图」把题图附在问题里。
         </template>
         <template v-else>

@@ -169,6 +169,19 @@ pub const SYSTEM_PROMPT_BASE: &str = "回答用中文，推导清晰；若问题
 独立成行的公式用 $$...$$。即使是单个符号（如希腊字母、向量、矩阵，例如 $\\alpha$、$\\boldsymbol{x}$）\
 也要放在 $...$ 中；$\\boxed{}$ 等命令同样必须位于分隔符内，不要输出裸露的反斜杠命令。";
 
+/// System prompt for paper courses (论文精读). A paper package has no videos
+/// and no textbook: the paper itself is the only material, so the assistant is
+/// a close-reading companion, not a course TA.
+pub fn paper_system_prompt_for(title: &str) -> String {
+    format!(
+        "你正在陪用户逐段精读论文「{}」。这不是课程问答：没有课程视频与教材，论文本身是唯一材料，所有解释都要回到论文原文。\
+回答时遵守：每个结论标注出处（§节号 / 图表编号 / 页码）；论文没写的内容先说明「论文未写」，再明确区分「论文原文」与「你的专业补充」，不要把补充伪装成论文内容；\
+区分「作者声称」与「实验证据支持」，两者冲突时指出；解释公式时先给直觉再给逐步推导；回答用中文。{}",
+        title.trim(),
+        SYSTEM_PROMPT_BASE
+    )
+}
+
 /// Prompt for a specific course: the title/instructor come from the package.
 pub fn system_prompt_for(title: &str, instructor: &str) -> String {
     let who = if instructor.trim().is_empty() {
@@ -1080,10 +1093,15 @@ impl AppState {
         self.persist_library(&library)
     }
 
-    /// The system prompt for the active course (no book is hardcoded anymore).
+    /// The system prompt for the active course. Paper courses get the
+    /// close-reading persona; real courses keep the TA persona.
     pub fn system_prompt(&self) -> String {
         let course = self.course();
-        system_prompt_for(&course.title, &course.instructor)
+        if course.kind == "paper" {
+            paper_system_prompt_for(&course.title)
+        } else {
+            system_prompt_for(&course.title, &course.instructor)
+        }
     }
 
     /// Base URL of the loopback media server (e.g. `http://127.0.0.1:54321`),
@@ -3013,6 +3031,22 @@ mod tests {
         assert!(state.system_prompt().contains("课程A"));
         state.switch_course("b").unwrap();
         assert!(state.system_prompt().contains("课程B"));
+    }
+
+    #[test]
+    fn paper_courses_use_the_close_reading_prompt() {
+        let (_dir, state) = paper_state();
+        let prompt = state.system_prompt();
+        assert!(prompt.contains("逐段精读论文"), "{}", prompt);
+        assert!(prompt.contains("Mistral 7B"), "{}", prompt);
+        assert!(!prompt.contains("课程助教"), "{}", prompt);
+        // LaTeX discipline carries over from the shared base prompt.
+        assert!(prompt.contains('$'), "{}", prompt);
+
+        // Real courses keep the TA persona.
+        let course_prompt = system_prompt_for("工程矩阵理论", "周建华");
+        assert!(course_prompt.contains("课程助教"));
+        assert!(!course_prompt.contains("逐段精读论文"));
     }
 
     #[test]
