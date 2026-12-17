@@ -561,7 +561,11 @@ pub async fn chat(
 
     let (session_id, input) = prepare_turn(&state, request)?;
     // Snapshot the course prompt: the spawned task below cannot borrow `state`.
-    let system_prompt = state.system_prompt();
+    // Paper sessions advance the guided stage BEFORE this point (prepare_turn
+    // already stored the user's message), so 「进入阶段二」 typed now takes
+    // effect on this very turn.
+    let stage = state.paper_stage_for_session(&session_id);
+    let system_prompt = state.system_prompt_for_stage(stage);
     let session_for_task = session_id.clone();
     let _ = app.emit("chat://event", ChatEvent::SessionStarted { session_id });
     if !input.retrieved.is_empty() {

@@ -32,13 +32,44 @@ describe("ChatPanel", () => {
     const wrapper = mountPanel({ paper: true });
     expect(wrapper.find(".chat-title").text()).toBe("论文精读");
     expect(wrapper.find(".ctx-toggle").exists()).toBe(false);
-    expect(wrapper.find(".chat-hint").text()).toContain("审查结论的证据强度");
+    expect(wrapper.find(".chat-hint").text()).toContain("分三阶段");
   });
 
   it("keeps the course Q&A panel for real courses", () => {
     const wrapper = mountPanel();
     expect(wrapper.find(".chat-title").text()).toBe("课程问答");
     expect(wrapper.find(".ctx-toggle").exists()).toBe(true);
+  });
+
+  it("tracks the guided stage from the user's stage triggers", async () => {
+    const wrapper = mountPanel({ paper: true });
+    const store = useChatStore();
+    // A fresh paper session starts at stage one.
+    expect(wrapper.get('[data-role="paper-stage"]').text()).toBe("阶段1");
+    store.messages.push({ role: "user", text: "这篇论文讲了什么？" });
+    store.messages.push({ role: "assistant", text: "宏观解读…你可以回复「进入阶段二」继续。" });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get('[data-role="paper-stage"]').text()).toBe("阶段1");
+    store.messages.push({ role: "user", text: "进入阶段二" });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get('[data-role="paper-stage"]').text()).toBe("阶段2");
+    store.messages.push({ role: "user", text: "进入阶段三" });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get('[data-role="paper-stage"]').text()).toBe("阶段3");
+    // Assistant quotes of the trigger text must not advance the stage.
+    store.messages.push({ role: "assistant", text: "现在进入阶段二" });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get('[data-role="paper-stage"]').text()).toBe("阶段3");
+    wrapper.unmount();
+  });
+
+  it("does not show the stage chip for regular courses", async () => {
+    const wrapper = mountPanel();
+    const store = useChatStore();
+    store.messages.push({ role: "user", text: "进入阶段三" });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[data-role="paper-stage"]').exists()).toBe(false);
+    wrapper.unmount();
   });
 
   it("renders a textarea and a send button", () => {

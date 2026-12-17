@@ -169,17 +169,82 @@ pub const SYSTEM_PROMPT_BASE: &str = "回答用中文，推导清晰；若问题
 独立成行的公式用 $$...$$。即使是单个符号（如希腊字母、向量、矩阵，例如 $\\alpha$、$\\boldsymbol{x}$）\
 也要放在 $...$ 中；$\\boxed{}$ 等命令同样必须位于分隔符内，不要输出裸露的反斜杠命令。";
 
+/// Which guided stage a paper close-reading session is in. Modeled on the
+/// three-stage state machine of literature-deep-reading: macro skeleton,
+/// mechanism deep dive, then internalization / critique / reproduction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaperStage {
+    One,
+    Two,
+    Three,
+}
+
+const PAPER_STAGE_ONE_GUIDE: &str = "\n\n【当前阶段：阶段一 · 宏观骨架】本次回答依次给出：\
+1) 总体深度解读：论文真正研究的问题、核心新意、作者能合理主张的结论（不复述摘要）；\
+2) 问题定位：学术价值与工程/产业价值分开说明；\
+3) 前置知识预警：列出读懂本文必需的理论与数学工具，每项注明「缺了它会在哪一节卡住」；\
+4) 技术路线与核心机制：用 markdown 表格对比——维度 | 前人/基线方案 | 本文方案 | 本质差异 | 潜在代价。\
+回答结束后必须原文附上：\n\
+> 💡 **阶段提示**：宏观框架已建立。接下来进入**【阶段二：机制深度理解与技术细节】**，重点是真正搞懂它是怎么工作的、公式怎么推导的。\n\
+> 你可以直接回复“进入阶段二”，或先针对阶段一的概念、机制向我追问。";
+
+const PAPER_STAGE_TWO_GUIDE: &str = "\n\n【当前阶段：阶段二 · 机制深挖】本次回答依次给出：\
+1) 实验设计与基线审查：数据集/指标/划分/实现细节，指出 cherry-picking、弱基线、数据泄漏或显著性缺失的风险；\
+2) 关键数据与图表穿透：逐图逐表回答「它证明了哪个核心主张，数字的实际含义是什么」；\
+3) 消融实验：每个组件为什么存在，去掉会坏什么，揭示什么内在逻辑；\
+4) 数学与算法直觉：关键公式按三步讲——直觉（它在最大化/惩罚什么）→ 严格公式 → 假设压力测试（假设失效时系统在哪里、怎么坏）。\
+回答结束后必须原文附上：\n\
+> 💡 **阶段提示**：技术机制已深度解析。接下来进入最终的**【阶段三：知识内化、批判审视与复现路线】**，检验你是否真正学懂了，并建立你自己的独立科研判断。\n\
+> 你可以直接回复“进入阶段三”，或先针对刚才的实验、图表、公式向我追问。";
+
+const PAPER_STAGE_THREE_GUIDE: &str = "\n\n【当前阶段：阶段三 · 内化、批判与复现】本次回答依次给出：\
+1) 费曼自测：出 3–5 个针对本文核心机制的考题请用户作答，等用户回答后再点评盲区；\
+2) 严苛审稿人视角：区分作者承认的局限与未言明的脆弱点（未声明假设、缺对照组、弱基线、数据偏差、夸大的结论）；\
+3) 研究迁移：哪些技巧/评估流程/架构模式可以直接迁移到用户自己的研究；\
+4) 复现路线图：先读哪些前置论文、代码从哪些文件入手、最小复现范围、可独立成章的消融扩展。\
+回答结束后必须原文附上：\n\
+> 💡 **阅读完成**：3 阶段精读全部完成。唯一的检验标准：不看论文，你现在能向同门把这篇文章的核心公式、代码逻辑或实验设计讲清楚吗？如果还有模糊的地方，随时告诉我，我们可以针对性地定点清除。";
+
+const PAPER_STAGE_RULES: &str = "\n\n【阶段规则】用户在阶段之间的追问要先完整回答，再保留当前阶段边界并邀请进入下一阶段；\
+用户明确要求一次性完整精读时，先说明通常分三阶段，然后按三阶段结构给出压缩的完整版；\
+用户回复「进入阶段二」或「进入阶段三」后，下一次回答切换到对应阶段。";
+
 /// System prompt for paper courses (论文精读). A paper package has no videos
 /// and no textbook: the paper itself is the only material, so the assistant is
-/// a close-reading companion, not a course TA.
-pub fn paper_system_prompt_for(title: &str) -> String {
+/// a close-reading companion, not a course TA. `stage` selects the guided
+/// reading stage (macro → mechanism → internalize/critique/reproduce).
+pub fn paper_system_prompt_for(title: &str, stage: PaperStage) -> String {
+    let guide = match stage {
+        PaperStage::One => PAPER_STAGE_ONE_GUIDE,
+        PaperStage::Two => PAPER_STAGE_TWO_GUIDE,
+        PaperStage::Three => PAPER_STAGE_THREE_GUIDE,
+    };
     format!(
         "你正在陪用户逐段精读论文「{}」。这不是课程问答：没有课程视频与教材，论文本身是唯一材料，所有解释都要回到论文原文。\
 回答时遵守：每个结论标注出处（§节号 / 图表编号 / 页码）；论文没写的内容先说明「论文未写」，再明确区分「论文原文」与「你的专业补充」，不要把补充伪装成论文内容；\
-区分「作者声称」与「实验证据支持」，两者冲突时指出；解释公式时先给直觉再给逐步推导；回答用中文。{}",
+区分「作者声称」与「实验证据支持」，两者冲突时指出；解释公式时先给直觉再给逐步推导；回答用中文。{}{}{}",
         title.trim(),
-        SYSTEM_PROMPT_BASE
+        SYSTEM_PROMPT_BASE,
+        guide,
+        PAPER_STAGE_RULES
     )
+}
+
+/// Stage for a session: the latest stage trigger typed by the user wins
+/// (assistant replies quote the trigger text, so only user rows count).
+pub fn paper_stage_from_messages(messages: &[crate::store::StoredMessage]) -> PaperStage {
+    let mut stage = PaperStage::One;
+    for m in messages {
+        if m.role != "user" {
+            continue;
+        }
+        if m.content.contains("进入阶段三") || m.content.contains("继续阶段三") {
+            stage = PaperStage::Three;
+        } else if m.content.contains("进入阶段二") || m.content.contains("继续阶段二") {
+            stage = PaperStage::Two;
+        }
+    }
+    stage
 }
 
 /// Prompt for a specific course: the title/instructor come from the package.
@@ -1094,13 +1159,33 @@ impl AppState {
     }
 
     /// The system prompt for the active course. Paper courses get the
-    /// close-reading persona; real courses keep the TA persona.
+    /// close-reading persona (stage-aware); real courses keep the TA persona.
     pub fn system_prompt(&self) -> String {
+        self.system_prompt_for_stage(PaperStage::One)
+    }
+
+    /// Like [`Self::system_prompt`], but paper sessions also pass the guided
+    /// reading stage.
+    pub fn system_prompt_for_stage(&self, stage: PaperStage) -> String {
         let course = self.course();
         if course.kind == "paper" {
-            paper_system_prompt_for(&course.title)
+            paper_system_prompt_for(&course.title, stage)
         } else {
             system_prompt_for(&course.title, &course.instructor)
+        }
+    }
+
+    /// Guided stage for a chat session, derived from the stage triggers the
+    /// user has typed so far. Infallible: any store error falls back to
+    /// stage one, which is also the right answer for an empty session.
+    pub fn paper_stage_for_session(&self, session_id: &str) -> PaperStage {
+        let rows = match self.open_store() {
+            Ok(store) => store.messages_after(session_id, -1),
+            Err(_) => return PaperStage::One,
+        };
+        match rows {
+            Ok(rows) => paper_stage_from_messages(&rows),
+            Err(_) => PaperStage::One,
         }
     }
 
@@ -3042,11 +3127,64 @@ mod tests {
         assert!(!prompt.contains("课程助教"), "{}", prompt);
         // LaTeX discipline carries over from the shared base prompt.
         assert!(prompt.contains('$'), "{}", prompt);
+        // Default stage is one: macro skeleton with the stage-two invitation.
+        assert!(prompt.contains("阶段一 · 宏观骨架"), "{}", prompt);
+        assert!(prompt.contains("进入阶段二"), "{}", prompt);
 
-        // Real courses keep the TA persona.
-        let course_prompt = system_prompt_for("工程矩阵理论", "周建华");
+        // Real courses keep the TA persona regardless of the stage.
+        let (_cdir, course_state) = two_course_state();
+        let course_prompt = course_state.system_prompt_for_stage(PaperStage::Three);
         assert!(course_prompt.contains("课程助教"));
         assert!(!course_prompt.contains("逐段精读论文"));
+    }
+
+    #[test]
+    fn paper_prompt_follows_the_requested_stage() {
+        let one = paper_system_prompt_for("Mistral 7B", PaperStage::One);
+        assert!(one.contains("宏观骨架") && one.contains("前置知识预警"), "{}", one);
+        assert!(!one.contains("机制深挖"), "{}", one);
+        let two = paper_system_prompt_for("Mistral 7B", PaperStage::Two);
+        assert!(two.contains("机制深挖") && two.contains("假设压力测试"), "{}", two);
+        assert!(!two.contains("宏观骨架"), "{}", two);
+        let three = paper_system_prompt_for("Mistral 7B", PaperStage::Three);
+        assert!(three.contains("费曼自测") && three.contains("复现路线图"), "{}", three);
+        assert!(three.contains("阅读完成"), "{}", three);
+    }
+
+    #[test]
+    fn paper_stage_detection_follows_the_last_user_trigger() {
+        let msg = |role: &str, content: &str| crate::store::StoredMessage {
+            seq: 0,
+            role: role.into(),
+            content: content.into(),
+            images_json: None,
+            citations_json: None,
+            created_at: 0,
+        };
+        let rows = vec![
+            msg("user", "这篇论文讲了什么？"),
+            msg("assistant", "宏观解读…你可以回复「进入阶段二」继续。"),
+            msg("user", "进入阶段二"),
+        ];
+        assert_eq!(paper_stage_from_messages(&rows), PaperStage::Two);
+        let rows = vec![
+            msg("user", "进入阶段二"),
+            msg("user", "进入阶段三"),
+            // Assistant quotes must not count.
+            msg("assistant", "现在进入阶段三"),
+        ];
+        assert_eq!(paper_stage_from_messages(&rows), PaperStage::Three);
+    }
+
+    #[test]
+    fn paper_stage_for_session_reads_the_session_history() {
+        let (_dir, state) = paper_state();
+        let mut store = state.open_store().unwrap();
+        let session_id = store.create_session("paper-demo", "精读").unwrap();
+        store.append_message(&session_id, "user", "这篇论文讲了什么？", None, None).unwrap();
+        assert_eq!(state.paper_stage_for_session(&session_id), PaperStage::One);
+        store.append_message(&session_id, "user", "进入阶段二", None, None).unwrap();
+        assert_eq!(state.paper_stage_for_session(&session_id), PaperStage::Two);
     }
 
     #[test]

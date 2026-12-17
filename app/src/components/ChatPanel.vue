@@ -46,6 +46,19 @@ onMounted(() => {
   void chat.restore();
 });
 
+// Guided stage of the paper close-reading, derived from the stage triggers
+// the user typed (mirrors the backend's paper_stage_from_messages).
+const paperStage = computed(() => {
+  if (!props.paper) return 0;
+  let stage = 1;
+  for (const m of chat.messages) {
+    if (m.role !== "user") continue;
+    if (m.text.includes("进入阶段三") || m.text.includes("继续阶段三")) stage = 3;
+    else if (m.text.includes("进入阶段二") || m.text.includes("继续阶段二")) stage = 2;
+  }
+  return stage;
+});
+
 const canSend = computed(
   () => draft.value.trim().length > 0 && !chat.streaming,
 );
@@ -90,6 +103,12 @@ watch(
   <div class="chat-panel">
     <div class="chat-head">
       <span class="chat-title">{{ props.paper ? "论文精读" : "课程问答" }}</span>
+      <span
+        v-if="paperStage"
+        class="stage-chip"
+        :data-stage="paperStage"
+        data-role="paper-stage"
+      >阶段{{ paperStage }}</span>
       <label
         v-if="!props.paper"
         class="ctx-toggle"
@@ -131,7 +150,7 @@ watch(
     <div ref="listRef" class="chat-messages" data-role="messages">
       <div v-if="!chat.messages.length" class="chat-hint">
         <template v-if="props.paper">
-          针对当前论文提问：解释公式与推导、拆解实验设计、审查结论的证据强度。回答会标注出处；论文没写的内容会明确说明。可以在 PDF 上「框选截图」把公式或段落附在问题里。
+          论文精读分三阶段：先发任意问题会得到宏观解读（阶段一）；回复「进入阶段二」深入机制、公式与实验，「进入阶段三」进入费曼自测、批判审视与复现路线。阶段之间的追问随时可以，回答会标注出处；可以在 PDF 上「框选截图」把公式或段落附在问题里。
         </template>
         <template v-else-if="(indexStore.index?.episodes.length ?? 0) > 0 || !indexStore.loaded">
           暂停视频后在这里提问。问题会自动附带当前播放位置前后约 2 分钟的讲课转写作为上下文。也可以在 PDF 上「框选截图」把题图附在问题里。
@@ -286,6 +305,17 @@ watch(
 .chat-title {
   font-weight: 600;
   color: var(--text);
+}
+.stage-chip {
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--muted);
+}
+.stage-chip[data-stage="3"] {
+  color: #8a6d1a;
+  border-color: #d8c37a;
 }
 .ctx-toggle {
   display: flex;
