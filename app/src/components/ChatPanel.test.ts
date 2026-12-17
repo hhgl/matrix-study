@@ -117,6 +117,19 @@ describe("ChatPanel", () => {
     wrapper.unmount();
   });
 
+  it("exposes a configurable bold color and persists the choice", async () => {
+    const wrapper = mountPanel({ paper: true });
+    const root = wrapper.get(".chat-panel").element as HTMLElement;
+    const DEFAULT = "#1a6fd4";
+    expect(root.style.getPropertyValue("--md-strong-color")).toBe(DEFAULT);
+    const picker = wrapper.get('[data-role="strong-color"]');
+    expect((picker.element as HTMLInputElement).value).toBe(DEFAULT);
+    await picker.setValue("#aa2222");
+    expect(root.style.getPropertyValue("--md-strong-color")).toBe("#aa2222");
+    expect(localStorage.getItem("matrixstudy.md-strong-color")).toBe("#aa2222");
+    wrapper.unmount();
+  });
+
   it("renders a textarea and a send button", () => {
     const wrapper = mountPanel();
     expect(wrapper.find("textarea").exists()).toBe(true);

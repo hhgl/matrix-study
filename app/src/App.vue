@@ -2543,6 +2543,8 @@ async function reloadLlm() {
   --fg-dim: #4a5560;
   --muted: var(--fg-dim);
   --accent: #245a90;
+  /* Bold text inside chat answers; overridden per panel by the header color picker. */
+  --md-strong-color: #1a6fd4;
   --accent-soft: #edf4fb;
   --on-accent: #fff;
   --warning: #80530f;

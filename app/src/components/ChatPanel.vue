@@ -80,6 +80,16 @@ function askFollowup(q: string) {
   void chat.send(q);
 }
 
+// Color of bold text in assistant answers, user-configurable (persisted).
+// A CSS custom property on the panel root keeps the choice out of JS-heavy
+// rendering; KaTeX, tables and citations inherit nothing from it.
+const STRONG_COLOR_KEY = "matrixstudy.md-strong-color";
+const strongColor = ref(localStorage.getItem(STRONG_COLOR_KEY) ?? "#1a6fd4");
+function onStrongColor(e: Event) {
+  strongColor.value = (e.target as HTMLInputElement).value;
+  localStorage.setItem(STRONG_COLOR_KEY, strongColor.value);
+}
+
 const canSend = computed(
   () => draft.value.trim().length > 0 && !chat.streaming,
 );
@@ -130,7 +140,7 @@ watch(followups, async () => {
 </script>
 
 <template>
-  <div class="chat-panel">
+  <div class="chat-panel" :style="{ '--md-strong-color': strongColor }">
     <div class="chat-head">
       <span class="chat-title">{{ props.paper ? "论文精读" : "课程问答" }}</span>
       <span
@@ -156,6 +166,14 @@ watch(followups, async () => {
         清空
       </button>
       <span class="head-spacer" />
+      <input
+        type="color"
+        class="strong-color"
+        data-role="strong-color"
+        title="粗体文字颜色"
+        :value="strongColor"
+        @input="onStrongColor"
+      >
       <slot name="header-actions" />
       <button
         type="button"
@@ -490,6 +508,18 @@ watch(followups, async () => {
 .bubble.assistant .text.md :deep(a) {
   color: var(--accent);
   text-decoration: underline;
+}
+.bubble.assistant .text.md :deep(strong) {
+  color: var(--md-strong-color, #1a6fd4);
+}
+.strong-color {
+  width: 22px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
 }
 .bubble.assistant .text.md :deep(code) {
   font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
