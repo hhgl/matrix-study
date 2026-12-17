@@ -118,6 +118,15 @@ watch(
     if (listRef.value) listRef.value.scrollTop = listRef.value.scrollHeight;
   },
 );
+
+// The follow-up chips are inserted only after streaming ends, so the stream
+// watcher above has already pinned the scroll; watch them separately or the
+// container leaves them clipped below the fold.
+watch(followups, async () => {
+  if (!followups.value.length) return;
+  await nextTick();
+  if (listRef.value) listRef.value.scrollTop = listRef.value.scrollHeight;
+});
 </script>
 
 <template>

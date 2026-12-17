@@ -88,6 +88,17 @@ describe("ChatPanel", () => {
     expect(wrapper.get('[data-role="md-text"]').element.innerHTML).not.toContain("【推荐问题】");
     await chips[1].trigger("click");
     expect(sendSpy).toHaveBeenCalledWith("训练数据是怎么选的？");
+    // Chips appearing after streaming must scroll the list to reveal them.
+    // jsdom has no layout, so stub scrollHeight and assert the assignment.
+    const list = wrapper.get('[data-role="messages"]').element as HTMLElement;
+    Object.defineProperty(list, "scrollHeight", { value: 500, configurable: true });
+    store.messages.push({
+      role: "assistant",
+      text: "第二答\n\n【推荐问题】\n1. 新的追问",
+    });
+    await wrapper.vm.$nextTick();
+    await wrapper.vm.$nextTick();
+    expect(list.scrollTop).toBe(500);
     wrapper.unmount();
   });
 
