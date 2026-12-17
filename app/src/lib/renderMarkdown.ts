@@ -9,8 +9,34 @@ import MarkdownIt from "markdown-it";
 // function. The `* as` form yields a Module namespace which markdown-it's
 // `use()` rejects, so we import the default and pass it through.
 import mdKatex from "markdown-it-katex";
+import mdCjkFriendly from "markdown-it-cjk-friendly";
 import "katex/dist/katex.min.css";
 import { autoWrapMath } from "./autoWrapMath";
+
+/**
+ * Models frequently ignore the "$...$ only" instruction and emit the other
+ * standard LaTeX delimiters \(...\) / \[...\], which markdown-it-katex cannot
+ * parse (they render as raw text — and worse, autoWrapMath then treats `\(`
+ * as a bare command and partially wraps fragments, mangling tables). Convert
+ * paired delimiters to dollars up front; code spans are left untouched. An
+ * unpaired opener (mid-stream) stays verbatim until its closer arrives.
+ */
+function normalizeMathDelimiters(src: string): string {
+  const masks: string[] = [];
+  const masked = src
+    .replace(/```[\s\S]*?```/g, (m) => {
+      masks.push(m);
+      return `\u0000CODE${masks.length - 1}\u0000`;
+    })
+    .replace(/`[^`\n]*`/g, (m) => {
+      masks.push(m);
+      return `\u0000CODE${masks.length - 1}\u0000`;
+    });
+  const out = masked
+    .replace(/\\\(([\s\S]*?)\\\)/g, (_m, inner: string) => `$${inner}$`)
+    .replace(/\\\[([\s\S]*?)\\\]/g, (_m, inner: string) => `$$${inner}$$`);
+  return out.replace(/\u0000CODE(\d+)\u0000/g, (_m, i: string) => masks[Number(i)]);
+}
 
 const md = new MarkdownIt({
   html: false, // escape raw HTML; the LLM output is not trusted
@@ -20,6 +46,9 @@ const md = new MarkdownIt({
 });
 
 md.use(mdKatex);
+// CommonMark's emphasis flanking rules leave `**` literal when it sits next
+// to CJK punctuation (e.g. 进入**【阶段三】**) — the plugin fixes exactly that.
+md.use(mdCjkFriendly);
 
 export function renderMarkdown(src: string): string {
   if (!src) return "";
@@ -27,5 +56,5 @@ export function renderMarkdown(src: string): string {
   // markdown runs, otherwise it shows as raw text (and markdown's text
   // escaping mangles the backslashes). Already-delimited math/code is left
   // untouched by autoWrapMath.
-  return md.render(autoWrapMath(src));
+  return md.render(autoWrapMath(normalizeMathDelimiters(src)));
 }

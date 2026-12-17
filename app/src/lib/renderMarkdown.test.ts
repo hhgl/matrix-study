@@ -6,6 +6,30 @@ import { renderMarkdown } from "./renderMarkdown";
 // streaming reply from the LLM, which we treat as Markdown with KaTeX math.
 
 describe("renderMarkdown", () => {
+  it("renders bold next to CJK punctuation (CommonMark flanking fix)", () => {
+    const html = renderMarkdown("进入**【阶段三：证据审视】**——核对。");
+    expect(html).toContain("<strong>【阶段三：证据审视】</strong>");
+    expect(html).not.toContain("**");
+  });
+
+  it("converts \\(...\\) and \\[...\\] delimiters to dollar math", () => {
+    const html = renderMarkdown("梯度是 \\(\\nabla_\\theta J\\)，块公式 \\[E=mc^2\\] 结束。");
+    expect(html).toContain('class="katex"');
+    expect(html).not.toContain("\\(");
+    expect(html).not.toContain("\\[");
+  });
+
+  it("leaves \\(...\\) inside code spans untouched", () => {
+    const html = renderMarkdown("写法 `\\(x+1\\)` 保持原样。");
+    expect(html).toContain("<code>\\(x+1\\)</code>");
+    expect(html).not.toContain('class="katex"');
+  });
+
+  it("keeps an unpaired \\ opener verbatim mid-stream", () => {
+    const html = renderMarkdown("梯度 \\(\\nabla_\\theta 还没写完");
+    expect(html).toContain("还没写完");
+  });
+
   it("returns an empty string for empty input", () => {
     expect(renderMarkdown("")).toBe("");
   });
