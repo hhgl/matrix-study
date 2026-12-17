@@ -11,6 +11,7 @@ import MarkdownIt from "markdown-it";
 import mdKatex from "markdown-it-katex";
 import mdCjkFriendly from "markdown-it-cjk-friendly";
 import "katex/dist/katex.min.css";
+import katex from "katex";
 import { autoWrapMath } from "./autoWrapMath";
 
 /**
@@ -57,4 +58,31 @@ export function renderMarkdown(src: string): string {
   // escaping mangles the backslashes). Already-delimited math/code is left
   // untouched by autoWrapMath.
   return md.render(autoWrapMath(normalizeMathDelimiters(src)));
+}
+
+// Plain-text surfaces that must still show math (followup-question chips get
+// the model's `\(theta\)`-style lines verbatim). Normalizes the delimiters,
+// renders $...$ / $$...$$ spans with KaTeX, and HTML-escapes everything else.
+export function renderMathText(text: string): string {
+  const normalized = normalizeMathDelimiters(text);
+  const pattern = /\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$/g;
+  let out = "";
+  let cursor = 0;
+  for (const match of normalized.matchAll(pattern)) {
+    out += escapeHtml(normalized.slice(cursor, match.index));
+    const display = match[1] !== undefined;
+    const tex = (match[1] ?? match[2] ?? "").trim();
+    out += katex.renderToString(tex, { throwOnError: false, displayMode: display });
+    cursor = match.index + match[0].length;
+  }
+  out += escapeHtml(normalized.slice(cursor));
+  return out;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }

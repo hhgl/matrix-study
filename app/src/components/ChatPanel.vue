@@ -6,7 +6,7 @@
 import { ref, computed, onMounted, nextTick, watch } from "vue";
 import { useChatStore } from "../stores/chat";
 import { useIndexStore } from "../stores/index";
-import { renderMarkdown } from "../lib/renderMarkdown";
+import { renderMarkdown, renderMathText } from "../lib/renderMarkdown";
 import { splitFollowups } from "../lib/followupQuestions";
 import { formatClock } from "../lib/formatClock";
 import { saveChatNote } from "../api";
@@ -336,7 +336,7 @@ watch(followups, async () => {
           data-role="followup"
           @click="askFollowup(q)"
         >
-          <span class="followup-text">{{ q }}</span>
+          <span class="followup-text" v-html="renderMathText(q)" />
           <span class="followup-icon" aria-hidden="true">↵</span>
         </button>
       </div>

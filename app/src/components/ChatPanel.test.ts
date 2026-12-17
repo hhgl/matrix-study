@@ -412,3 +412,18 @@ describe("ChatPanel save-as-note", () => {
     expect(wrapper.get('[data-role="save-note"]').text()).toBe("保存为笔记");
   });
 });
+
+describe("ChatPanel followup chips math", () => {
+  it("renders \\(theta\\)-style math inside followup chips", async () => {
+    pinia = createPinia();
+    setActivePinia(pinia);
+    const wrapper = mountPanel({ paper: true });
+    await flushPromises();
+    const store = useChatStore();
+    store.messages.push({ role: "assistant", text: "正文。【推荐问题】\n- 控制器参数 \\(\\theta\\) 是什么？" });
+    await wrapper.vm.$nextTick();
+    const chip = wrapper.get('[data-role="followup"]');
+    expect(chip.html()).toContain("katex");
+    expect(chip.text()).not.toContain("\\(\\theta\\)");
+  });
+});

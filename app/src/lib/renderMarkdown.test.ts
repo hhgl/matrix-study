@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { renderMarkdown } from "./renderMarkdown";
+import { renderMarkdown, renderMathText } from "./renderMarkdown";
 
 // Markdown rendering shared by the chat panel. The chat panel renders only
 // (a) the user's question — always shown verbatim — and (b) the assistant's
@@ -94,5 +94,19 @@ describe("renderMarkdown", () => {
     // The only place \boldsymbol may appear is inside the hidden annotation;
     // there must be no raw paragraph text starting with the command.
     expect(html).not.toMatch(/<p>\\boldsymbol/);
+  });
+});
+
+describe("renderMathText", () => {
+  it("converts \\(theta\\)-style chips into KaTeX and escapes the rest", () => {
+    const html = renderMathText("控制器参数 \\(\\theta\\) 与 <b>标记</b>");
+    expect(html).toContain("katex");
+    expect(html).toContain("&lt;b&gt;标记&lt;/b&gt;");
+    expect(html).not.toContain("\\(\\theta\\)");
+  });
+
+  it("leaves an unpaired dollar sign as plain text", () => {
+    expect(renderMathText("价格 $5 起")).not.toContain("katex");
+    expect(renderMathText("价格 $5 起")).toContain("$5");
   });
 });
