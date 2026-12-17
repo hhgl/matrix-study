@@ -4,15 +4,18 @@ import { feedbackKey, loadFeedback, saveFeedback, toggleFeedback, type FeedbackM
 import {
   askResearch, cancelResearch, deleteAgentMemory, listAgentMemories, listNotebookLmNotebooks, loginNotebookLm, loadPaperNotebooks,
   loadResearchHistory, onResearchProgress, saveResearchNote,
-  type AgentMemory, type AgentStep, type Course, type ResearchConversation, type ResearchMode, type ResearchProgress,
-  type ResearchRequest, type ResearchTurn,
+  type AgentMemory, type AgentStep, type Course, type PaperNotebook, type ResearchConversation, type ResearchMode,
+  type ResearchProgress, type ResearchRequest, type ResearchTurn,
 } from "../api";
 import { renderMarkdown } from "../lib/renderMarkdown";
 import ModelPicker from "./ModelPicker.vue";
 import SkillPicker from "./SkillPicker.vue";
 
-const props = defineProps<{ courses: Course[] }>();
-const emit = defineEmits<{ "open-source": [id: string, page?: number, section?: string] }>();
+const props = defineProps<{ courses: Course[]; paperGroups?: { id: string; name: string; paperIds: string[] }[] }>();
+const emit = defineEmits<{
+  "open-source": [id: string, page?: number, section?: string];
+  "open-topic": [notebookId: string];
+}>();
 const key = "matrixstudy.research-history.v1";
 const history = ref<ResearchConversation[]>([]);
 const selected = ref("");
@@ -117,6 +120,9 @@ const stepLabels: Record<string, string> = { skill: "技能", tool: "工具", co
 const liveSteps = ref<AgentStep[]>([]);
 const running = ref<ResearchRequest>();
 let unlistenProgress: (() => void) | undefined;
+const activeGroupId = ref("");
+const notebooks = ref<PaperNotebook[]>([]);
+const studioOpen = ref(true);
 const feedback = ref<FeedbackMap>(loadFeedback());
 const copiedId = ref("");
 const optionsOpen = ref(true);
@@ -211,6 +217,14 @@ async function removeMemory(memory: AgentMemory) {
 const composer = ref<HTMLTextAreaElement>();
 const lastTurn = ref<HTMLElement>();
 const documents = computed(() => props.courses.filter(({ kind }) => kind === "paper" || kind === "spec"));
+const paperGroups = computed(() => props.paperGroups ?? []);
+/// NotebookLM-style source panel: one library (paper group) open at a time.
+const libraryDocs = computed(() => {
+  const group = props.paperGroups?.find(({ id }) => id === activeGroupId.value);
+  if (!group) return documents.value;
+  const ids = new Set(group.paperIds);
+  return documents.value.filter(({ id }) => ids.has(id));
+});
 const matching = computed(() => documents.value.filter(({ title }) =>
   title.toLowerCase().includes(sourceSearch.value.trim().toLowerCase())));
 const active = computed(() => history.value.find(({ id }) => id === selected.value));
@@ -226,9 +240,18 @@ async function restoreHistory() {
     storageError.value = `无法恢复研究对话：${String(cause)}`;
   }
 }
+async function loadNotebooks() {
+  try {
+    notebooks.value = await loadPaperNotebooks<PaperNotebook>();
+  } catch {
+    // Studio notes are best-effort; the save flow reports real errors.
+  }
+}
+
 onMounted(async () => {
   restoreBinding();
   void restoreHistory();
+  void loadNotebooks();
   unlistenProgress = await onResearchProgress((progress: ResearchProgress) => {
     const current = running.value;
     if (!current || progress.conversationId !== current.conversationId || progress.requestId !== current.requestId) return;
@@ -297,6 +320,7 @@ async function editNote(conversation: ResearchConversation, turn: ResearchTurn) 
     if (version === draftVersion) error.value = String(cause);
   } finally {
     noteBusy.value = false;
+    void loadNotebooks();
   }
 }
 
@@ -315,6 +339,7 @@ async function submitNote() {
     if (noteDraft.value === note) error.value = String(cause);
   } finally {
     noteBusy.value = false;
+    void loadNotebooks();
   }
 }
 
@@ -323,6 +348,18 @@ function toggleSource(id: string) {
     ? sourceIds.value.filter((source) => source !== id)
     : [...sourceIds.value, id].slice(0, 8);
   if (sourceIds.value.length <= 8) scopeNotice.value = "";
+}
+
+/// 全选 fills the scope with this library's documents (backend caps at 8).
+function toggleAllSources() {
+  const allChecked = sourceIds.value.length > 0
+    && libraryDocs.value.every(item => sourceIds.value.includes(item.id));
+  if (allChecked) {
+    sourceIds.value = [];
+  } else {
+    sourceIds.value = libraryDocs.value.slice(0, 8).map(({ id }) => id);
+  }
+  scopeNotice.value = "";
 }
 
 function onQuestionInput() {
@@ -447,6 +484,22 @@ const availablePrompts = computed(() => {
   return prompts;
 });
 
+const followUps = computed(() => availablePrompts.value.slice(0, 2));
+const studioCards = [
+  { label: "报告", icon: "📄", mode: "closeReading" as ResearchMode,
+    text: "请基于所选文献写一份结构化研究报告：研究问题、方法、关键证据与结论、局限与后续方向，并标注来源编号。" },
+  { label: "思维导图", icon: "🗺️", mode: "closeReading" as ResearchMode,
+    text: "请把所选文献的核心内容整理成思维导图式层级大纲：问题、方法、结果、局限，每层给出简短说明。" },
+  { label: "闪卡", icon: "🃏", mode: "closeReading" as ResearchMode,
+    text: "请从所选文献提炼 8–10 张闪卡：正面为概念或问题，背面为基于原文的简要回答，并标注来源编号。" },
+  { label: "测验", icon: "❓", mode: "claimCheck" as ResearchMode,
+    text: "请基于所选文献出 5 道自测题（含参考答案与依据出处），用于检验我对论文的理解。" },
+];
+const studioNotes = computed(() => notebooks.value
+  .flatMap(notebook => notebook.notes.map(note => ({ notebook, note })))
+  .slice(-8)
+  .reverse());
+
 function retryQuestion(turn: ResearchTurn) {
   if (turn.sourceIds) sourceIds.value = [...turn.sourceIds];
   mode.value = turn.mode ?? "general";
@@ -460,11 +513,48 @@ function choosePrompt(prompt: typeof prompts[number]) {
   if (!question.value.trim()) question.value = prompt.text;
   composer.value?.focus();
 }
+
+/// Follow-up chips and Studio cards send right away, like NotebookLM.
+function sendPrompt(prompt: { text: string; mode: ResearchMode }) {
+  if (busy.value) return;
+  mode.value = prompt.mode;
+  question.value = prompt.text;
+  void send();
+}
 </script>
 
 <template>
   <main class="research-page" aria-labelledby="research-title">
-    <aside class="history" aria-label="研究对话历史">
+    <aside class="history sources-panel" aria-label="来源与对话">
+      <p class="panel-title">来源</p>
+      <select v-model="activeGroupId" class="library-select" aria-label="选择文献库" data-role="library-select">
+        <option value="">全部文献</option>
+        <option v-for="group in paperGroups" :key="group.id" :value="group.id">{{ group.name }}</option>
+      </select>
+      <div class="sources-actions">
+        <button type="button" data-action="add-source" :disabled="busy"
+          @click="sourcesOpen = !sourcesOpen; sourceSearch = ''">＋ 添加来源</button>
+        <label class="source-all" data-role="source-all">
+          <input type="checkbox" :checked="sourceIds.length > 0
+            && libraryDocs.every(item => sourceIds.includes(item.id))"
+            :disabled="busy || sourceIds.length >= 8 && libraryDocs.some(item => !sourceIds.includes(item.id))"
+            @change="toggleAllSources" /> 全选
+        </label>
+      </div>
+      <ul class="source-list" data-role="source-list">
+        <li v-for="item in libraryDocs" :key="item.id">
+          <label :title="item.title">
+            <input type="checkbox" :checked="sourceIds.includes(item.id)"
+              :data-source-check="item.id"
+              :disabled="busy || sourceIds.length >= 8 && !sourceIds.includes(item.id)"
+              @change="toggleSource(item.id)" />
+            <span class="source-glyph" aria-hidden="true">{{ item.kind === "spec" ? "📘" : "📄" }}</span>
+            <span class="source-name">{{ item.title }}</span>
+          </label>
+        </li>
+      </ul>
+      <p v-if="!libraryDocs.length" class="scope">这个库还没有文献。点击「添加来源」或去论文页导入。</p>
+      <p class="panel-title">对话</p>
       <button class="new" type="button" :disabled="busy" @click="switchTo()">＋ 新对话</button>
       <nav v-if="history.length" aria-label="历史对话">
         <button v-for="item in history" :key="item.id" type="button" :title="item.title"
@@ -477,6 +567,7 @@ function choosePrompt(prompt: typeof prompts[number]) {
         <h1 id="research-title">研究助手</h1>
         <div class="top-actions">
           <button type="button" :aria-expanded="memoriesOpen" data-role="memory-toggle" @click="toggleMemories">长期记忆</button>
+          <button type="button" :aria-expanded="studioOpen" data-role="studio-toggle" @click="studioOpen = !studioOpen">Studio</button>
           <ModelPicker />
         </div>
       </header>
@@ -595,6 +686,10 @@ function choosePrompt(prompt: typeof prompts[number]) {
             </form>
           </article>
         </template>
+        <div v-if="followUps.length && !busy" class="follow-ups" data-role="follow-ups">
+          <button v-for="prompt in followUps" :key="prompt.label" type="button" data-role="follow-up"
+            @click="sendPrompt(prompt)"><span class="enter" aria-hidden="true">↵</span>{{ prompt.label }}</button>
+        </div>
         <div class="jump-row">
           <button v-if="showJump" type="button" class="jump-latest" data-action="jump-latest"
             aria-label="回到最新回答" @click="jumpLatest">↓</button>
@@ -686,12 +781,41 @@ function choosePrompt(prompt: typeof prompts[number]) {
         </div>
       </div>
     </section>
+    <aside v-if="studioOpen" class="studio" data-role="studio" aria-label="Studio 产出">
+      <p class="panel-title">Studio</p>
+      <div class="studio-cards">
+        <button v-for="card in studioCards" :key="card.label" type="button" data-role="studio-card"
+          :title="card.text" :disabled="busy" @click="sendPrompt(card)">
+          <span class="card-icon" aria-hidden="true">{{ card.icon }}</span>{{ card.label }}
+        </button>
+      </div>
+      <p class="panel-title">已保存的笔记</p>
+      <ul class="studio-notes" data-role="studio-notes">
+        <li v-for="{ notebook, note } in studioNotes" :key="note.id" data-role="studio-note">
+          <button type="button" :title="note.text" @click="emit('open-topic', notebook.id)">
+            <strong>{{ note.title || "未命名笔记" }}</strong>
+            <span class="scope">{{ notebook.sources.length }} 个来源 · {{ notebook.title }}</span>
+          </button>
+        </li>
+      </ul>
+      <p v-if="!studioNotes.length" class="scope">还没有笔记。回答下方的「保存到专题」会出现在这里。</p>
+    </aside>
   </main>
 </template>
 
 <style scoped>
-.research-page { display: grid; grid-template-columns: minmax(145px, 220px) minmax(0, 1fr); flex: 1; min-width: 0; min-height: 0; background: var(--panel); color: var(--fg); }
-.history { padding: 18px 12px; overflow: auto; background: var(--panel); border-right: 1px solid var(--line); }
+.research-page { display: grid; grid-template-columns: minmax(200px, 250px) minmax(0, 1fr) minmax(215px, 265px); flex: 1; min-width: 0; min-height: 0; background: var(--panel); color: var(--fg); }
+.history { padding: 18px 12px; overflow: auto; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; }
+.panel-title { font-size: 12px; font-weight: 600; color: var(--fg-dim); margin: 4px 0 8px; text-transform: none; }
+.library-select { width: 100%; margin-bottom: 8px; }
+.sources-actions { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.sources-actions button { flex: 1; }
+.source-all { display: flex; gap: 4px; align-items: center; font-size: 13px; color: var(--fg-dim); white-space: nowrap; }
+.source-list { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 2px; max-height: 38vh; overflow: auto; }
+.source-list label { display: flex; gap: 6px; align-items: center; padding: 5px 6px; border-radius: 8px; cursor: pointer; font-size: 13px; }
+.source-list label:hover { background: var(--bg-elev); }
+.source-glyph { flex: none; }
+.source-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .history nav { display: grid; gap: 6px; margin-top: 16px; }
 .history nav button { text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .history nav [aria-current], .new { background: var(--accent-soft); border-color: var(--line); font-weight: 600; }
@@ -758,9 +882,14 @@ article { margin-bottom: 24px; overflow-wrap: anywhere; }
 .citation { padding: 7px 10px; margin-top: 6px; border: 1px solid var(--line); border-radius: 7px; }
 .citation summary { cursor: pointer; }
 blockquote { margin: 10px 0; white-space: pre-wrap; }
+@media (max-width: 1180px) {
+  .research-page { grid-template-columns: minmax(200px, 250px) minmax(0, 1fr); }
+  .studio { position: fixed; top: 0; right: 0; bottom: 0; width: min(300px, 86vw); z-index: 40; box-shadow: -8px 0 24px rgba(0, 0, 0, 0.2); }
+}
 @media (max-width: 620px) {
   .research-page { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .history { max-height: 22vh; border-right: 0; border-bottom: 1px solid var(--line); }
+  .source-list { max-height: 14vh; }
 }
 .turn-status { font-size: 12px; display: flex; gap: 10px; align-items: center; color: var(--fg-dim); }
 .turn-status[data-status="failed"] { color: #b3261e; }
@@ -775,4 +904,14 @@ blockquote { margin: 10px 0; white-space: pre-wrap; }
 .step-kind { display: inline-block; min-width: 26px; margin-right: 4px; color: var(--accent, #7c6ee6); }
 .step-input { margin: 0 4px; }
 .step-summary { display: block; }
+.studio { padding: 18px 12px; overflow: auto; background: var(--panel); border-left: 1px solid var(--line); }
+.studio-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 16px; }
+.studio-cards button { display: flex; gap: 6px; align-items: center; justify-content: flex-start; padding: 9px 10px; border-radius: 10px; font-size: 13px; }
+.card-icon { flex: none; }
+.studio-notes { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.studio-notes button { display: grid; gap: 2px; text-align: left; width: 100%; padding: 8px 10px; border-radius: 10px; }
+.studio-notes .scope { font-size: 12px; }
+.follow-ups { display: flex; gap: 10px; flex-wrap: wrap; margin: 4px auto 26px; width: min(100%, 760px); }
+.follow-ups button { display: flex; gap: 8px; align-items: center; flex: 1; text-align: left; padding: 12px 14px; border-radius: 14px; background: var(--bg-elev); }
+.follow-ups .enter { color: var(--fg-dim); }
 </style>

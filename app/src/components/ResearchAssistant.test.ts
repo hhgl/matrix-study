@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import ResearchAssistant from "./ResearchAssistant.vue";
-import type { AgentStep, Course, ResearchConversation, ResearchProgress, ResearchRequest, SkillCatalog } from "../api";
+import type { AgentStep, Course, PaperNotebook, ResearchConversation, ResearchProgress, ResearchRequest, SkillCatalog } from "../api";
 
 const askMock = vi.fn();
 const cancelMock = vi.fn();
@@ -91,9 +91,9 @@ vi.mock("../api", async (importOriginal) => {
   };
 });
 
-function mountAssistant() {
+function mountAssistant(paperGroups?: { id: string; name: string; paperIds: string[] }[]) {
   return mount(ResearchAssistant, {
-    props: { courses: [PAPER] },
+    props: { courses: [PAPER], paperGroups },
     attachTo: document.body,
   });
 }
@@ -221,6 +221,65 @@ describe("ResearchAssistant skills", () => {
     // toggle down off
     await w.get('[data-action="feedback-down"]').trigger("click");
     expect(w.get('[data-action="feedback-down"]').attributes("aria-pressed")).toBe("false");
+    w.unmount();
+  });
+
+  it("scopes the chat through the NotebookLM-style source checklist", async () => {
+    const w = mountAssistant([{ id: "g1", name: "RAN 论文组", paperIds: ["paper-demo"] }]);
+    await flushPromises();
+    await w.get('[data-role="library-select"]').setValue("g1");
+    expect(w.findAll('[data-role="source-list"] input[type="checkbox"]')).toHaveLength(1);
+    await w.find('[data-source-check="paper-demo"]').setValue(true);
+    await w.get("textarea").setValue("这篇论文的方法？");
+    await w.get("form.composer").trigger("submit.prevent");
+    await flushPromises();
+    const sent = askMock.mock.calls[0][0] as ResearchRequest;
+    expect(sent.sourceIds).toEqual(["paper-demo"]);
+    // 全选 clears then fills the checklist from the open library.
+    await w.find('[data-role="source-all"] input').setValue(true);
+    await w.find('[data-role="source-all"] input').setValue(false);
+    const sent2ask = askMock.mock.calls.length;
+    expect(sent2ask).toBe(1);
+    w.unmount();
+  });
+
+  it("sends follow-up chips and studio cards immediately", async () => {
+    loadHistoryMock.mockResolvedValue([CONVERSATION]);
+    const w = mountAssistant();
+    await flushPromises();
+    await w.get(".history nav button").trigger("click");
+    await flushPromises();
+    const chips = w.findAll('[data-role="follow-up"]');
+    expect(chips.length).toBe(2);
+    await chips[0].trigger("click");
+    await flushPromises();
+    const sent = askMock.mock.calls[0][0] as ResearchRequest;
+    expect(sent.question).toContain("这项研究解决了什么问题");
+    expect(sent.mode).toBe("closeReading");
+    const card = w.get('[data-role="studio-card"]');
+    await card.trigger("click");
+    const sent2 = askMock.mock.calls[1][0] as ResearchRequest;
+    expect(sent2.question).toContain("结构化研究报告");
+    w.unmount();
+  });
+
+  it("lists saved notes in the studio panel", async () => {
+    const notebook: PaperNotebook = {
+      id: "nb-1",
+      title: "世界模型专题",
+      question: "Q",
+      sources: ["paper-demo"],
+      notes: [{ id: "note-1", title: "滑动窗口注意力", text: "…" }],
+    };
+    const { loadPaperNotebooks } = await import("../api");
+    (loadPaperNotebooks as ReturnType<typeof vi.fn>).mockResolvedValue([notebook]);
+    const w = mountAssistant();
+    await flushPromises();
+    const note = w.get('[data-role="studio-note"]');
+    expect(note.text()).toContain("滑动窗口注意力");
+    expect(note.text()).toContain("1 个来源 · 世界模型专题");
+    await note.get("button").trigger("click");
+    expect(w.emitted("open-topic")?.[0]).toEqual(["nb-1"]);
     w.unmount();
   });
 

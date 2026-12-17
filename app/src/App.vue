@@ -192,6 +192,10 @@ function closeDiscovery() {
   discoverNotebookId.value = "";
 }
 
+function openResearchTopic(_notebookId: string) {
+  mainView.value = "topics";
+}
+
 function onNotebookQueued(notebook: PaperNotebook, paperIds: string[]) {
   selectedNotebookId.value = notebook.id;
   notebookUpdate.value = notebook;
@@ -1920,7 +1924,9 @@ async function reloadLlm() {
       v-show="onResearch"
       ref="researchRef"
       :courses="courses.courses"
+      :paper-groups="courses.paperGroups"
       @open-source="openNotebookSource"
+      @open-topic="openResearchTopic"
     />
     <div v-show="!onTopics && !onResearch" class="main">
     <header class="titlebar">
