@@ -7,6 +7,7 @@ import { ref, computed, onMounted, nextTick, watch } from "vue";
 import { useChatStore } from "../stores/chat";
 import { useIndexStore } from "../stores/index";
 import { renderMarkdown } from "../lib/renderMarkdown";
+import { splitFollowups } from "../lib/followupQuestions";
 import { formatClock } from "../lib/formatClock";
 import type { Citation } from "../api";
 
@@ -58,6 +59,26 @@ const paperStage = computed(() => {
   }
   return stage;
 });
+
+// Follow-up questions suggested by the model: shown as chips under the
+// latest answer only (the block is stripped from every bubble body).
+const followups = computed(() => {
+  if (chat.streaming) return [];
+  const msgs = chat.messages;
+  const last = msgs[msgs.length - 1];
+  if (!last || last.role !== "assistant") return [];
+  return splitFollowups(last.text).questions;
+});
+
+function displayText(m: { role: string; text: string }): string {
+  if (m.role !== "assistant") return m.text;
+  return splitFollowups(m.text).body;
+}
+
+function askFollowup(q: string) {
+  if (chat.streaming) return;
+  void chat.send(q);
+}
 
 const canSend = computed(
   () => draft.value.trim().length > 0 && !chat.streaming,
@@ -177,7 +198,7 @@ watch(
           v-else
           class="text md"
           data-role="md-text"
-          v-html="htmlFor(m.text, m)"
+          v-html="htmlFor(displayText(m), m)"
         ></div>
         <div
           v-if="m.role === 'assistant' && m.citations?.length"
@@ -217,6 +238,23 @@ watch(
       </div>
       <div v-if="chat.error" class="bubble error" data-role="error">
         {{ chat.error }}
+      </div>
+      <div
+        v-if="followups.length"
+        class="followups"
+        data-role="followups"
+      >
+        <button
+          v-for="(q, qi) in followups"
+          :key="qi"
+          type="button"
+          class="followup"
+          data-role="followup"
+          @click="askFollowup(q)"
+        >
+          <span class="followup-text">{{ q }}</span>
+          <span class="followup-icon" aria-hidden="true">↵</span>
+        </button>
       </div>
     </div>
 
@@ -316,6 +354,34 @@ watch(
 .stage-chip[data-stage="3"] {
   color: #8a6d1a;
   border-color: #d8c37a;
+}
+.followups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+  margin: 10px 2px 4px;
+}
+.followup {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px 14px;
+  border: none;
+  border-radius: 14px;
+  background: var(--bg-elev);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+}
+.followup:hover {
+  background: var(--bg-hover);
+}
+.followup-icon {
+  font-size: 13px;
+  color: var(--muted);
 }
 .ctx-toggle {
   display: flex;

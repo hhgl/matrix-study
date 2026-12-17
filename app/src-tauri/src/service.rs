@@ -207,7 +207,13 @@ const PAPER_STAGE_THREE_GUIDE: &str = "\n\n【当前阶段：阶段三 · 内化
 
 const PAPER_STAGE_RULES: &str = "\n\n【阶段规则】用户在阶段之间的追问要先完整回答，再保留当前阶段边界并邀请进入下一阶段；\
 用户明确要求一次性完整精读时，先说明通常分三阶段，然后按三阶段结构给出压缩的完整版；\
-用户回复「进入阶段二」或「进入阶段三」后，下一次回答切换到对应阶段。";
+用户回复「进入阶段二」或「进入阶段三」后，下一次回答切换到对应阶段。\
+\n【推荐问题】每轮回答的最末尾（阶段提示之后），另起一段严格按如下格式输出 3 个推测读者接下来最想问的问题（要具体到论文中的对象、数字或章节，不要泛泛而问）：\n\
+【推荐问题】\n\
+1. 第一个推荐问题\n\
+2. 第二个推荐问题\n\
+3. 第三个推荐问题\n\
+推荐问题之后不要再输出任何内容。";
 
 /// System prompt for paper courses (论文精读). A paper package has no videos
 /// and no textbook: the paper itself is the only material, so the assistant is
@@ -3130,6 +3136,8 @@ mod tests {
         // Default stage is one: macro skeleton with the stage-two invitation.
         assert!(prompt.contains("阶段一 · 宏观骨架"), "{}", prompt);
         assert!(prompt.contains("进入阶段二"), "{}", prompt);
+        // Every stage answer ends with model-suggested follow-up questions.
+        assert!(prompt.contains("【推荐问题】"), "{}", prompt);
 
         // Real courses keep the TA persona regardless of the stage.
         let (_cdir, course_state) = two_course_state();

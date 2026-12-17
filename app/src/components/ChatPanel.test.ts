@@ -72,6 +72,40 @@ describe("ChatPanel", () => {
     wrapper.unmount();
   });
 
+  it("renders model-suggested follow-up questions as chips and sends on click", async () => {
+    const wrapper = mountPanel({ paper: true });
+    const store = useChatStore();
+    const sendSpy = vi.spyOn(store, "send").mockResolvedValue(undefined);
+    store.messages.push({
+      role: "assistant",
+      text: "宏观解读……\n\n> 💡 **阶段提示**：回复「进入阶段二」。\n\n【推荐问题】\n1. 展开讲讲滑动窗口注意力\n2. 训练数据是怎么选的？\n3. 和 LLaMA 的成本对比如何",
+    });
+    await wrapper.vm.$nextTick();
+    const chips = wrapper.findAll('[data-role="followup"]');
+    expect(chips.length).toBe(3);
+    expect(chips[0].text()).toContain("滑动窗口注意力");
+    // The raw block is stripped from the bubble body.
+    expect(wrapper.get('[data-role="md-text"]').element.innerHTML).not.toContain("【推荐问题】");
+    await chips[1].trigger("click");
+    expect(sendSpy).toHaveBeenCalledWith("训练数据是怎么选的？");
+    wrapper.unmount();
+  });
+
+  it("hides follow-up chips for older answers and while streaming", async () => {
+    const wrapper = mountPanel({ paper: true });
+    const store = useChatStore();
+    store.messages.push({
+      role: "assistant",
+      text: "第一答\n\n【推荐问题】\n1. 追问一",
+    });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.findAll('[data-role="followup"]').length).toBe(1);
+    store.messages.push({ role: "user", text: "追问一" });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[data-role="followups"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it("renders a textarea and a send button", () => {
     const wrapper = mountPanel();
     expect(wrapper.find("textarea").exists()).toBe(true);
