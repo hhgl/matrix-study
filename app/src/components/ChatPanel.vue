@@ -9,12 +9,19 @@ import { useIndexStore } from "../stores/index";
 import { renderMarkdown } from "../lib/renderMarkdown";
 import { splitFollowups } from "../lib/followupQuestions";
 import { formatClock } from "../lib/formatClock";
+import { saveChatNote } from "../api";
 import type { Citation } from "../api";
 
 const chat = useChatStore();
 const indexStore = useIndexStore();
 // Cited passages are jumped to by the parent (it owns video/PDF loading).
-const props = defineProps<{ fullscreen?: boolean; canInsertNote?: boolean; paper?: boolean }>();
+const props = defineProps<{
+  fullscreen?: boolean;
+  canInsertNote?: boolean;
+  paper?: boolean;
+  courseId?: string;
+  courseTitle?: string;
+}>();
 defineEmits<{
   (e: "jump", citation: Citation): void;
   (e: "toggle-fullscreen"): void;
@@ -80,6 +87,43 @@ function askFollowup(q: string) {
   void chat.send(q);
 }
 
+// Saving an assistant answer as a note: it lands in the per-course notebook
+// (「论文导读 · …」 / 「课程问答 · …」) managed by paper_notebooks, next to the
+// research notes. Re-saving the same message is a no-op (backend dedupes by
+// message id); the button flips to a disabled 「已保存到笔记」 locally.
+const savedNoteIds = ref<string[]>([]);
+const saveNoteError = ref<{ id: string; message: string } | null>(null);
+const notebookId = computed(() => (props.courseId ? `chat-${props.courseId}` : ""));
+const notebookTitle = computed(() => {
+  if (!props.courseTitle) return "";
+  return `${props.paper ? "论文导读" : "课程问答"} · ${props.courseTitle}`;
+});
+function noteMessageId(i: number): string {
+  return `${chat.sessionId ?? "local"}-${i}`;
+}
+function isNoteSaved(i: number): boolean {
+  return savedNoteIds.value.includes(noteMessageId(i));
+}
+async function saveAsNote(i: number) {
+  const message = chat.messages[i];
+  if (!message || !notebookId.value || !notebookTitle.value) return;
+  const question = chat.messages[i - 1]?.role === "user" ? chat.messages[i - 1].text : "";
+  const title = question.trim().slice(0, 60) || props.courseTitle || "笔记";
+  saveNoteError.value = null;
+  try {
+    await saveChatNote({
+      notebookId: notebookId.value,
+      notebookTitle: notebookTitle.value,
+      messageId: noteMessageId(i),
+      title,
+      text: displayText(message),
+    });
+    savedNoteIds.value.push(noteMessageId(i));
+  } catch (err) {
+    saveNoteError.value = { id: noteMessageId(i), message: String(err) };
+  }
+}
+
 // Color of bold text in assistant answers, user-configurable (persisted).
 // A CSS custom property on the panel root keeps the choice out of JS-heavy
 // rendering; KaTeX, tables and citations inherit nothing from it.
@@ -142,7 +186,7 @@ watch(followups, async () => {
 <template>
   <div class="chat-panel" :style="{ '--md-strong-color': strongColor }">
     <div class="chat-head">
-      <span class="chat-title">{{ props.paper ? "论文精读" : "课程问答" }}</span>
+      <span class="chat-title">{{ props.paper ? "论文导读" : "课程问答" }}</span>
       <span
         v-if="paperStage"
         class="stage-chip"
@@ -198,7 +242,7 @@ watch(followups, async () => {
     <div ref="listRef" class="chat-messages" data-role="messages">
       <div v-if="!chat.messages.length" class="chat-hint">
         <template v-if="props.paper">
-          论文精读分三阶段：先发任意问题会得到宏观解读（阶段一）；回复「进入阶段二」深入机制、公式与实验，「进入阶段三」进入费曼自测、批判审视与复现路线。阶段之间的追问随时可以，回答会标注出处；可以在 PDF 上「框选截图」把公式或段落附在问题里。
+          论文导读分三阶段：先发任意问题会得到宏观解读（阶段一）；回复「进入阶段二」深入机制、公式与实验，「进入阶段三」进入费曼自测、批判审视与复现路线。阶段之间的追问随时可以，回答会标注出处；可以在 PDF 上「框选截图」把公式或段落附在问题里。
         </template>
         <template v-else-if="(indexStore.index?.episodes.length ?? 0) > 0 || !indexStore.loaded">
           暂停视频后在这里提问。问题会自动附带当前播放位置前后约 2 分钟的讲课转写作为上下文。也可以在 PDF 上「框选截图」把题图附在问题里。
@@ -258,6 +302,19 @@ watch(followups, async () => {
           class="insert-note"
           @click="$emit('insert-note', chat.messages[i - 1]?.role === 'user' ? chat.messages[i - 1].text : '', m.text, m.citations ?? [], !!m.truncated)"
         >插入笔记</button>
+        <button
+          v-if="m.role === 'assistant' && m.text.trim() && !(chat.streaming && i === chat.messages.length - 1)"
+          type="button"
+          class="insert-note save-note"
+          data-role="save-note"
+          :disabled="isNoteSaved(i)"
+          @click="saveAsNote(i)"
+        >{{ isNoteSaved(i) ? "已保存到笔记" : "保存为笔记" }}</button>
+        <span
+          v-if="saveNoteError && saveNoteError.id === noteMessageId(i)"
+          class="save-note-error"
+          data-role="save-note-error"
+        >{{ saveNoteError.message }}</span>
         <span
           v-if="chat.streaming && i === chat.messages.length - 1 && m.role === 'assistant'"
           class="caret"
@@ -473,6 +530,8 @@ watch(followups, async () => {
   color: var(--danger);
 }
 .insert-note { margin-top: 8px; }
+.insert-note:disabled { opacity: 0.55; cursor: default; }
+.save-note-error { color: #b42318; font-size: 11px; margin-top: 4px; }
 .truncated-note {
   margin-top: 6px;
   font-size: 11px;

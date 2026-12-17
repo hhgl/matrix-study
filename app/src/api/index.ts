@@ -1366,6 +1366,16 @@ export function saveResearchNote(note: {
   return invoke("save_research_note", note);
 }
 
+export function saveChatNote(note: {
+  notebookId: string;
+  notebookTitle: string;
+  messageId: string;
+  title: string;
+  text: string;
+}): Promise<void> {
+  return invoke("save_chat_note", note);
+}
+
 export async function loadPaperNotebooks<T>(): Promise<T[]> {
   const key = "matrixstudy.paper-notebooks.v1";
   const legacy = JSON.parse(localStorage.getItem(key) ?? "[]");

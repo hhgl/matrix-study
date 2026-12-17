@@ -285,6 +285,62 @@ pub(crate) fn add_research_note(
     tx.commit().map_err(|err| err.to_string())
 }
 
+/// Saves a reader-chat answer into a per-course notebook, creating it on first use.
+pub(crate) fn add_chat_note(
+    conn: &mut Connection,
+    notebook_id: String,
+    notebook_title: String,
+    message_id: String,
+    title: String,
+    text: String,
+) -> Result<(), String> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("缺少笔记标题。".into());
+    }
+    if read(conn, &notebook_id)?.is_none() {
+        save(
+            conn,
+            &PaperNotebook {
+                id: notebook_id.clone(),
+                title: notebook_title,
+                question: String::new(),
+                sources: Vec::new(),
+                notes: Vec::new(),
+                pending_papers: Vec::new(),
+            },
+        )?;
+    }
+    add_research_note(
+        conn,
+        &notebook_id,
+        &message_id,
+        title.into(),
+        text,
+        Vec::new(),
+    )
+}
+
+#[tauri::command]
+pub(crate) fn save_chat_note(
+    state: State<'_, AppState>,
+    notebook_id: String,
+    notebook_title: String,
+    message_id: String,
+    title: String,
+    text: String,
+) -> Result<(), String> {
+    let mut store = state.open_store()?;
+    add_chat_note(
+        store.conn_mut(),
+        notebook_id,
+        notebook_title,
+        message_id,
+        title,
+        text,
+    )
+}
+
 #[tauri::command]
 pub(crate) fn load_paper_notebooks(
     state: State<'_, AppState>,
@@ -337,6 +393,47 @@ pub(crate) fn save_paper_notebook(
 mod tests {
     use super::*;
     use crate::store::SessionStore;
+
+    #[test]
+    fn add_chat_note_creates_notebook_dedupes_and_appends() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = SessionStore::open(dir.path().join("study.db")).unwrap();
+        add_chat_note(
+            store.conn_mut(),
+            "chat-c1".into(),
+            "论文导读 · 论文X".into(),
+            "s1-0".into(),
+            "这篇论文讲了什么？".into(),
+            "回答正文".into(),
+        )
+        .unwrap();
+        // Re-saving the same message must not duplicate the note.
+        add_chat_note(
+            store.conn_mut(),
+            "chat-c1".into(),
+            "论文导读 · 论文X".into(),
+            "s1-0".into(),
+            "重复保存".into(),
+            "回答正文".into(),
+        )
+        .unwrap();
+        add_chat_note(
+            store.conn_mut(),
+            "chat-c1".into(),
+            "论文导读 · 论文X".into(),
+            "s1-2".into(),
+            "第二个问题".into(),
+            "回答二".into(),
+        )
+        .unwrap();
+        let notebooks = load(store.conn(), &[]).unwrap();
+        assert_eq!(notebooks.len(), 1);
+        let notebook = &notebooks[0];
+        assert_eq!(notebook.title, "论文导读 · 论文X");
+        assert_eq!(notebook.notes.len(), 2);
+        assert_eq!(notebook.notes[0].id, "research-s1-0");
+        assert_eq!(notebook.notes[0].text, "回答正文");
+    }
 
     #[test]
     fn note_lookup_requires_relevance_and_selected_sources() {

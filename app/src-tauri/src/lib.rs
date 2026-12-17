@@ -190,6 +190,7 @@ pub fn run() {
             paper_notebooks::queue_notebook_papers,
             paper_notebooks::import_notebook_paper,
             paper_notebooks::save_paper_notebook,
+            paper_notebooks::save_chat_note,
             commands::download_textbook
         ])
         .run(tauri::generate_context!())

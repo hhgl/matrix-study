@@ -2495,6 +2495,8 @@ async function reloadLlm() {
         <ChatPanel
           :fullscreen="chatFullscreen"
           :paper="isPaper"
+          :course-id="courses.active?.id"
+          :course-title="courses.active?.title"
           :can-insert-note="!isDocument && !!textbookNotes?.ready"
           @insert-note="insertChatIntoNotes"
           @toggle-fullscreen="toggleChatFullscreen"

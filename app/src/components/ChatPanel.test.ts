@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { mount } from "@vue/test-utils";
+import { mount, flushPromises } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
 import ChatPanel from "./ChatPanel.vue";
 import { useChatStore } from "../stores/chat";
@@ -11,6 +11,7 @@ vi.mock("../api", () => ({
   getTranscriptWindow: vi.fn(() => Promise.resolve("ctx")),
   onChatEvent: vi.fn(() => Promise.resolve(() => {})),
   loadLatestSession: vi.fn(() => Promise.resolve({ sessionId: null, title: "", messages: [] })),
+  saveChatNote: vi.fn(() => Promise.resolve()),
 }));
 
 let pinia: ReturnType<typeof createPinia>;
@@ -28,9 +29,9 @@ describe("ChatPanel", () => {
     setActivePinia(pinia);
   });
 
-  it("labels the panel 论文精读 for paper courses and hides the transcript toggle", () => {
+  it("labels the panel 论文导读 for paper courses and hides the transcript toggle", () => {
     const wrapper = mountPanel({ paper: true });
-    expect(wrapper.find(".chat-title").text()).toBe("论文精读");
+    expect(wrapper.find(".chat-title").text()).toBe("论文导读");
     expect(wrapper.find(".ctx-toggle").exists()).toBe(false);
     expect(wrapper.find(".chat-hint").text()).toContain("分三阶段");
   });
@@ -358,5 +359,56 @@ describe("ChatPanel hint", () => {
     patchEpisodes(0);
     const wrapper = mountPanel();
     expect(wrapper.find(".chat-hint").text()).toContain("没有视频");
+  });
+});
+
+describe("ChatPanel save-as-note", () => {
+  beforeEach(async () => {
+    pinia = createPinia();
+    setActivePinia(pinia);
+    localStorage.clear();
+    const api = await import("../api");
+    vi.mocked(api.saveChatNote).mockClear();
+  });
+
+  it("renames the panel to 论文导读 and saves an answer into the course notebook", async () => {
+    const wrapper = mountPanel({ paper: true, courseId: "p1", courseTitle: "Mistral 7B" });
+    await flushPromises(); // let onMounted restore() settle before seeding messages
+    const store = useChatStore();
+    store.sessionId = "s1";
+    store.messages.push({ role: "user", text: "这篇论文的适用场景是什么？" });
+    store.messages.push({ role: "assistant", text: "低秩适配适合…【推荐问题】\n- a\n- b" });
+    await wrapper.vm.$nextTick();
+
+    const button = wrapper.get('[data-role="save-note"]');
+    expect(button.text()).toBe("保存为笔记");
+    await button.trigger("click");
+    await flushPromises();
+
+    const api = await import("../api");
+    expect(api.saveChatNote).toHaveBeenCalledWith({
+      notebookId: "chat-p1",
+      notebookTitle: "论文导读 · Mistral 7B",
+      messageId: "s1-1",
+      title: "这篇论文的适用场景是什么？",
+      text: "低秩适配适合…",
+    });
+    expect(wrapper.get('[data-role="save-note"]').text()).toBe("已保存到笔记");
+    expect(wrapper.get('[data-role="save-note"]').attributes("disabled")).toBeDefined();
+  });
+
+  it("surfaces a backend failure next to the button instead of clearing it silently", async () => {
+    const api = await import("../api");
+    vi.mocked(api.saveChatNote).mockRejectedValueOnce("找不到专题文献库。");
+    const wrapper = mountPanel({ courseId: "c1", courseTitle: "信息论" });
+    await flushPromises();
+    const store = useChatStore();
+    store.messages.push({ role: "user", text: "什么是熵？" });
+    store.messages.push({ role: "assistant", text: "熵是…" });
+    await wrapper.vm.$nextTick();
+    await wrapper.get('[data-role="save-note"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-role="save-note-error"]').text()).toContain("找不到专题文献库");
+    expect(wrapper.get('[data-role="save-note"]').text()).toBe("保存为笔记");
   });
 });
