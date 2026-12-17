@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { feedbackKey, loadFeedback, saveFeedback, toggleFeedback, type FeedbackMap, type FeedbackValue } from "../lib/researchFeedback";
 import {
   askResearch, cancelResearch, deleteAgentMemory, listAgentMemories, listNotebookLmNotebooks, loginNotebookLm, loadPaperNotebooks,
   loadResearchHistory, onResearchProgress, saveResearchNote,
@@ -116,6 +117,61 @@ const stepLabels: Record<string, string> = { skill: "技能", tool: "工具", co
 const liveSteps = ref<AgentStep[]>([]);
 const running = ref<ResearchRequest>();
 let unlistenProgress: (() => void) | undefined;
+const feedback = ref<FeedbackMap>(loadFeedback());
+const copiedId = ref("");
+const optionsOpen = ref(true);
+const showJump = ref(false);
+const conversationEl = ref<HTMLElement>();
+let copyTimer: number | undefined;
+
+function feedbackOf(turn: ResearchTurn): FeedbackValue | undefined {
+  const conversation = active.value;
+  if (!conversation) return undefined;
+  return feedback.value[feedbackKey(conversation.id, turn.id)];
+}
+
+function markFeedback(turn: ResearchTurn, value: FeedbackValue) {
+  const conversation = active.value;
+  if (!conversation) return;
+  feedback.value = toggleFeedback(feedback.value, conversation.id, turn.id, value);
+  saveFeedback(feedback.value);
+}
+
+async function copyTurn(turn: ResearchTurn) {
+  try {
+    await navigator.clipboard.writeText(turn.text || turn.question);
+    copiedId.value = turn.id;
+    window.clearTimeout(copyTimer);
+    copyTimer = window.setTimeout(() => { copiedId.value = ""; }, 1600);
+  } catch {
+    // Clipboard unavailable in this webview — leave the label unchanged.
+  }
+}
+
+/// NotebookLM-style separators: 今天 · 14:13 / 昨天 · 09:02 / 12月3日 · 21:40.
+function formatTurnTime(ts?: number): string {
+  if (!ts) return "";
+  const date = new Date(ts);
+  if (Number.isNaN(date.getTime())) return "";
+  const time = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  const startOfDay = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+  const day = 86_400_000;
+  const diff = startOfDay(new Date()) - startOfDay(date);
+  if (diff === 0) return `今天 · ${time}`;
+  if (diff === day) return `昨天 · ${time}`;
+  return `${date.getMonth() + 1}月${date.getDate()}日 · ${time}`;
+}
+
+function onConversationScroll() {
+  const el = conversationEl.value;
+  if (!el) return;
+  showJump.value = el.scrollHeight - el.scrollTop - el.clientHeight > 240;
+}
+
+function jumpLatest() {
+  lastTurn.value?.scrollIntoView({ block: "start" });
+  showJump.value = false;
+}
 
 function statusOf(turn: ResearchTurn) {
   return turn.status ?? "completed";
@@ -179,7 +235,10 @@ onMounted(async () => {
     liveSteps.value.push(progress.step);
   });
 });
-onUnmounted(() => unlistenProgress?.());
+onUnmounted(() => {
+  unlistenProgress?.();
+  window.clearTimeout(copyTimer);
+});
 
 function switchTo(conversation?: ResearchConversation) {
   draftVersion += 1;
@@ -272,6 +331,11 @@ function onQuestionInput() {
     sourcesOpen.value = true;
     sourceSearch.value = mention[1];
   }
+  const el = composer.value;
+  if (el) {
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  }
 }
 
 function selectSource(id: string) {
@@ -318,6 +382,7 @@ async function send() {
       pending = undefined;
       selected.value = conversation.id;
       question.value = "";
+      if (composer.value) composer.value.style.height = "auto";
     }
     history.value = [conversation, ...history.value.filter(({ id }) => id !== conversation.id)];
     await nextTick();
@@ -430,10 +495,11 @@ function choosePrompt(prompt: typeof prompts[number]) {
           </li>
         </ul>
       </section>
-      <div class="conversation">
-        <div v-if="busy && running" class="running-block" data-role="research-running">
+      <div ref="conversationEl" class="conversation" @scroll.passive="onConversationScroll">
+        <div v-if="busy && running" class="running-block thoughts" data-role="research-running">
           <p class="running-title">
-            研究进行中…
+            <span class="thoughts-dot pulse" aria-hidden="true" />
+            思考中…
             <button type="button" data-action="research-stop" @click="stop">停止</button>
           </p>
           <ol v-if="liveSteps.length" data-role="live-steps">
@@ -451,6 +517,7 @@ function choosePrompt(prompt: typeof prompts[number]) {
         </div>
         <template v-for="(turn, index) in active?.turns" :key="turn.id">
           <article :ref="el => { if (el && index === active!.turns.length - 1) lastTurn = el as HTMLElement; }">
+            <p v-if="formatTurnTime(turn.createdAt)" class="turn-time">{{ formatTurnTime(turn.createdAt) }}</p>
             <p class="question">{{ turn.question }}</p>
             <p v-if="statusOf(turn) !== 'completed'" class="turn-status" :data-status="statusOf(turn)">
               <template v-if="statusOf(turn) === 'failed'">回答失败<span v-if="turn.error">：{{ turn.error }}</span></template>
@@ -476,8 +543,8 @@ function choosePrompt(prompt: typeof prompts[number]) {
             <p v-if="turn.provider === 'notebooklm'" class="scope">
               NotebookLM · {{ turn.citations.length ? `${turn.citations.length} 条来源引用` : "未返回可匹配的引用" }}
             </p>
-            <details v-if="turn.steps?.length" class="citation agent-steps" data-role="agent-steps">
-              <summary>研究过程 · {{ turn.steps.length }} 步</summary>
+            <details v-if="turn.steps?.length" class="agent-steps thoughts" data-role="agent-steps">
+              <summary><span class="thoughts-dot" aria-hidden="true" />思考过程 · {{ turn.steps.length }} 步</summary>
               <ol>
                 <li v-for="(step, i) in turn.steps" :key="i">
                   <span class="step-kind">{{ stepLabels[step.kind] ?? step.kind }}</span>
@@ -488,6 +555,18 @@ function choosePrompt(prompt: typeof prompts[number]) {
               </ol>
             </details>
             <div class="answer" v-html="renderMarkdown(turn.text)" />
+            <div class="answer-actions">
+              <button type="button" data-action="copy-answer"
+                :aria-label="copiedId === turn.id ? '已复制' : '复制回答'" @click="copyTurn(turn)">
+                {{ copiedId === turn.id ? "已复制" : "复制" }}
+              </button>
+              <button type="button" data-action="feedback-up" title="有帮助" :aria-pressed="feedbackOf(turn) === 'up'"
+                @click="markFeedback(turn, 'up')">👍</button>
+              <button type="button" data-action="feedback-down" title="没帮助" :aria-pressed="feedbackOf(turn) === 'down'"
+                @click="markFeedback(turn, 'down')">👎</button>
+              <button type="button" :disabled="noteBusy" @click="editNote(active!, turn)">保存到专题</button>
+              <span v-if="savedNote === turn.id" role="status">已保存到专题</span>
+            </div>
             <p v-if="turn.unavailable.length" class="notice">无法读取正文：{{ turn.unavailable.join("、") }}</p>
             <p v-if="turn.evidence?.length" class="notice">
               回答未标注有效引用。下方是本轮供模型参考的原文摘录。
@@ -500,8 +579,6 @@ function choosePrompt(prompt: typeof prompts[number]) {
             </details>
             <button v-if="turn.coverage?.length && !turn.citations.length" type="button" :disabled="busy"
               @click="retryQuestion(turn)">重新提问</button>
-            <button type="button" :disabled="noteBusy" @click="editNote(active!, turn)">保存到专题</button>
-            <span v-if="savedNote === turn.id" role="status">已保存到专题</span>
             <form v-if="noteDraft?.turnId === turn.id" class="save-note" @submit.prevent="submitNote">
               <p v-if="!notebookChoices.length">请先在专题文献库创建专题。</p>
               <template v-else>
@@ -518,26 +595,36 @@ function choosePrompt(prompt: typeof prompts[number]) {
             </form>
           </article>
         </template>
+        <div class="jump-row">
+          <button v-if="showJump" type="button" class="jump-latest" data-action="jump-latest"
+            aria-label="回到最新回答" @click="jumpLatest">↓</button>
+        </div>
         <p v-if="scopeNotice" class="notice" role="status">{{ scopeNotice }}</p>
         <p v-if="storageError" class="notice" role="status">
           {{ storageError }} <button v-if="!historyReady" type="button" @click="restoreHistory">重试</button>
         </p>
         <p v-if="error" class="notice" role="alert">{{ error }}</p>
         <form class="composer" @submit.prevent="send">
-          <textarea ref="composer" v-model="question" aria-label="研究问题" maxlength="4000" rows="3"
-            placeholder="输入研究问题，或输入 @ 选择文献" :disabled="busy" @input="onQuestionInput" />
+          <div class="composer-pill">
+            <button type="button" class="tune" aria-label="研究选项" :aria-expanded="optionsOpen"
+              data-action="research-options" @click="optionsOpen = !optionsOpen">⚙</button>
+            <textarea ref="composer" v-model="question" aria-label="研究问题" maxlength="4000" rows="1"
+              placeholder="提问或创作内容，输入 @ 选择文献" :disabled="busy" @input="onQuestionInput" />
+            <button type="button" class="chip sources-chip" :aria-expanded="sourcesOpen" :disabled="busy"
+              @click="sourcesOpen = !sourcesOpen; sourceSearch = ''">
+              {{ sourceIds.length ? `${sourceIds.length} 个来源` : "选择文献" }}
+            </button>
+            <button class="send circle" type="submit" aria-label="发送问题"
+              :disabled="busy || !historyReady || sourceIds.length > 8 || sourceIds.length < minimumSources || (engine === 'notebooklm' && !bindingValid) || !question.trim()">
+              {{ busy ? "…" : "↑" }}
+            </button>
+          </div>
           <div v-if="sourceIds.length" class="sources">
             <button v-for="id in sourceIds" :key="id" type="button" :disabled="busy"
               :aria-label="`移除文献 ${documents.find(item => item.id === id)?.title ?? id}`"
               @click="toggleSource(id)">{{ documents.find(item => item.id === id)?.title ?? id }} ×</button>
           </div>
           <p v-if="sourceIds.length < minimumSources" class="notice">此模式至少需要选择 {{ minimumSources }} 篇文献。</p>
-          <label>分析引擎
-            <select v-model="engine" :disabled="busy">
-              <option value="matrixstudy">MatrixStudy</option>
-              <option value="notebooklm">NotebookLM</option>
-            </select>
-          </label>
           <fieldset v-if="engine === 'notebooklm'" :disabled="busy">
             <legend>绑定已有 NotebookLM 笔记本</legend>
             <label>NotebookLM 笔记本
@@ -570,15 +657,17 @@ function choosePrompt(prompt: typeof prompts[number]) {
             </label>
             <p class="scope">发送问题到已绑定的 NotebookLM 笔记本。请绑定对应版本的现有来源。</p>
           </fieldset>
-          <div class="actions">
-            <SkillPicker v-if="engine === 'matrixstudy'" v-model="skill" />
+          <div v-if="optionsOpen" class="options">
             <select v-model="mode" aria-label="研究模式" :disabled="busy">
               <option v-for="(label, id) in modeLabels" :key="id" :value="id">{{ label }}</option>
             </select>
-            <span class="scope">{{ sourceIds.length ? `问答范围：${sourceIds.length} 篇已选文献` : "通用问答 · 未选择文献" }}</span>
-            <button type="button" :aria-expanded="sourcesOpen" :disabled="busy"
-              @click="sourcesOpen = !sourcesOpen; sourceSearch = ''">添加文献</button>
-            <button class="send" :disabled="busy || !historyReady || sourceIds.length > 8 || sourceIds.length < minimumSources || (engine === 'notebooklm' && !bindingValid) || !question.trim()">{{ busy ? (mode === "general" ? "正在研究…" : "正在核验证据并生成回答…") : "发送问题" }}</button>
+            <SkillPicker v-if="engine === 'matrixstudy'" v-model="skill" />
+            <label class="engine-label">分析引擎
+              <select v-model="engine" :disabled="busy">
+                <option value="matrixstudy">MatrixStudy</option>
+                <option value="notebooklm">NotebookLM</option>
+              </select>
+            </label>
           </div>
           <section v-if="sourcesOpen" class="source-picker" aria-label="选择文献">
             <input v-model="sourceSearch" aria-label="搜索已导入文献" placeholder="搜索已导入文献" />
@@ -590,6 +679,7 @@ function choosePrompt(prompt: typeof prompts[number]) {
             </label>
           </section>
         </form>
+        <p class="disclaimer">研究助手可能会出错，请核查引用与原文。</p>
         <div v-if="!active?.turns.length && !busy" class="prompts">
           <button v-for="prompt in availablePrompts" :key="prompt.label" type="button"
             @click="choosePrompt(prompt)">{{ prompt.label }}</button>
@@ -618,7 +708,16 @@ h1 { margin: 0; font-size: 18px; }
 .intro { padding-top: clamp(22px, 10vh, 85px); margin-bottom: 24px; }
 h2 { font-size: clamp(26px, 4vw, 40px); margin: 0 0 10px; }
 .intro p, .notice { color: var(--fg-dim); }
-.composer { border: 1px solid var(--line); border-radius: 14px; padding: 12px; }
+.composer { border: 1px solid var(--line); border-radius: 24px; padding: 6px 10px; }
+.composer-pill { display: flex; align-items: flex-end; gap: 8px; }
+.composer-pill textarea { flex: 1; min-height: 36px; max-height: 160px; padding: 8px 4px; resize: none; border: 0; background: transparent; }
+.tune { border: 0; background: transparent; font-size: 16px; padding: 6px; color: var(--fg-dim); }
+.tune[aria-expanded="true"] { color: var(--accent); }
+.chip { border-radius: 999px; background: var(--bg-elev); white-space: nowrap; }
+.send.circle { border-radius: 999px; width: 36px; height: 36px; min-width: 36px; padding: 0; font-size: 16px; }
+.options { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.engine-label { display: flex; gap: 6px; align-items: center; color: var(--fg-dim); font-size: 13px; }
+.disclaimer { text-align: center; color: var(--fg-dim); font-size: 12px; margin-top: 10px; }
 textarea, button, input, select { font: inherit; color: inherit; }
 textarea { display: block; box-sizing: border-box; width: 100%; padding: 8px; border: 0; resize: vertical; background: var(--panel); }
 button { cursor: pointer; background: var(--panel); border: 1px solid var(--line); padding: 6px 10px; border-radius: 7px; }
@@ -636,7 +735,19 @@ button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px
 .source-picker > input { box-sizing: border-box; width: 100%; padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
 .source-picker label { display: block; margin-top: 8px; }
 article { margin-bottom: 24px; overflow-wrap: anywhere; }
-.question { padding: 12px 14px; background: var(--accent-soft); border-radius: 9px; white-space: pre-wrap; }
+.turn-time { text-align: center; color: var(--fg-dim); font-size: 12px; margin: 18px 0 10px; }
+.question { padding: 12px 14px; background: var(--accent-soft); border-radius: 14px; white-space: pre-wrap; }
+.answer-actions { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
+.answer-actions button { border: 0; background: transparent; padding: 4px 6px; color: var(--fg-dim); font-size: 13px; }
+.answer-actions button:hover { color: var(--fg); }
+.answer-actions button[aria-pressed="true"] { color: var(--accent); }
+.thoughts summary { display: flex; align-items: center; gap: 8px; cursor: pointer; color: var(--fg-dim); list-style: none; }
+.thoughts summary::-webkit-details-marker { display: none; }
+.thoughts-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--fg-dim); display: inline-block; flex: none; }
+.thoughts-dot.pulse { background: var(--accent); animation: thoughts-pulse 1.2s ease-in-out infinite; }
+@keyframes thoughts-pulse { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+.jump-row { position: sticky; bottom: 10px; display: flex; justify-content: center; pointer-events: none; height: 0; }
+.jump-latest { pointer-events: auto; border-radius: 999px; width: 34px; height: 34px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18); }
 .save-note { display: grid; gap: 8px; padding: 12px; margin-top: 8px; border: 1px solid var(--line); }
 .save-note label { display: grid; gap: 4px; }
 .save-note textarea { border: 1px solid var(--line); }
@@ -654,8 +765,8 @@ blockquote { margin: 10px 0; white-space: pre-wrap; }
 .turn-status { font-size: 12px; display: flex; gap: 10px; align-items: center; color: var(--fg-dim); }
 .turn-status[data-status="failed"] { color: #b3261e; }
 .turn-status button { font-size: 12px; }
-.running-block { border: 1px solid var(--line, rgba(0, 0, 0, 0.12)); border-radius: 10px; padding: 10px 14px; margin-bottom: 12px; }
-.running-title { display: flex; gap: 12px; align-items: center; font-size: 13px; margin: 0; }
+.running-block { margin-bottom: 12px; }
+.running-title { display: flex; gap: 10px; align-items: center; font-size: 13px; margin: 0; color: var(--fg-dim); }
 .running-block ol { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; font-size: 12px; color: var(--fg-dim); }
 .running-block code { color: var(--fg); }
 .agent-steps ol { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; }

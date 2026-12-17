@@ -52,6 +52,7 @@ const CONVERSATION: ResearchConversation = {
     {
       id: "turn-1",
       question: "这篇论文的方法？",
+      createdAt: Date.now(),
       mode: "closeReading",
       sourceIds: ["paper-demo"],
       skill: "nature-paper-xray",
@@ -195,6 +196,31 @@ describe("ResearchAssistant skills", () => {
     expect(sent.sourceIds).toEqual(["paper-demo"]);
     expect(w.find('[data-status="failed"]').exists()).toBe(false);
     expect(w.get(".answer").text()).toContain("重试成功");
+    w.unmount();
+  });
+
+  it("renders NotebookLM-style time, copy and feedback actions", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    loadHistoryMock.mockResolvedValue([CONVERSATION]);
+    const w = mountAssistant();
+    await flushPromises();
+    await w.get(".history nav button").trigger("click");
+    await flushPromises();
+    expect(w.get(".turn-time").text()).toContain("今天 ·");
+    await w.get('[data-action="copy-answer"]').trigger("click");
+    expect(writeText).toHaveBeenCalledWith("论文采用滑动窗口注意力 [S1]。");
+    expect(w.get('[data-action="copy-answer"]').text()).toBe("已复制");
+    const up = w.get('[data-action="feedback-up"]');
+    await up.trigger("click");
+    expect(up.attributes("aria-pressed")).toBe("true");
+    expect(JSON.parse(localStorage.getItem("matrixstudy.research-feedback.v1")!)).toEqual({ "conv-1/turn-1": "up" });
+    await w.get('[data-action="feedback-down"]').trigger("click");
+    expect(w.get('[data-action="feedback-down"]').attributes("aria-pressed")).toBe("true");
+    expect(w.get('[data-action="feedback-up"]').attributes("aria-pressed")).toBe("false");
+    // toggle down off
+    await w.get('[data-action="feedback-down"]').trigger("click");
+    expect(w.get('[data-action="feedback-down"]').attributes("aria-pressed")).toBe("false");
     w.unmount();
   });
 

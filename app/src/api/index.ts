@@ -1304,6 +1304,8 @@ export interface ResearchTurn extends ResearchAnswer {
   agent?: boolean;
   status?: ResearchTurnStatus;
   error?: string;
+  /** Wall-clock creation time in milliseconds (0/absent for legacy turns). */
+  createdAt?: number;
 }
 
 export interface ResearchProgress {

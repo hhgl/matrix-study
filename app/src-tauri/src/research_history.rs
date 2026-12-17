@@ -54,6 +54,9 @@ pub(crate) struct Turn {
     /// Failure message for failed/interrupted turns (empty otherwise).
     #[serde(default)]
     pub(crate) error: String,
+    /// Wall-clock creation time in milliseconds (0 for legacy turns).
+    #[serde(default)]
+    pub(crate) created_at: u64,
     #[serde(flatten)]
     pub(crate) answer: ResearchAnswer,
 }
@@ -218,15 +221,23 @@ fn running_turn(request: &ResearchRequest) -> Turn {
         agent: request.agent,
         status: STATUS_RUNNING.into(),
         error: String::new(),
+        created_at: now_millis(),
         answer: empty_answer(),
     }
+}
+
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// Insert or replace a turn (keyed by turn id) and return the conversation.
 fn upsert_turn(
     conn: &mut Connection,
     request: &ResearchRequest,
-    turn: Turn,
+    mut turn: Turn,
 ) -> Result<Conversation, String> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -246,6 +257,11 @@ fn upsert_turn(
         .iter_mut()
         .find(|entry| entry.id == turn.id)
     {
+        // Keep the question time: replacing a placeholder must not move the
+        // timestamp the user saw when asking.
+        if turn.created_at == 0 {
+            turn.created_at = existing.created_at;
+        }
         *existing = turn;
     } else {
         conversation.turns.push(turn);
@@ -476,6 +492,8 @@ pub(crate) async fn run_turn(
         agent: request.agent,
         status: status.into(),
         error,
+        // 0 = inherit the placeholder's creation time (the moment the user asked).
+        created_at: 0,
         answer,
     };
     upsert_turn(state.open_store()?.conn_mut(), request, turn)
@@ -593,6 +611,7 @@ mod tests {
                     agent: false,
                     status: STATUS_COMPLETED.into(),
                     error: String::new(),
+                    created_at: 1_700_000_000_000,
                     answer: answer(text),
                 },
             )
@@ -633,6 +652,7 @@ mod tests {
                 agent: false,
                 status: STATUS_COMPLETED.into(),
                 error: String::new(),
+                created_at: 0, // 模拟 run_turn 的最终轮次：继承占位时间
                 answer: answer("完成"),
             },
         )
@@ -640,6 +660,9 @@ mod tests {
         assert_eq!(finished.turns.len(), 1);
         assert_eq!(finished.turns[0].status, STATUS_COMPLETED);
         assert_eq!(finished.turns[0].answer.text, "完成");
+        // 完成后保留提问时刻的时间戳。
+        assert!(running.turns[0].created_at > 0);
+        assert_eq!(finished.turns[0].created_at, running.turns[0].created_at);
 
         // 崩溃恢复：重新打开数据库时 running 轮次被降级为 interrupted。
         drop(store);
@@ -683,6 +706,7 @@ mod tests {
                 agent: true,
                 status: STATUS_FAILED.into(),
                 error: "模型未返回内容，请重试。".into(),
+                created_at: 1_700_000_000_000,
                 answer: empty_answer(),
             },
         )
@@ -700,6 +724,7 @@ mod tests {
                 agent: true,
                 status: STATUS_COMPLETED.into(),
                 error: String::new(),
+                created_at: 1_700_000_000_000,
                 answer: answer("重跑成功"),
             },
         )
