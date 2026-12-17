@@ -49,3 +49,37 @@ describe("design tokens", () => {
     expect([...new Set(missing)].sort()).toEqual([]);
   });
 });
+
+describe("paper-mode layout guards", () => {
+  const app = () => readFileSync(join(srcDir, "App.vue"), "utf8");
+
+  it("wraps the pdf toolbar instead of squeezing buttons into vertical strips", () => {
+    const css = app().slice(app().indexOf(".pdf-toolbar,"));
+    const block = css.slice(0, css.indexOf("}", css.indexOf("flex-wrap")));
+    expect(block).toContain("flex-wrap: wrap");
+  });
+
+  it("keeps toolbar buttons and page indicator on one text line", () => {
+    const css = app();
+    expect(css).toContain("white-space: nowrap");
+  });
+
+  it("never renders the center restore strip in docMode", () => {
+    // In paper/spec mode the right pane is v-if'd away and the center pane is
+    // flex-filled, so the layout composable still thinks "center collapsed"
+    // (it subtracts the un-rendered right width). The floating "PDF" strip
+    // must follow the right pane and disappear with it.
+    const template = app().slice(0, app().indexOf("<style"));
+    const at = template.indexOf('pane="center"');
+    const divider = template.slice(
+      template.lastIndexOf("<Divider", at),
+      template.indexOf("/>", at),
+    );
+    expect(divider).toContain('v-if="!docMode"');
+  });
+
+  it("fills the center pane with flex-basis 0 in docMode", () => {
+    const template = app().slice(0, app().indexOf("<style"));
+    expect(template).toContain("{ flex: '1 1 0%', width: 'auto' }");
+  });
+});

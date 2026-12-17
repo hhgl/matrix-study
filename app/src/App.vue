@@ -2032,7 +2032,7 @@ async function reloadLlm() {
           class="pane center"
           :style="
             docMode
-              ? { flex: '1 1 auto', width: 'auto' }
+              ? { flex: '1 1 0%', width: 'auto' }
               : { width: layout.centerWidth.value + 'px' }
           "
         >
@@ -2462,8 +2462,13 @@ async function reloadLlm() {
           </div>
         </section>
 
-        <!-- Floating restore strip, visible only when center is collapsed. -->
+        <!-- Floating restore strip, visible only when center is collapsed.
+             docMode (paper/spec/textbook) has no right pane and the center
+             pane is flex-filled, so the layout composable's center-collapse
+             state does not apply here — rendering the strip would put a
+             phantom "PDF" seam button in the middle of the page. -->
         <Divider
+          v-if="!docMode"
           pane="center"
           :layout="layout"
           :container-size="layout.containerWidth.value"
@@ -2840,6 +2845,11 @@ body,
   color: var(--fg);
   border-bottom: 1px solid var(--line);
   flex-shrink: 0;
+  /* Wrap to a second row instead of squeezing buttons below their text
+     width — CJK buttons would otherwise collapse to one character per line
+     and render as vertical strips over the page. */
+  flex-wrap: wrap;
+  row-gap: 4px;
 }
 .textbook-picker,
 .pdf-toolbar button,
@@ -2851,6 +2861,8 @@ body,
   padding: 4px 10px;
   cursor: pointer;
   font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .textbook-picker { max-width: 220px; }
 .pdf-toolbar button:hover:not(:disabled),
@@ -2874,6 +2886,8 @@ body,
 .spec-toolbar .page-indicator {
   font-variant-numeric: tabular-nums;
   font-size: 13px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .spec-toolbar .dim {
   color: var(--fg-dim);
