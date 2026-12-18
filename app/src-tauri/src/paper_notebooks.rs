@@ -30,6 +30,14 @@ pub(crate) struct PaperNotebook {
     notes: Vec<Evidence>,
     #[serde(default)]
     pending_papers: Vec<PendingPaper>,
+    /// Card icon on the notebook landing page; auto-assigned on creation and
+    /// stable afterwards. Optional so legacy payloads keep loading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    emoji: Option<String>,
+    /// Last-modified wall clock (ms since epoch), maintained by the frontend
+    /// on every save; drives the card date on the landing page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    updated_at: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -65,6 +73,8 @@ fn queue(
                 sources: Vec::new(),
                 notes: Vec::new(),
                 pending_papers: Vec::new(),
+                emoji: None,
+                updated_at: None,
             }
         }
     };
@@ -308,6 +318,8 @@ pub(crate) fn add_chat_note(
                 sources: Vec::new(),
                 notes: Vec::new(),
                 pending_papers: Vec::new(),
+                emoji: None,
+                updated_at: None,
             },
         )?;
     }
@@ -389,10 +401,79 @@ pub(crate) fn save_paper_notebook(
     tx.commit().map_err(|err| err.to_string())
 }
 
+/// Removes a notebook and its payload. Evidence notes contributed by the
+/// research agent keep living in their conversation sessions; only the
+/// notebook card and its stored copy go away.
+#[tauri::command]
+pub(crate) fn delete_paper_notebook(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let mut store = state.open_store()?;
+    store
+        .conn_mut()
+        .execute("DELETE FROM paper_notebooks WHERE id = ?1", [id])
+        .map_err(|err| err.to_string())?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::store::SessionStore;
+
+    #[test]
+    fn legacy_payloads_load_and_new_fields_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = SessionStore::open(dir.path().join("study.db")).unwrap();
+        // A payload written before emoji/updatedAt existed must still load.
+        let legacy = r#"{"id":"old","title":"旧专题","question":"","sources":[],"notes":[],"pendingPapers":[]}"#;
+        store
+            .conn_mut()
+            .execute("INSERT INTO paper_notebooks (id, payload) VALUES ('old', ?1)", [legacy])
+            .unwrap();
+        let loaded = load(store.conn(), &[]).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].emoji, None);
+        assert_eq!(loaded[0].updated_at, None);
+
+        // New fields survive a save/read roundtrip.
+        let mut fresh = PaperNotebook {
+            id: "new".into(),
+            title: "新专题".into(),
+            question: String::new(),
+            sources: Vec::new(),
+            notes: Vec::new(),
+            pending_papers: Vec::new(),
+            emoji: Some("📡".into()),
+            updated_at: Some(1_700_000_000_000),
+        };
+        save(store.conn_mut(), &fresh).unwrap();
+        fresh.updated_at = Some(1_700_000_100_000);
+        save(store.conn_mut(), &fresh).unwrap();
+        let read_back = read(store.conn(), "new").unwrap().unwrap();
+        assert_eq!(read_back.emoji.as_deref(), Some("📡"));
+        assert_eq!(read_back.updated_at, Some(1_700_000_100_000));
+    }
+
+    #[test]
+    fn delete_paper_notebook_removes_the_payload_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = SessionStore::open(dir.path().join("study.db")).unwrap();
+        let fresh = PaperNotebook {
+            id: "gone".into(),
+            title: "待删".into(),
+            question: String::new(),
+            sources: Vec::new(),
+            notes: Vec::new(),
+            pending_papers: Vec::new(),
+            emoji: None,
+            updated_at: None,
+        };
+        save(store.conn_mut(), &fresh).unwrap();
+        store
+            .conn_mut()
+            .execute("DELETE FROM paper_notebooks WHERE id = 'gone'", [])
+            .unwrap();
+        assert!(read(store.conn(), "gone").unwrap().is_none());
+    }
 
     #[test]
     fn add_chat_note_creates_notebook_dedupes_and_appends() {

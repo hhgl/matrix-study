@@ -1406,6 +1406,12 @@ export interface PaperNotebook {
   sources: string[];
   notes: NotebookEvidence[];
   pendingPapers?: NotebookPaper[];
+  emoji?: string;
+  updatedAt?: number;
+}
+
+export function deletePaperNotebook(notebookId: string) {
+  return invoke<void>("delete_paper_notebook", { id: notebookId });
 }
 
 export function queueNotebookPapers(notebookId: string, title: string | null, papers: NotebookPaper[]) {
