@@ -728,7 +728,7 @@ function sendPrompt(prompt: { text: string; mode: ResearchMode }) {
             <button type="button" class="tune" aria-label="研究选项" :aria-expanded="optionsOpen"
               data-action="research-options" @click="optionsOpen = !optionsOpen">⚙</button>
             <textarea ref="composer" v-model="question" aria-label="研究问题" maxlength="4000" rows="1"
-              placeholder="提问或创作内容，输入 @ 选择文献" :disabled="busy" @input="onQuestionInput" />
+              placeholder="提问或创作内容，输入 @ 选择文献" @input="onQuestionInput" />
             <button type="button" class="chip sources-chip" :aria-expanded="sourcesOpen" :disabled="busy"
               @click="sourcesOpen = !sourcesOpen; sourceSearch = ''">
               {{ sourceIds.length ? `${sourceIds.length} 个来源` : "选择文献" }}

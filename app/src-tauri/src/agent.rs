@@ -996,6 +996,16 @@ fn run_step_budget(source_count: usize) -> usize {
     }
 }
 
+/// Wall-clock cap for one research turn. Every LLM call already carries its
+/// own timeout, but the loop stacks many of them; without a total deadline a
+/// slow provider can keep the UI "running" for hours.
+const TURN_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+fn turn_expired(started: std::time::Instant, limit: std::time::Duration) -> bool {
+    started.elapsed() >= limit
+}
+
+
 /// Detects tool-call markup that leaked into plain text: the model writing a
 /// call with its native wire syntax (DeepSeek's DSML, or antml-style
 /// `<invoke>`) when the request carried no parsable `tools` channel — e.g.
@@ -1216,6 +1226,7 @@ pub(crate) async fn answer(
     let mut final_text = String::new();
     let mut rounds = 0usize;
     let mut compacted_notes: Vec<String> = Vec::new();
+    let turn_started = std::time::Instant::now();
     /// Fails the run with the steps taken so far (cancellation or model error).
     macro_rules! fail {
         ($message:expr) => {
@@ -1228,6 +1239,9 @@ pub(crate) async fn answer(
     loop {
         if state.is_research_cancelled() {
             fail!("已取消".to_string());
+        }
+        if turn_expired(turn_started, TURN_TIME_LIMIT) {
+            fail!("单轮回答超过 15 分钟时限，已停止。可稍后重试，或缩小问题范围（如减少文献数、改用更聚焦的问法）。".to_string());
         }
         let allow_tools = rounds < max_steps;
         // Budget pass: fold old tool rounds into a summary, then (if still over)
@@ -1440,6 +1454,14 @@ mod tests {
     fn step_budget_grows_for_large_scopes() {
         assert_eq!(run_step_budget(8), MAX_STEPS);
         assert_eq!(run_step_budget(30), MAX_STEPS + 8);
+    }
+
+    #[test]
+    fn turn_deadline_fires_after_limit() {
+        let started = std::time::Instant::now();
+        assert!(!turn_expired(started, std::time::Duration::from_secs(3600)));
+        let long_ago = std::time::Instant::now() - std::time::Duration::from_secs(10);
+        assert!(turn_expired(long_ago, std::time::Duration::from_secs(5)));
     }
 
     #[test]
