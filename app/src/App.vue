@@ -2500,6 +2500,7 @@ async function reloadLlm() {
         <ChatPanel
           :fullscreen="chatFullscreen"
           :paper="isPaper"
+          :spec="isSpec"
           :course-id="courses.active?.id"
           :course-title="courses.active?.title"
           :can-insert-note="!isDocument && !!textbookNotes?.ready"

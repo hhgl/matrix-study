@@ -42,6 +42,13 @@ describe("ChatPanel", () => {
     expect(wrapper.find(".ctx-toggle").exists()).toBe(true);
   });
 
+  it("uses the spec expert panel for spec reading, without course controls", () => {
+    const wrapper = mountPanel({ spec: true, courseTitle: "3GPP TS 38.300" });
+    expect(wrapper.find(".chat-title").text()).toBe("规范问答");
+    expect(wrapper.find(".ctx-toggle").exists()).toBe(false);
+    expect(wrapper.text()).toContain("规范阅读问答");
+  });
+
   it("tracks the guided stage from the user's stage triggers", async () => {
     const wrapper = mountPanel({ paper: true });
     const store = useChatStore();

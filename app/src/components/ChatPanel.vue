@@ -19,6 +19,7 @@ const props = defineProps<{
   fullscreen?: boolean;
   canInsertNote?: boolean;
   paper?: boolean;
+  spec?: boolean;
   courseId?: string;
   courseTitle?: string;
 }>();
@@ -96,7 +97,8 @@ const saveNoteError = ref<{ id: string; message: string } | null>(null);
 const notebookId = computed(() => (props.courseId ? `chat-${props.courseId}` : ""));
 const notebookTitle = computed(() => {
   if (!props.courseTitle) return "";
-  return `${props.paper ? "论文导读" : "课程问答"} · ${props.courseTitle}`;
+  const prefix = props.paper ? "论文导读" : props.spec ? "规范阅读" : "课程问答";
+  return `${prefix} · ${props.courseTitle}`;
 });
 function noteMessageId(i: number): string {
   return `${chat.sessionId ?? "local"}-${i}`;
@@ -186,7 +188,7 @@ watch(followups, async () => {
 <template>
   <div class="chat-panel" :style="{ '--md-strong-color': strongColor }">
     <div class="chat-head">
-      <span class="chat-title">{{ props.paper ? "论文导读" : "课程问答" }}</span>
+      <span class="chat-title">{{ props.paper ? "论文导读" : props.spec ? "规范问答" : "课程问答" }}</span>
       <span
         v-if="paperStage"
         class="stage-chip"
@@ -194,7 +196,7 @@ watch(followups, async () => {
         data-role="paper-stage"
       >阶段{{ paperStage }}</span>
       <label
-        v-if="!props.paper"
+        v-if="!props.paper && !props.spec"
         class="ctx-toggle"
         title="提问时自动附带当前播放位置前后 2 分钟转写"
       >
@@ -243,6 +245,9 @@ watch(followups, async () => {
       <div v-if="!chat.messages.length" class="chat-hint">
         <template v-if="props.paper">
           论文导读分三阶段：先发任意问题会得到宏观解读（阶段一）；回复「进入阶段二」深入机制、公式与实验，「进入阶段三」进入费曼自测、批判审视与复现路线。阶段之间的追问随时可以，回答会标注出处；可以在 PDF 上「框选截图」把公式或段落附在问题里。
+        </template>
+        <template v-else-if="props.spec">
+          规范阅读问答：以无线通信（4G/5G/6G）专家视角，依据规范原文回答，结论标注条款/章节与页码；规范未规定的内容会明确说明，并区分原文与专业解释。可以在 PDF 上「框选截图」把条款或图附在问题里。
         </template>
         <template v-else-if="(indexStore.index?.episodes.length ?? 0) > 0 || !indexStore.loaded">
           暂停视频后在这里提问。问题会自动附带当前播放位置前后约 2 分钟的讲课转写作为上下文。也可以在 PDF 上「框选截图」把题图附在问题里。

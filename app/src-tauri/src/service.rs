@@ -253,6 +253,21 @@ pub fn paper_stage_from_messages(messages: &[crate::store::StoredMessage]) -> Pa
     stage
 }
 
+/// Prompt for spec (协议/规范) courses: a wireless-domain expert companion,
+/// not a course TA — specs have no videos, no textbook and no instructor.
+pub fn spec_system_prompt_for(title: &str) -> String {
+    format!(
+        "你是无线通信领域的资深专家，精通 3GPP 4G/5G/6G 网络架构与协议规范\
+（NR/NG-RAN、RRC、PDCP/RLC/MAC/PHY、网络切片、O-RAN 与 AI-RAN 等），正在陪用户精读规范「{}」。\
+这是规范阅读问答，不是课程辅导：没有课程视频与教材，规范原文是唯一材料。\
+回答时遵守：结论标注出处（条款号/章节与页码）；规范没写的内容先说明「规范未规定」，\
+再明确区分「规范原文」与「你的专业解释」，不要把解释伪装成规范内容；\
+涉及流程、消息时序或实体关系时按规范逻辑逐步说明；术语可用英文原名并给中文解释；回答用中文。{}",
+        title.trim(),
+        SYSTEM_PROMPT_BASE
+    )
+}
+
 /// Prompt for a specific course: the title/instructor come from the package.
 pub fn system_prompt_for(title: &str, instructor: &str) -> String {
     let who = if instructor.trim().is_empty() {
@@ -1176,6 +1191,8 @@ impl AppState {
         let course = self.course();
         if course.kind == "paper" {
             paper_system_prompt_for(&course.title, stage)
+        } else if course.kind == "spec" {
+            spec_system_prompt_for(&course.title)
         } else {
             system_prompt_for(&course.title, &course.instructor)
         }
@@ -3157,6 +3174,28 @@ mod tests {
         let three = paper_system_prompt_for("Mistral 7B", PaperStage::Three);
         assert!(three.contains("费曼自测") && three.contains("复现路线图"), "{}", three);
         assert!(three.contains("阅读完成"), "{}", three);
+    }
+
+    #[test]
+    fn spec_courses_use_the_wireless_expert_prompt() {
+        let mut fixture = setup();
+        fixture.state.library_path = fixture.tmp.path().join("library.json");
+        let directory = fixture.tmp.path().join("spec");
+        let mut spec = Course::new("38300", "3GPP TS 38.300", directory);
+        spec.kind = "spec".into();
+        fs::create_dir_all(spec.data_dir()).unwrap();
+        fixture.state.add_course(spec).unwrap();
+        fixture.state.switch_course("38300").unwrap();
+        let prompt = fixture.state.system_prompt();
+        // 无线领域专家人设，不是课程助教。
+        assert!(prompt.contains("无线"), "{}", prompt);
+        assert!(prompt.contains("5G") && prompt.contains("6G"), "{}", prompt);
+        assert!(!prompt.contains("课程助教"), "{}", prompt);
+        assert!(!prompt.contains("依据课程视频"), "{}", prompt);
+        // 规范原文为唯一材料，结论标注条款出处。
+        assert!(prompt.contains("规范未规定") && prompt.contains("条款"), "{}", prompt);
+        // LaTeX 纪律沿用共享基础提示词。
+        assert!(prompt.contains('$'), "{}", prompt);
     }
 
     #[test]
