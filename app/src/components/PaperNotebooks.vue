@@ -56,7 +56,7 @@ const availableSources = computed(() => sources.value.filter((source) => active.
 const chosenSources = ref<string[] | null>(null);
 const researchSources = computed(() => {
   const ids = availableSources.value.map(({ id }) => id);
-  return chosenSources.value === null ? (ids.length <= 8 ? ids : [])
+  return chosenSources.value === null ? ids
     : chosenSources.value.filter(id => ids.includes(id));
 });
 function toggleResearchSource(id: string, checked: boolean) {
@@ -247,7 +247,7 @@ function exportMarkdown() {
             <input v-model="documentQuery" type="search" aria-label="搜索专题文献" placeholder="搜索标题或作者" />
           </div>
           <p v-if="!visibleDocuments.length" role="status">没有匹配的专题文献。</p>
-          <p>本轮问答已选 {{ researchSources.length }} / 8 篇</p>
+          <p>本轮问答已选 {{ researchSources.length }} 篇</p>
           <div class="document-grid">
             <div v-for="source in visibleDocuments" :key="source.id">
               <button class="document-card" type="button" @click="emit('open-source', source.id)">
@@ -255,7 +255,6 @@ function exportMarkdown() {
                 <strong>{{ source.title }}</strong>
               </button>
               <label><input type="checkbox" :checked="researchSources.includes(source.id)"
-                :disabled="researchSources.length >= 8 && !researchSources.includes(source.id)"
                 @change="toggleResearchSource(source.id, ($event.target as HTMLInputElement).checked)" /> 本轮使用</label>
             </div>
           </div>

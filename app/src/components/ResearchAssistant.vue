@@ -310,7 +310,6 @@ function setSources(ids: string[], topicId?: string, initialQuestion?: string, i
     question.value = initialQuestion.trim();
     if (!initialMode) mode.value = "closeReading";
   }
-  if (sourceIds.value.length > 8) scopeNotice.value = "请移除部分文献，本轮最多可使用 8 篇。";
 }
 
 defineExpose({ setSources });
@@ -363,18 +362,19 @@ async function submitNote() {
 function toggleSource(id: string) {
   sourceIds.value = sourceIds.value.includes(id)
     ? sourceIds.value.filter((source) => source !== id)
-    : [...sourceIds.value, id].slice(0, 8);
-  if (sourceIds.value.length <= 8) scopeNotice.value = "";
+    : [...sourceIds.value, id];
+  scopeNotice.value = "";
 }
 
-/// 全选 fills the scope with this library's documents (backend caps at 8).
+/// 全选 fills the scope with this library's documents (no cap: the research
+/// harness searches broadly and reads selectively).
 function toggleAllSources() {
   const allChecked = sourceIds.value.length > 0
     && libraryDocs.value.every(item => sourceIds.value.includes(item.id));
   if (allChecked) {
     sourceIds.value = [];
   } else {
-    sourceIds.value = libraryDocs.value.slice(0, 8).map(({ id }) => id);
+    sourceIds.value = libraryDocs.value.map(({ id }) => id);
   }
   scopeNotice.value = "";
 }
@@ -400,7 +400,7 @@ function selectSource(id: string) {
 
 async function send() {
   const prompt = question.value.trim();
-  if (!prompt || busy.value || !historyReady.value || sourceIds.value.length > 8 || sourceIds.value.length < minimumSources.value) return;
+  if (!prompt || busy.value || !historyReady.value || sourceIds.value.length < minimumSources.value) return;
   if (engine.value === "notebooklm" && !bindingValid.value) return;
   const remote = engine.value === "notebooklm" ? {
     notebookId: remoteNotebook.value.trim(),
@@ -734,7 +734,7 @@ function sendPrompt(prompt: { text: string; mode: ResearchMode }) {
               {{ sourceIds.length ? `${sourceIds.length} 个来源` : "选择文献" }}
             </button>
             <button class="send circle" type="submit" aria-label="发送问题"
-              :disabled="busy || !historyReady || sourceIds.length > 8 || sourceIds.length < minimumSources || (engine === 'notebooklm' && !bindingValid) || !question.trim()">
+              :disabled="busy || !historyReady || sourceIds.length < minimumSources || (engine === 'notebooklm' && !bindingValid) || !question.trim()">
               {{ busy ? "…" : "↑" }}
             </button>
           </div>

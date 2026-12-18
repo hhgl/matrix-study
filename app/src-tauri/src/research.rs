@@ -299,6 +299,26 @@ fn rank_chunks(
         .collect()
 }
 
+/// Shared request validation for both research engines (the extract pipeline
+/// and the agent loop). Source count is deliberately unlimited: context cost
+/// scales with what the model actually reads (tool results / fitted excerpts),
+/// not with how many sources are mounted.
+pub(crate) fn validate_research_request(
+    question: &str,
+    source_count: usize,
+    mode: ResearchMode,
+) -> Result<(), String> {
+    let question = question.trim();
+    if question.is_empty() || question.chars().count() > 4000 {
+        return Err("请输入 1–4000 字的问题。".into());
+    }
+    let minimum = if mode == ResearchMode::Compare { 2 } else { 1 };
+    if mode != ResearchMode::General && source_count < minimum {
+        return Err(format!("此研究模式至少需要选择 {minimum} 篇文献。"));
+    }
+    Ok(())
+}
+
 pub(crate) async fn answer(
     state: &AppState,
     question: &str,
@@ -308,14 +328,8 @@ pub(crate) async fn answer(
     notes: Vec<serde_json::Value>,
 ) -> Result<ResearchAnswer, String> {
     let question = question.trim();
-    if question.is_empty() || question.chars().count() > 4000 || source_ids.len() > 8 {
-        return Err("请输入 1–4000 字的问题，每次最多选择 8 篇文献。".into());
-    }
-    let minimum = if mode == ResearchMode::Compare { 2 } else { 1 };
     let distinct_sources = source_ids.iter().collect::<std::collections::HashSet<_>>();
-    if mode != ResearchMode::General && distinct_sources.len() < minimum {
-        return Err(format!("此研究模式至少需要选择 {minimum} 篇文献。"));
-    }
+    validate_research_request(question, distinct_sources.len(), mode)?;
     let previous_question = history.iter().rev().find(|message| message.role == "user");
     let query = format!(
         "{} {}",
@@ -507,6 +521,20 @@ pub(crate) async fn answer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn research_request_validation_has_no_source_cap() {
+        // 来源数量不设上限：上下文成本取决于模型实际读了多少，而非挂载了多少。
+        assert!(validate_research_request("问题", 30, ResearchMode::Compare).is_ok());
+        assert!(validate_research_request("问题", 8, ResearchMode::CloseReading).is_ok());
+        assert!(validate_research_request("", 3, ResearchMode::General).is_err());
+        assert!(validate_research_request(&"长".repeat(4001), 3, ResearchMode::General).is_err());
+        assert_eq!(
+            validate_research_request("问题", 1, ResearchMode::Compare).unwrap_err(),
+            "此研究模式至少需要选择 2 篇文献。"
+        );
+        assert!(validate_research_request("问题", 0, ResearchMode::General).is_ok());
+    }
 
     #[test]
     fn system_prompt_guides_multipaper_summary_structure() {

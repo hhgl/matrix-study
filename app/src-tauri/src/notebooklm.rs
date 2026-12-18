@@ -199,11 +199,11 @@ pub(crate) async fn ask(
     selected: &[String],
 ) -> Result<ResearchAnswer, String> {
     if !valid_id(&binding.notebook_id)
-        || !(1..=8).contains(&selected.len())
+        || selected.is_empty()
         || question.trim().is_empty()
         || question.chars().count() > 4000
     {
-        return Err("请填写完整 NotebookLM 笔记本 ID、问题，并选择 1–8 篇文献。".into());
+        return Err("请填写完整 NotebookLM 笔记本 ID、问题，并至少选择 1 篇文献。".into());
     }
     let mut sources = HashMap::new();
     for id in selected {
