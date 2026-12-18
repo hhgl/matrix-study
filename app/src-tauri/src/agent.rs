@@ -963,6 +963,51 @@ fn seed_messages(
     messages
 }
 
+/// Detects tool-call markup that leaked into plain text: the model writing a
+/// call with its native wire syntax (DeepSeek's DSML, or antml-style
+/// `<invoke>`) when the request carried no parsable `tools` channel — e.g.
+/// after the step budget exhausted the tool rounds.
+fn tool_call_markup(text: &str) -> bool {
+    text.contains("<||DSML||") || text.contains("||DSML||") || text.contains("<invoke ")
+}
+
+/// Removes lines carrying tool-call markup, keeping surrounding prose.
+fn strip_tool_markup(text: &str) -> String {
+    if !tool_call_markup(text) {
+        return text.to_string();
+    }
+    text.lines()
+        .filter(|line| !tool_call_markup(line))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
+const MARKUP_CORRECTION: &str = "你的上一条回复输出的是工具调用标记文本，不是回答正文。工具调用轮数已用尽，不能再读取新章节或调用任何工具。请直接基于已经读到的内容输出最终回答：用中文书写，用 [S1] 这样的形式标注来源；未读到的部分如实说明。不要输出任何工具调用标记。";
+
+/// Finalize after the model leaked tool-call markup as plain text. Re-asks
+/// once for a plain answer (without tools); if that still fails, strips the
+/// markup lines so surviving prose can still serve as the answer.
+async fn finalize_after_markup_leak(
+    endpoint: &llm::ChatEndpoint,
+    system: &str,
+    messages: &[Value],
+    raw: &str,
+    trimmed: &str,
+) -> String {
+    let mut corrective = messages.to_vec();
+    corrective.push(json!({"role": "assistant", "content": raw}));
+    corrective.push(json!({"role": "user", "content": MARKUP_CORRECTION}));
+    if let Ok(retry) = llm::messages_with_tools(endpoint, system, &corrective, None, 3000).await {
+        let text = retry.text.trim().to_string();
+        if !text.is_empty() && !tool_call_markup(&text) {
+            return text;
+        }
+    }
+    strip_tool_markup(trimmed)
+}
+
 /// Run the research agent. Mirrors `research::answer`'s validation and source
 /// labels; the model drives tool use and finally writes the answer.
 pub(crate) async fn answer(
@@ -1237,7 +1282,20 @@ pub(crate) async fn answer(
         })?;
         state.record_usage(input_chars, reply.input_tokens.max(0) as usize);
         if reply.tool_calls.is_empty() || !allow_tools {
-            final_text = reply.text.trim().to_string();
+            let text = reply.text.trim().to_string();
+            if tool_call_markup(&text) {
+                toolbox.push_step(AgentStep {
+                    kind: "context".into(),
+                    name: "markup_leak_retry".into(),
+                    input: String::new(),
+                    summary: "模型把工具调用写成了标记文本，已要求其直接给出回答".into(),
+                });
+                final_text =
+                    finalize_after_markup_leak(&endpoint, &turn_system, &messages, &reply.text, &text)
+                        .await;
+            } else {
+                final_text = text;
+            }
             break;
         }
         let mut blocks: Vec<Value> = Vec::new();
@@ -1332,6 +1390,31 @@ pub(crate) async fn answer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_call_markup_detects_leaked_call_syntax() {
+        let leaked = concat!(
+            "<||DSML||calls> <||DSML||invoke name=\"read_section\"> ",
+            "<||DSML||parameter name=\"section\" string=\"true\">4.3 Task-Aware</||DSML||parameter> ",
+            "<||DSML||parameter name=\"source\" string=\"true\">S8</||DSML||parameter> ",
+            "</||DSML||invoke> </||DSML||calls>",
+        );
+        assert!(tool_call_markup(leaked));
+        assert!(tool_call_markup("<invoke name=\"read_section\">"));
+        assert!(tool_call_markup("前文 <||DSML||invoke name=\"x\">"));
+        assert!(!tool_call_markup("正常回答，带 [S1] 标注与公式 \\theta。"));
+        assert!(!tool_call_markup("section 4.3 由 S8 覆盖"));
+    }
+
+    #[test]
+    fn strip_tool_markup_keeps_prose_and_drops_markup_lines() {
+        let mixed = "结论：语义反馈优于全带宽重构 [S8]。\n<||DSML||invoke name=\"read_section\"> junk </||DSML||invoke>\n依据见 5.2 节。";
+        assert_eq!(
+            strip_tool_markup(mixed),
+            "结论：语义反馈优于全带宽重构 [S8]。\n依据见 5.2 节。"
+        );
+        assert_eq!(strip_tool_markup("no markup"), "no markup");
+    }
 
     #[test]
     fn cited_labels_find_s_markers_and_ignore_other_brackets() {
