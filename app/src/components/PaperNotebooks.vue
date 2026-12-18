@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { deletePaperNotebook, loadPaperNotebooks, queueNotebookPapers, type Course, type PaperNotebook as Notebook } from "../api";
 import { renderMarkdown } from "../lib/renderMarkdown";
@@ -42,6 +42,7 @@ const libraryView = ref<"grid" | "list">("grid");
 const menuOpenId = ref("");
 const renamingId = ref("");
 const renameDraft = ref("");
+const renameInput = ref<HTMLInputElement | null>(null);
 const deletingId = ref("");
 const active = computed(() => notebooks.value.find((item) => item.id === selected.value));
 const importing = computed(() => props.importingNotebooks?.includes(selected.value) ?? false);
@@ -110,10 +111,13 @@ function toggleMenu(id: string) {
   deletingId.value = "";
 }
 
-function startRename(notebook: Notebook) {
+async function startRename(notebook: Notebook) {
   renamingId.value = notebook.id;
   renameDraft.value = notebook.title;
   menuOpenId.value = "";
+  await nextTick();
+  renameInput.value?.focus();
+  renameInput.value?.select();
 }
 
 async function commitRename() {
@@ -314,13 +318,14 @@ function exportMarkdown() {
               </div>
             </div>
           </div>
-          <button type="button" class="card-open" @click="openNotebook(item.id)">
-            <strong v-if="renamingId !== item.id">{{ item.title }}</strong>
-            <form v-else @submit.prevent="commitRename" @keydown.esc.prevent="cancelRename">
-              <input v-model="renameDraft" aria-label="专题名称" @blur="cancelRename" />
-            </form>
+          <button v-if="renamingId !== item.id" type="button" class="card-open" @click="openNotebook(item.id)">
+            <strong>{{ item.title }}</strong>
             <p class="card-meta">{{ formatDate(item.updatedAt) }} · {{ item.sources.length }} 个来源</p>
           </button>
+          <form v-else class="card-open" @submit.prevent="commitRename">
+            <input ref="renameInput" v-model="renameDraft" aria-label="专题名称"
+              @blur="cancelRename" @keydown.esc.prevent="cancelRename" />
+          </form>
         </article>
       </div>
       <p v-else-if="libraryQuery" class="empty-hint" role="status">没有匹配的专题。</p>
@@ -493,7 +498,7 @@ h4 { font-size: 16px; }
 .card-open { display: grid; align-content: start; gap: 8px; flex: 1; padding: 0; border: 0; background: none; text-align: left; cursor: pointer; }
 .card-open strong { font-size: 17px; overflow-wrap: anywhere; }
 .card-meta { margin: 0; color: var(--muted); font-size: 13px; }
-.card-open form input { width: 100%; padding: 5px 8px; border: 1px solid var(--accent); border-radius: 7px; background: var(--panel); font: inherit; }
+.card-open form input, .card-open input { width: 100%; padding: 5px 8px; border: 1px solid var(--accent); border-radius: 7px; background: var(--panel); font: inherit; }
 .empty-hint { color: var(--muted); }
 .crumb-row { margin-bottom: 10px; }
 .crumb { border: 0; background: none; padding: 4px 0; color: var(--muted); cursor: pointer; }

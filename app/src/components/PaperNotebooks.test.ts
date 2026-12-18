@@ -134,6 +134,25 @@ it("renames a notebook from the card menu", async () => {
   localStorage.clear();
 });
 
+it("cancels rename on Escape without saving", async () => {
+  localStorage.clear();
+  makeStore([{ id: "n1", title: "原名", question: "", sources: [], notes: [] }]);
+  const savesBefore = invoke.mock.calls.filter(([command]) => command === "save_paper_notebook").length;
+  const wrapper = mount(PaperNotebooks, { props: { ...props, currentSource: "" }, attachTo: document.body });
+  await flushPromises();
+  await wrapper.get("article.notebook-card .card-menu > button").trigger("click");
+  await wrapper.get("article.notebook-card .card-menu-pop button").trigger("click");
+  const input = wrapper.get('article.notebook-card input[aria-label="专题名称"]');
+  await input.setValue("改名");
+  await input.trigger("keydown.esc");
+  await flushPromises();
+  expect(wrapper.get("article.notebook-card strong").text()).toBe("原名");
+  const savesAfter = invoke.mock.calls.filter(([command]) => command === "save_paper_notebook").length;
+  expect(savesAfter).toBe(savesBefore);
+  wrapper.unmount();
+  localStorage.clear();
+});
+
 it("deletes a notebook after confirmation", async () => {
   localStorage.clear();
   makeStore([{ id: "n1", title: "待删专题", question: "", sources: [], notes: [] }]);
