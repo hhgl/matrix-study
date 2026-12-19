@@ -73,6 +73,10 @@ struct ToolSource {
     chunks: Vec<retrieval::Chunk>,
     sections: Vec<paper::SectionText>,
     passages_read: usize,
+    /// Lead authors from the course's `instructor` field, for the catalog line.
+    authors: String,
+    /// Full arXiv id parsed from the paper directory name (`arXiv:2504.02781`).
+    arxiv_id: String,
 }
 
 struct Toolbox<'a> {
@@ -103,6 +107,27 @@ impl<'a> Toolbox<'a> {
             on_step(&step);
         }
         self.steps.push(step);
+    }
+
+    /// D1 meta write-back: whenever a read_section call lands on a real
+    /// abstract, cache it so later survey turns skip the read. Best-effort —
+    /// cache failures never fail the turn.
+    fn capture_abstract(&mut self, si: usize, text: &str) {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or_default();
+        let source = &self.sources[si];
+        let Some(meta) = paper_meta_from_abstract(
+            &source.id,
+            &source.title,
+            &source.authors,
+            text,
+            stamp,
+        ) else {
+            return;
+        };
+        let _ = self.store.save_paper_meta(&meta);
     }
 
     fn run(&mut self, name: &str, input: &Value) -> Result<String, String> {
@@ -475,6 +500,9 @@ impl<'a> Toolbox<'a> {
         let source_id = source.id.clone();
         let source_title = source.title.clone();
         self.sources[si].passages_read += 1;
+        if wanted == "abstract" {
+            self.capture_abstract(si, &text);
+        }
         let mut head = format!("[{source_label} §{number}");
         if let Some(page) = page {
             head.push_str(&format!(" p.{page}"));
@@ -963,28 +991,369 @@ fn seed_messages(
     messages
 }
 
-/// One line of the source catalog shown to the model. Long titles are
-/// truncated so mounting many sources keeps the fixed prompt cost low.
-fn source_catalog_line(label: &str, title: &str, chunks: usize) -> String {
+/// Derives a human-readable date anchor from a course id that embeds an arXiv
+/// id (`arXiv2504027-2cff` → `预印本 2025-04`). Papers' extracted text usually
+/// lacks their own publication date, so this is the only systematic timeline
+/// anchor the model sees; empty for non-arXiv ids or invalid months.
+fn arxiv_date_hint(source_id: &str) -> String {
+    let digits: String = source_id
+        .strip_prefix("arXiv")
+        .or_else(|| source_id.strip_prefix("arxiv"))
+        .map(|rest| rest.chars().take_while(|c| c.is_ascii_digit()).collect())
+        .unwrap_or_default();
+    if digits.len() < 4 {
+        return String::new();
+    }
+    let year: u32 = digits[0..2].parse().unwrap_or(99);
+    let month: u32 = digits[2..4].parse().unwrap_or(0);
+    if !(1..=12).contains(&month) {
+        return String::new();
+    }
+    format!("预印本 20{year:02}-{month:02}")
+}
+
+/// Lead authors from a course's `instructor` field ("Last, First, ..." or
+/// "First Last, ..." lists): the first four names, footnote stars stripped,
+/// " 等" appended when more remain. The overview table's affiliation column
+/// needs names the body text alone rarely shows compactly.
+fn authors_hint(instructor: &str) -> String {
+    let mut parts: Vec<String> = instructor
+        .split(',')
+        .map(|p| p.trim().replace('∗', "").trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect();
+    let more = parts.len() > 4;
+    if more {
+        parts.truncate(4);
+    }
+    let mut joined = parts.join(", ");
+    if more {
+        joined.push_str(" 等");
+    }
+    joined
+}
+
+/// Full arXiv id from a paper's directory name (`.../arXiv-2504.02781` ->
+/// `arXiv:2504.02781`); optional `v2` version suffix tolerated. Empty for
+/// paths that carry no arXiv id — the catalog line then falls back to the
+/// date-only hint derived from the course id.
+fn arxiv_id_from_path(path: &str) -> String {
+    let base = std::path::Path::new(path)
+        .file_name()
+        .map(|f| f.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let Some(idx) = base.find("arXiv-") else {
+        return String::new();
+    };
+    let mut id = &base[idx + "arXiv-".len()..];
+    // Optional version suffix: arXiv-2609.27659v2 -> 2609.27659.
+    if let Some(pos) = id.rfind('v') {
+        let (head, tail) = id.split_at(pos);
+        let digits = &tail[1..];
+        if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+            id = head;
+        }
+    }
+    let mut chars = id.chars();
+    let valid = id.len() >= 9
+        && id.len() <= 10
+        && chars.by_ref().take(4).all(|c| c.is_ascii_digit())
+        && id.as_bytes()[4] == b'.'
+        && id[5..].chars().all(|c| c.is_ascii_digit());
+    if valid {
+        format!("arXiv:{id}")
+    } else {
+        String::new()
+    }
+}
+
+/// D2: how much paper text may be inlined into the seed prompt. Small
+/// corpora skip retrieval entirely (no chunk-breakage); survey scopes one
+/// tier up get an abstract+conclusion skeleton; everything else stays RAG.
+/// 48K chars ≈ 24K tokens (~37% of the 64K-token agent window), the deep
+/// budget for CloseReading ≈ 40K tokens — the seed is never folded, so it
+/// must leave room for tool rounds.
+const INLINE_CHARS_LIMIT: usize = 48_000;
+const INLINE_CHARS_LIMIT_DEEP: usize = 80_000;
+const SKELETON_CHARS_LIMIT: usize = 96_000;
+const SKELETON_SEED_CHARS: usize = 20_000;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SeedMode {
+    /// Whole sources inlined into the seed prompt.
+    Full,
+    /// Abstract + conclusion per source inlined; details stay on tools.
+    Skeleton,
+    /// Today's retrieval loop, unchanged.
+    Retrieval,
+}
+
+fn inline_mode(total_chars: usize, mode: ResearchMode) -> SeedMode {
+    match mode {
+        // Targeted-evidence modes: retrieval first, never dilute with full text.
+        ResearchMode::ClaimCheck | ResearchMode::Reproduction => SeedMode::Retrieval,
+        // Deep reading: a single paper usually fits; a skeleton is useless here.
+        ResearchMode::CloseReading => (total_chars <= INLINE_CHARS_LIMIT_DEEP)
+            .then_some(SeedMode::Full)
+            .unwrap_or(SeedMode::Retrieval),
+        // Survey modes: full → skeleton → retrieval.
+        _ => {
+            if total_chars <= INLINE_CHARS_LIMIT {
+                SeedMode::Full
+            } else if total_chars <= SKELETON_CHARS_LIMIT {
+                SeedMode::Skeleton
+            } else {
+                SeedMode::Retrieval
+            }
+        }
+    }
+}
+
+fn corpus_chars(sources: &[ToolSource]) -> usize {
+    sources
+        .iter()
+        .map(|source| source.chunks.iter().map(|chunk| chunk.text.chars().count()).sum::<usize>())
+        .sum()
+}
+
+fn section_header(number: &str, title: &str) -> String {
+    if title.is_empty() {
+        format!("§{number}\n")
+    } else {
+        format!("§{number} {title}\n")
+    }
+}
+
+/// Whole sources inlined greedily: a source fits or it is skipped entirely
+/// (partial papers are worse than none — the skip list names the sources so
+/// the model knows it must search them).
+fn inline_text(sources: &[ToolSource], budget: usize) -> String {
+    let mut used = 0usize;
+    let mut blocks = Vec::new();
+    let mut skipped = Vec::new();
+    for source in sources {
+        let body = if source.sections.is_empty() {
+            source
+                .chunks
+                .iter()
+                .map(|chunk| match &chunk.section {
+                    Some(name) => format!("§{name}\n{}", chunk.text.trim()),
+                    None => chunk.text.trim().to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        } else {
+            source
+                .sections
+                .iter()
+                .map(|item| {
+                    let (number, title) = section_label(item);
+                    format!("{}{}", section_header(&number, &title), item.text.trim())
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        };
+        let cost = source.title.chars().count() + body.chars().count();
+        if used + cost > budget {
+            skipped.push(source.label.clone());
+            continue;
+        }
+        used += cost;
+        blocks.push(format!("[{}] {}（全文内联，直接引用）\n{}", source.label, source.title, body));
+    }
+    let mut out = format!(
+        "以下文献的全文已内联，优先直接引用内联文本作答，通常不再需要检索：\n{}\n",
+        blocks.join("\n\n")
+    );
+    if !skipped.is_empty() {
+        let labels = skipped.iter().map(|label| format!("[{label}]")).collect::<Vec<_>>().join("、");
+        out.push_str(&format!(
+            "（{labels} 超出内联预算，未内联——请用 search_passages / read_section 检索该文献）\n"
+        ));
+    }
+    out
+}
+
+/// Abstract + last section per source (sections preferred, chunks as
+/// fallback), each half of the per-source budget so both survive.
+fn skeleton_text(sources: &[ToolSource], budget: usize) -> String {
+    if sources.is_empty() {
+        return String::new();
+    }
+    let per_source = (budget / sources.len()).max(400);
+    let take = per_source / 2;
+    let mut blocks = Vec::new();
+    for source in sources {
+        let mut parts = Vec::new();
+        let abstract_idx = source
+            .sections
+            .iter()
+            .position(|item| section_matches(item, "abstract"));
+        if let Some(idx) = abstract_idx {
+            let text = source.sections[idx].text.trim().chars().take(take).collect::<String>();
+            parts.push(format!("摘要：{text}"));
+        }
+        // conclusion: the last section, unless it is the abstract itself
+        let last_idx = source.sections.len().checked_sub(1);
+        if let Some(idx) = last_idx {
+            if Some(idx) != abstract_idx {
+                let (number, title) = section_label(&source.sections[idx]);
+                let text = source.sections[idx].text.trim().chars().take(take).collect::<String>();
+                parts.push(format!("结论（§{number} {title}）：{text}"));
+            }
+        }
+        if parts.is_empty() {
+            if let Some(first) = source.chunks.first() {
+                parts.push(format!("摘要：{}", first.text.trim().chars().take(take).collect::<String>()));
+            }
+            if source.chunks.len() > 1 {
+                if let Some(last) = source.chunks.last() {
+                    parts.push(format!("结论：{}", last.text.trim().chars().take(take).collect::<String>()));
+                }
+            }
+        }
+        if parts.is_empty() {
+            continue;
+        }
+        blocks.push(format!(
+            "[{}] {}（骨架内联，细节需检索）\n{}",
+            source.label,
+            source.title,
+            parts.join("\n")
+        ));
+    }
+    if blocks.is_empty() {
+        return String::new();
+    }
     format!(
-        "[{}] {}（{} 段正文）",
+        "以下文献的摘要与结论已内联（骨架），正文细节仍需 search_passages / read_section 检索：\n{}\n",
+        blocks.join("\n\n")
+    )
+}
+
+/// One line of the source catalog shown to the model. Long titles are
+/// truncated so the whole line — title plus provenance (chunk count, arXiv
+/// id with its preprint date, lead authors) — stays within a fixed budget.
+fn source_catalog_line(
+    label: &str,
+    title: &str,
+    chunks: usize,
+    source_id: &str,
+    authors: &str,
+    arxiv_id: &str,
+) -> String {
+    let mut segs = vec![format!("{chunks} 段正文")];
+    let hint = arxiv_date_hint(source_id);
+    let idseg = if arxiv_id.is_empty() {
+        hint
+    } else if hint.is_empty() {
+        arxiv_id.to_string()
+    } else {
+        format!("预印本 {}（{}）", arxiv_id, hint.trim_start_matches("预印本 "))
+    };
+    if !idseg.is_empty() {
+        segs.push(idseg);
+    }
+    if !authors.is_empty() {
+        segs.push(authors.to_string());
+    }
+    let provenance = format!("（{}）", segs.join("，"));
+    let budget = 140usize
+        .saturating_sub(label.chars().count() + provenance.chars().count() + 5)
+        .max(20);
+    format!(
+        "[{}] {}{}",
         label,
-        title.chars().take(100).collect::<String>(),
-        chunks
+        title.chars().take(budget).collect::<String>(),
+        provenance
     )
 }
 
 /// Breadth strategy for large scopes: search first, read selectively, and
 /// report coverage honestly instead of pretending to have read everything.
-fn breadth_note(count: usize) -> Option<String> {
+/// `cached` sources already have their abstract in the D1 meta cache, so the
+/// abstract floor only applies to the ones still missing.
+fn breadth_note(count: usize, cached: usize) -> Option<String> {
     (count > 8).then(|| {
+        let abstract_rule = if cached >= count {
+            "其余文献直接使用下方已缓存的摘要".to_string()
+        } else if cached > 0 {
+            "其余文献的摘要若已在下方缓存则直接使用，未缓存的仍需 read_section 读一次摘要".to_string()
+        } else {
+            "其余文献也至少用 read_section 读一次摘要".to_string()
+        };
         format!(
-            "共 {count} 篇文献：不要逐篇通读。先跨文献检索（search_passages 不带 source）定位与问题最相关的段落，\
-再对最关键的少数文献用 read_section 深读，其余文献靠检索段落覆盖；\
+            "共 {count} 篇文献：不要逐篇通读正文。先跨文献检索（search_passages 不带 source）定位与问题最相关的段落，\
+再对最关键的少数文献用 read_section 深读，{abstract_rule}，靠检索段落补充细节；\
 回答时说明实际依据了哪些文献，未覆盖的如实声明。"
         )
     })
 }
+
+/// D1 meta write-back: builds a cached meta card from a freshly read
+/// abstract. `None` when the text is too short to be a real abstract (a
+/// wrong `§Abstract` match must not poison the cache). Year comes from the
+/// course id's arXiv hint; the full text is capped so one card stays small.
+fn paper_meta_from_abstract(
+    source_id: &str,
+    title: &str,
+    authors: &str,
+    text: &str,
+    stamp: i64,
+) -> Option<crate::paper_meta::PaperMeta> {
+    let abstract_text: String = text.trim().chars().take(1500).collect();
+    if abstract_text.chars().count() < 60 {
+        return None;
+    }
+    let year = arxiv_date_hint(source_id)
+        .trim_start_matches("预印本 ")
+        .to_string();
+    Some(crate::paper_meta::PaperMeta {
+        source_id: source_id.to_string(),
+        title: title.to_string(),
+        authors: authors.to_string(),
+        year,
+        abstract_text,
+        updated_at: stamp,
+    })
+}
+
+/// D1 seed injection: the cached-abstract block for survey prompts. Cards
+/// follow the catalog's label order; metas outside the current selection are
+/// dropped. Empty string when there is nothing cached — callers just skip it.
+fn meta_cards_block(
+    metas: &[crate::paper_meta::PaperMeta],
+    sources: &[ToolSource],
+) -> String {
+    if metas.is_empty() || sources.is_empty() {
+        return String::new();
+    }
+    let mut lines = Vec::new();
+    for source in sources {
+        let Some(meta) = metas.iter().find(|meta| meta.source_id == source.id) else {
+            continue;
+        };
+        let mut line = format!(
+            "[{}] {} · {}",
+            source.label,
+            meta.year,
+            meta.authors,
+        );
+        if !meta.abstract_text.is_empty() {
+            line.push_str(" · ");
+            line.push_str(&meta.abstract_text.chars().take(240).collect::<String>());
+        }
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "已缓存的文献摘要（已经读过，直接引用即可，不必再 read_section 读这些摘要；正文细节仍需检索或阅读）：\n{}\n",
+        lines.join("\n")
+    )
+}
+
 
 /// Tool-round budget: large scopes get more rounds (they need a broad search
 /// pass plus selective reads); the context harness compacts as it grows.
@@ -1114,6 +1483,8 @@ pub(crate) async fn answer(
             chunks,
             sections,
             passages_read: 0,
+            authors: authors_hint(&course.instructor),
+            arxiv_id: arxiv_id_from_path(course.path.to_string_lossy().as_ref()),
         });
     }
     if sources.is_empty() && mode != ResearchMode::General {
@@ -1142,6 +1513,24 @@ pub(crate) async fn answer(
         recall_scopes,
         write_scope,
         memory_seen,
+    };
+    // D2: small corpora skip retrieval entirely (full inline or skeleton);
+    // the seed message is never folded, so budgets stay well under the window.
+    let seed_mode = inline_mode(corpus_chars(&toolbox.sources), mode);
+    // D1: cached abstracts for survey modes — one SQLite read, no tool rounds.
+    // Redundant when the text (or its skeleton) is already inlined.
+    let survey_mode = matches!(
+        mode,
+        ResearchMode::General | ResearchMode::Compare | ResearchMode::ResearchGap
+    );
+    let cached_metas = if survey_mode
+        && seed_mode == SeedMode::Retrieval
+        && !toolbox.sources.is_empty()
+    {
+        let ids: Vec<&str> = toolbox.sources.iter().map(|s| s.id.as_str()).collect();
+        toolbox.store.paper_meta_list(&ids).unwrap_or_default()
+    } else {
+        Vec::new()
     };
 
     let explicit = skill.map(str::trim).filter(|value| !value.is_empty());
@@ -1208,10 +1597,36 @@ pub(crate) async fn answer(
         for source in &toolbox.sources {
             user.push_str(&format!(
                 "{}\n",
-                source_catalog_line(&source.label, &source.title, source.chunks.len())
+                source_catalog_line(
+                    &source.label,
+                    &source.title,
+                    source.chunks.len(),
+                    &source.id,
+                    &source.authors,
+                    &source.arxiv_id,
+                )
             ));
         }
-        if let Some(note) = breadth_note(toolbox.sources.len()) {
+        match seed_mode {
+            SeedMode::Full => {
+                let budget = if mode == ResearchMode::CloseReading {
+                    INLINE_CHARS_LIMIT_DEEP
+                } else {
+                    INLINE_CHARS_LIMIT
+                };
+                user.push_str(&inline_text(&toolbox.sources, budget));
+            }
+            SeedMode::Skeleton => {
+                user.push_str(&skeleton_text(&toolbox.sources, SKELETON_SEED_CHARS));
+            }
+            SeedMode::Retrieval => {}
+        }
+        if let Some(block) = (!cached_metas.is_empty()).then(|| meta_cards_block(&cached_metas, &toolbox.sources)) {
+            if !block.is_empty() {
+                user.push_str(&block);
+            }
+        }
+        if let Some(note) = breadth_note(toolbox.sources.len(), cached_metas.len()) {
             user.push_str(&note);
             user.push('\n');
         }
@@ -1432,22 +1847,256 @@ pub(crate) async fn answer(
 mod tests {
     use super::*;
 
+    fn tool_source(label: &str, id: &str) -> ToolSource {
+        ToolSource {
+            label: label.into(),
+            id: id.into(),
+            title: format!("Paper {label}"),
+            chunks: Vec::new(),
+            sections: Vec::new(),
+            passages_read: 0,
+            authors: "A; B".into(),
+            arxiv_id: String::new(),
+        }
+    }
+
+    fn cached_meta(source_id: &str) -> crate::paper_meta::PaperMeta {
+        crate::paper_meta::PaperMeta {
+            source_id: source_id.into(),
+            title: "Paper".into(),
+            authors: "A; B (Ericsson Research)".into(),
+            year: "2025-04".into(),
+            abstract_text: "We propose a world model approach for mobile network control.".into(),
+            updated_at: 1,
+        }
+    }
+
+    #[test]
+    fn paper_meta_from_abstract_extracts_year_and_rejects_short_text() {
+        let meta = paper_meta_from_abstract("arXiv2504027-2cff", "T", "A; B", "  We propose a world model approach for mobile network control.  ", 42).unwrap();
+        assert_eq!(meta.year, "2025-04");
+        assert_eq!(meta.updated_at, 42);
+        assert_eq!(meta.source_id, "arXiv2504027-2cff");
+        assert_eq!(meta.authors, "A; B");
+        // non-arXiv ids carry no year hint
+        let meta = paper_meta_from_abstract("course-other", "T", "", "x".repeat(120).as_str(), 1).unwrap();
+        assert_eq!(meta.year, "");
+        // too short to be a real abstract: no cache entry
+        assert!(paper_meta_from_abstract("p1", "T", "", "short", 1).is_none());
+        // long abstracts are capped
+        let long = "长".repeat(4000);
+        let meta = paper_meta_from_abstract("p1", "T", "", &long, 1).unwrap();
+        assert!(meta.abstract_text.chars().count() <= 1500);
+    }
+
+    #[test]
+    fn meta_cards_block_lists_cached_abstracts_in_label_order() {
+        let sources = vec![tool_source("S1", "p1"), tool_source("S2", "p2")];
+        // unsorted input: block must still follow the catalog's label order
+        let block = meta_cards_block(&[cached_meta("p2"), cached_meta("p1")], &sources);
+        assert!(block.contains("已缓存"), "{block}");
+        assert!(block.contains("read_section"), "must say abstracts are pre-read: {block}");
+        let s1 = block.find("[S1]").unwrap();
+        let s2 = block.find("[S2]").unwrap();
+        assert!(s1 < s2, "label order must match catalog: {block}");
+        assert!(block.contains("2025-04"));
+        assert!(block.contains("Ericsson Research"));
+    }
+
+    #[test]
+    fn meta_cards_block_empty_without_relevant_cache() {
+        let sources = vec![tool_source("S1", "p1")];
+        assert!(meta_cards_block(&[], &sources).is_empty());
+        // metas outside the current selection are dropped
+        let block = meta_cards_block(&[cached_meta("other")], &sources);
+        assert!(block.is_empty());
+    }
+
+    #[test]
+    fn breadth_note_skips_abstract_reads_when_fully_cached() {
+        assert!(breadth_note(8, 0).is_none());
+        let note = breadth_note(30, 0).unwrap();
+        assert!(note.contains("read_section 读一次摘要"), "{note}");
+        let partial = breadth_note(30, 12).unwrap();
+        assert!(partial.contains("未缓存的仍需"), "{partial}");
+        let full = breadth_note(30, 30).unwrap();
+        assert!(!full.contains("读一次摘要"), "fully cached must drop the floor: {full}");
+    }
+
+    fn paper_chunk(source: &str, section: Option<&str>, text: &str) -> crate::retrieval::Chunk {
+        crate::retrieval::Chunk {
+            episode_id: source.into(),
+            t_start: 0.0,
+            t_end: 0.0,
+            section: section.map(str::to_string),
+            pdf_page: None,
+            text: text.into(),
+        }
+    }
+
+    fn section(number: &str, title: &str, text: &str) -> paper::SectionText {
+        paper::SectionText {
+            number: number.into(),
+            title: title.into(),
+            text: text.into(),
+            page: 1,
+        }
+    }
+
+    #[test]
+    fn inline_mode_switches_by_corpus_size_and_depth() {
+        // 检索优先的模式永远走检索（定向证据，不要全文稀释）。
+        assert_eq!(inline_mode(30_000, ResearchMode::ClaimCheck), SeedMode::Retrieval);
+        assert_eq!(inline_mode(30_000, ResearchMode::Reproduction), SeedMode::Retrieval);
+        // 综述类：小库全文直读，中库骨架内联，大库回退检索。
+        assert_eq!(inline_mode(30_000, ResearchMode::General), SeedMode::Full);
+        assert_eq!(inline_mode(60_000, ResearchMode::General), SeedMode::Skeleton);
+        assert_eq!(inline_mode(200_000, ResearchMode::General), SeedMode::Retrieval);
+        // 精读：单篇预算更深，超了直接回退检索（骨架对精读没意义）。
+        assert_eq!(inline_mode(70_000, ResearchMode::CloseReading), SeedMode::Full);
+        assert_eq!(inline_mode(120_000, ResearchMode::CloseReading), SeedMode::Retrieval);
+    }
+
+    #[test]
+    fn corpus_chars_sums_chunk_texts() {
+        let mut s1 = tool_source("S1", "p1");
+        s1.chunks = vec![paper_chunk("p1", None, "12345"), paper_chunk("p1", None, "678")];
+        let mut s2 = tool_source("S2", "p2");
+        s2.chunks = vec![paper_chunk("p2", None, "90")];
+        assert_eq!(corpus_chars(&[s1, s2]), 10);
+        assert_eq!(corpus_chars(&[]), 0);
+    }
+
+    #[test]
+    fn inline_text_includes_whole_sources_and_marks_skipped() {
+        let mut s1 = tool_source("S1", "p1");
+        s1.chunks = vec![
+            paper_chunk("p1", Some("Abstract"), "We propose a world model for network control."),
+            paper_chunk("p1", Some("II Conclusion"), "Results show energy savings."),
+        ];
+        let mut s2 = tool_source("S2", "p2");
+        s2.chunks = vec![paper_chunk("p2", None, &"长".repeat(3000))];
+        let text = inline_text(&[s1, s2], 1_000);
+        assert!(text.contains("[S1]"), "{text}");
+        assert!(text.contains("world model"), "{text}");
+        assert!(!text.contains("长长长长长长长长长长"), "oversized source must not be inlined: {text}");
+        // skipped sources are still named with a retrieval hint
+        assert!(text.contains("[S2]") && text.contains("search_passages"), "{text}");
+    }
+
+    #[test]
+    fn skeleton_text_keeps_abstract_and_conclusion_within_budget() {
+        let mut s1 = tool_source("S1", "p1");
+        s1.sections = vec![
+            section("Abstract", "", &"摘".repeat(900)),
+            section("I", "Introduction", &"引".repeat(900)),
+            section("VII", "Conclusion", &"结".repeat(900)),
+        ];
+        let text = skeleton_text(std::slice::from_ref(&s1), 1_000);
+        assert!(text.contains("[S1]"), "{text}");
+        assert!(text.contains('摘'), "abstract must be inlined: {text}");
+        assert!(text.contains('结'), "conclusion must be inlined: {text}");
+        assert!(!text.contains('引'), "middle sections must not be inlined: {text}");
+        assert!(
+            text.chars().count() <= 1_400,
+            "skeleton must respect the budget (got {} chars): {text}",
+            text.chars().count()
+        );
+    }
+
     #[test]
     fn source_catalog_line_truncates_long_titles() {
         let long = "A".repeat(300);
-        let line = source_catalog_line("S3", &long, 42);
+        let line = source_catalog_line("S3", &long, 42, "arXiv2504027-2cff", "", "arXiv:2504.02781");
         assert!(line.starts_with("[S3] "));
-        assert!(line.contains("（42 段正文）"));
-        assert!(line.chars().count() < 130);
+        assert!(line.contains("arXiv:2504.02781（2025-04）"), "{line}");
+        assert!(
+            line.chars().count() <= 140,
+            "catalog line must stay cheap: {line}"
+        );
+    }
+
+    #[test]
+    fn catalog_line_surfaces_arxiv_preprint_date() {
+        let line = source_catalog_line("S2", "World Model Paper", 9, "arXiv2607177-8362", "", "");
+        assert!(
+            line.contains("预印本 2026-07"),
+            "arXiv YYMM should become a visible date anchor: {line}"
+        );
+        let line = source_catalog_line("S3", "NCP Paper", 8, "arXiv2510203-fa50", "", "");
+        assert!(line.contains("预印本 2025-10"), "{line}");
+    }
+
+    #[test]
+    fn catalog_line_omits_hint_without_arxiv_id() {
+        let line = source_catalog_line("S1", "Hybrid AI", 12, "Aroua2026Hyb-6514", "", "");
+        assert!(!line.contains("预印本"), "non-arXiv id has no date anchor: {line}");
+        let bad_month = source_catalog_line("S4", "Weird", 3, "arXiv2513000-abcd", "", "");
+        assert!(!bad_month.contains("预印本"), "month 13 is not a date: {bad_month}");
+    }
+
+    #[test]
+    fn catalog_line_carries_authors_and_full_arxiv_id() {
+        let line = source_catalog_line(
+            "S3",
+            "Towards Green AI-Native Networks",
+            85,
+            "arXiv2504027-2cff",
+            "Ickin, Selim, Bothe, Shruti 等",
+            "arXiv:2504.02781",
+        );
+        assert!(
+            line.contains("预印本 arXiv:2504.02781（2025-04）"),
+            "full arXiv id should carry the date anchor: {line}"
+        );
+        assert!(
+            line.contains("Ickin, Selim, Bothe, Shruti 等"),
+            "authors should be visible for the affiliation column: {line}"
+        );
+        assert!(line.contains("85 段正文"), "{line}");
+        assert!(
+            line.chars().count() <= 140,
+            "catalog line must stay cheap: {line}"
+        );
+    }
+
+    #[test]
+    fn authors_hint_lists_leading_authors_only() {
+        assert_eq!(
+            authors_hint("Ickin, Selim, Bothe, Shruti, Raparia, Aman, Khanna, Nitin, Sanders, Erik"),
+            "Ickin, Selim, Bothe, Shruti 等"
+        );
+        assert_eq!(
+            authors_hint("Sabrine Aroua∗, Osama Arouk∗, Pegah Alizadeh"),
+            "Sabrine Aroua, Osama Arouk, Pegah Alizadeh"
+        );
+        assert_eq!(authors_hint("Demirel, Burak, Wang, Yu"), "Demirel, Burak, Wang, Yu");
+        assert_eq!(authors_hint(""), "");
+    }
+
+    #[test]
+    fn arxiv_id_from_path_reads_directory_name() {
+        assert_eq!(
+            arxiv_id_from_path("/Users/x/MatrixStudy-Papers/arXiv-2504.02781"),
+            "arXiv:2504.02781"
+        );
+        assert_eq!(
+            arxiv_id_from_path("/papers/arXiv-2609.27659v2"),
+            "arXiv:2609.27659"
+        );
+        assert_eq!(arxiv_id_from_path("/books/Mistral-7B"), "");
+        assert_eq!(arxiv_id_from_path(""), "");
     }
 
     #[test]
     fn breadth_note_applies_to_large_scopes_only() {
-        assert!(breadth_note(8).is_none());
-        let note = breadth_note(30).unwrap();
+        assert!(breadth_note(8, 0).is_none());
+        let note = breadth_note(30, 0).unwrap();
         assert!(note.contains("30 篇"));
         assert!(note.contains("search_passages"));
         assert!(note.contains("未覆盖"));
+        // Even in breadth mode every paper needs an abstract-level row.
+        assert!(note.contains("摘要"), "breadth note must keep the abstract floor: {note}");
     }
 
     #[test]

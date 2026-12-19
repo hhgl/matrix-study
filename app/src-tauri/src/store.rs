@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 20;
+pub const SCHEMA_VERSION: i64 = 21;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -343,6 +343,23 @@ impl SessionStore {
                  );
                  CREATE INDEX IF NOT EXISTS idx_agent_memories_scope ON agent_memories(scope);
                  PRAGMA user_version = 20;
+                 COMMIT;",
+            )
+            .map_err(e)?;
+        }
+        if version < 21 {
+            // 总览类问题的元数据卡缓存（agent 现读摘要时顺手回写）。
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 CREATE TABLE IF NOT EXISTS paper_meta (
+                    source_id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL DEFAULT '',
+                    authors TEXT NOT NULL DEFAULT '',
+                    year TEXT NOT NULL DEFAULT '',
+                    abstract TEXT NOT NULL DEFAULT '',
+                    updated_at INTEGER NOT NULL
+                 );
+                 PRAGMA user_version = 21;
                  COMMIT;",
             )
             .map_err(e)?;
@@ -916,6 +933,65 @@ impl SessionStore {
             .execute("DELETE FROM agent_memories WHERE id = ?1", params![id])
             .map_err(e)
             .map(|rows| rows > 0)
+    }
+
+    pub fn paper_meta(&self, source_id: &str) -> Result<Option<crate::paper_meta::PaperMeta>, String> {
+        self.conn
+            .query_row(
+                "SELECT source_id, title, authors, year, abstract, updated_at
+                 FROM paper_meta WHERE source_id = ?1",
+                params![source_id],
+                |row| {
+                    Ok(crate::paper_meta::PaperMeta {
+                        source_id: row.get(0)?,
+                        title: row.get(1)?,
+                        authors: row.get(2)?,
+                        year: row.get(3)?,
+                        abstract_text: row.get(4)?,
+                        updated_at: row.get(5)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(e)
+    }
+
+    /// Cached metas for the given source ids, in caller order, missing ids skipped.
+    pub fn paper_meta_list(
+        &self,
+        source_ids: &[&str],
+    ) -> Result<Vec<crate::paper_meta::PaperMeta>, String> {
+        let mut out = Vec::with_capacity(source_ids.len());
+        for id in source_ids {
+            if let Some(meta) = self.paper_meta(id)? {
+                out.push(meta);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn save_paper_meta(&self, meta: &crate::paper_meta::PaperMeta) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO paper_meta (source_id, title, authors, year, abstract, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(source_id) DO UPDATE SET
+                   title = excluded.title,
+                   authors = excluded.authors,
+                   year = excluded.year,
+                   abstract = excluded.abstract,
+                   updated_at = excluded.updated_at",
+                params![
+                    meta.source_id,
+                    meta.title,
+                    meta.authors,
+                    meta.year,
+                    meta.abstract_text,
+                    meta.updated_at
+                ],
+            )
+            .map_err(e)?;
+        Ok(())
     }
 
     /// Messages with `seq > after_seq` — what stays verbatim after a compaction.
@@ -2252,6 +2328,46 @@ mod tests {
         assert_eq!(err, "页码从 1 开始");
         let row: i64 = store.conn().query_row("SELECT COUNT(*) FROM readings", [], |r| r.get(0)).unwrap();
         assert_eq!(row, 0);
+    }
+
+    fn paper_meta(source_id: &str) -> crate::paper_meta::PaperMeta {
+        crate::paper_meta::PaperMeta {
+            source_id: source_id.into(),
+            title: "Mobile Network Control with a World Model".into(),
+            authors: "Bouton; Mittsioni; Lindstahl; Jeong (Ericsson Research)".into(),
+            year: "2026".into(),
+            abstract_text: "The increasing complexity of mobile networks necessitates intelligent control.".into(),
+            updated_at: 1_760_000_000,
+        }
+    }
+
+    #[test]
+    fn paper_meta_roundtrip_upsert_and_list() {
+        let (_dir, store) = store();
+        assert!(store.paper_meta("p1").unwrap().is_none());
+
+        store.save_paper_meta(&paper_meta("p1")).unwrap();
+        store.save_paper_meta(&paper_meta("p2")).unwrap();
+        let got = store.paper_meta("p1").unwrap().unwrap();
+        assert_eq!(got.title, "Mobile Network Control with a World Model");
+        assert_eq!(got.authors, "Bouton; Mittsioni; Lindstahl; Jeong (Ericsson Research)");
+        assert_eq!(got.year, "2026");
+
+        // upsert overwrites in place (no duplicate rows)
+        let mut updated = paper_meta("p1");
+        updated.abstract_text = "Revised abstract.".into();
+        updated.updated_at = 1_760_000_100;
+        store.save_paper_meta(&updated).unwrap();
+        let got = store.paper_meta("p1").unwrap().unwrap();
+        assert_eq!(got.abstract_text, "Revised abstract.");
+        let rows: i64 = store.conn().query_row("SELECT COUNT(*) FROM paper_meta", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 2);
+
+        // batch lookup in caller order, missing ids skipped
+        let listed = store.paper_meta_list(&["p2", "missing", "p1"]).unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].source_id, "p2");
+        assert_eq!(listed[1].source_id, "p1");
     }
 }
 
