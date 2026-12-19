@@ -81,6 +81,9 @@ function defaultBackend(): ChatBackend {
 
 let switchTimer: ReturnType<typeof setTimeout> | null = null;
 
+/** An unanswered [[GEN_IMAGE: ...]] marker (or its streaming prefix). */
+export const PENDING_IMAGE_MARKER = /\[\[GEN_IMAGE:[\s\S]*?(?:\]\]|$)/;
+
 export const useChatStore = defineStore("chat", {
   state: (): State => ({
     sessionId: null,
@@ -151,6 +154,13 @@ export const useChatStore = defineStore("chat", {
       } else if (event.type === "chunk") {
         const last = this.messages[this.messages.length - 1];
         if (last && last.role === "assistant") last.text += event.text;
+      } else if (event.type === "image") {
+        // The backend finished one generated image; splice its markdown
+        // over the first still-pending marker. Order matches emission.
+        const last = this.messages[this.messages.length - 1];
+        if (last && last.role === "assistant") {
+          last.text = last.text.replace(PENDING_IMAGE_MARKER, event.markdown);
+        }
       } else if (event.type === "truncated") {
         // The answer hit the output cap; flag the last assistant bubble but
         // keep streaming until the following `done` event.

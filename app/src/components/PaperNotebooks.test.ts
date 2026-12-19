@@ -30,7 +30,7 @@ const props = {
   currentPage: 4,
 };
 
-it("keeps a source and page-linked note after closing and reopening", async () => {
+it("keeps the library brief after closing and reopening", async () => {
   localStorage.clear();
   const legacy = { id: "legacy", title: "旧专题", question: "", sources: ["a"], notes: [] };
   makeStore([legacy]);
@@ -41,11 +41,12 @@ it("keeps a source and page-linked note after closing and reopening", async () =
   await first.get("article.notebook-card button.card-open").trigger("click");
   await flushPromises();
   expect(first.get("section.document-shelf").text()).toContain("Paper A");
-  await first.get('input[type="checkbox"]').setValue(true);
+  // 文献库说明 round-trips through save_paper_notebook.
+  await first.get("#brief-input").setValue("无线电地图与信道估计相关文献");
+  await first.get("section.library-brief form").trigger("submit");
   await flushPromises();
-  await first.findAll("textarea")[1].setValue("实验条件");
-  await first.get("section.evidence form").trigger("submit");
-  await flushPromises();
+  const saved = invoke.mock.calls.filter(([command]) => command === "save_paper_notebook").slice(-1)[0];
+  expect((saved![1].notebook as { question: string }).question).toBe("无线电地图与信道估计相关文献");
   first.unmount();
 
   const reopened = mount(PaperNotebooks, { props, attachTo: document.body });
@@ -53,9 +54,7 @@ it("keeps a source and page-linked note after closing and reopening", async () =
   await reopened.get("article.notebook-card button.card-open").trigger("click");
   await flushPromises();
 
-  expect(reopened.get("section.evidence").text()).toContain("实验条件");
-  await reopened.get("section.evidence article button").trigger("click");
-  expect(reopened.emitted("open-source")).toEqual([["a", 4]]);
+  expect((reopened.get("#brief-input").element as HTMLTextAreaElement).value).toContain("无线电地图");
   reopened.unmount();
   localStorage.clear();
 });
@@ -105,7 +104,7 @@ it("creates a notebook from the header form and opens its detail", async () => {
   await wrapper.get('input[aria-label="新专题名称"]').setValue("智能体架构");
   await wrapper.get("header form").trigger("submit");
   await flushPromises();
-  expect(wrapper.get("main").text()).toContain("管理来源");
+  expect(wrapper.get("main").text()).toContain("文献库说明");
   const saved = invoke.mock.calls.filter(([command]) => command === "save_paper_notebook").slice(-1)[0];
   expect(saved).toBeTruthy();
   const notebook = saved![1].notebook as { title: string; emoji: string; updatedAt: number };

@@ -552,6 +552,31 @@ pub fn parse_messages_reply(value: &Value) -> Result<MessagesReply, String> {
 
 /// Non-streaming call with a full message list and optional tools (the research
 /// agent's loop). One request; the caller decides whether to continue.
+/// Sends a built request builder, retrying once on transport-level send
+/// errors (the "error sending request" class: connection resets, DNS or
+/// gateway hiccups — observed once in a real research turn). HTTP error
+/// statuses are provider answers, not transport noise, and are NOT retried.
+async fn send_with_retry(
+    client: &reqwest::Client,
+    builder: &reqwest::RequestBuilder,
+    err_label: &str,
+) -> Result<reqwest::Response, String> {
+    let mut last_err = String::new();
+    for attempt in 0..2 {
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        }
+        let owned = builder
+            .try_clone()
+            .expect("json request bodies are always cloneable");
+        match owned.send().await {
+            Ok(resp) => return Ok(resp),
+            Err(e) => last_err = format!("{err_label}: {e}"),
+        }
+    }
+    Err(last_err)
+}
+
 pub async fn messages_with_tools(
     ep: &ChatEndpoint,
     system: &str,
@@ -564,16 +589,14 @@ pub async fn messages_with_tools(
         .timeout(std::time::Duration::from_secs(180))
         .build()
         .map_err(|e| format!("client: {e}"))?;
-    let resp = client
+    let builder = client
         .post(messages_url(ep))
         .header("content-type", "application/json")
         .header("x-api-key", &ep.auth_token)
         .header("authorization", format!("Bearer {}", ep.auth_token))
         .header("anthropic-version", "2023-06-01")
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("研究请求失败: {e}"))?;
+        .json(&body);
+    let resp = send_with_retry(&client, &builder, "研究请求失败").await?;
     let status = resp.status();
     if !status.is_success() {
         let text = resp.text().await.unwrap_or_default();
@@ -675,6 +698,53 @@ mod tests {
     use super::*;
     use futures_util::StreamExt;
     use tokio::io::AsyncWriteExt;
+
+    /// A transient transport error (the 11:20 "error sending request" class)
+    /// must be retried once inside `messages_with_tools`; the second attempt
+    /// succeeding means the research turn survives instead of aborting.
+    #[tokio::test]
+    async fn messages_with_tools_retries_transport_error_once() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+            // First connection: accept and drop without replying -> transport error.
+            let (first, _) = listener.accept().await.unwrap();
+            drop(first);
+            // Second connection: minimal Anthropic-style reply.
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let body = r#"{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(response.as_bytes()).await.unwrap();
+        });
+        let ep = ChatEndpoint {
+            base_url: format!("http://{addr}"),
+            auth_token: "test".into(),
+            model: "test-model".into(),
+            system: String::new(),
+            vision: false,
+        };
+        let reply = messages_with_tools(
+            &ep,
+            "sys",
+            &[serde_json::json!({"role": "user", "content": "hi"})],
+            None,
+            32,
+        )
+        .await;
+        assert!(
+            reply.is_ok(),
+            "retry should recover a transient transport error: {:?}",
+            reply.err()
+        );
+        assert_eq!(reply.unwrap().text, "ok");
+    }
 
     fn body(input: &ChatInput, vision: bool) -> Value {
         build_request_body("ark-code-latest", "You are a TA.", input, vision).unwrap()

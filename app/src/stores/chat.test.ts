@@ -319,6 +319,36 @@ describe("conversation persistence (P1)", () => {
   });
 });
 
+describe("generated images (paper chat)", () => {
+  it("splices image markdown over the first pending marker", () => {
+    const store = makeStore();
+    store.messages = [
+      { role: "user", text: "画一张 CNN 示意图" },
+      { role: "assistant", text: "好的。[[GEN_IMAGE: a CNN diagram]] 见下图。" },
+    ];
+    store.handleEvent({ type: "image", markdown: "![生成图片](https://x/1.png)" });
+    expect(store.messages[1].text).toBe("好的。![生成图片](https://x/1.png) 见下图。");
+  });
+
+  it("routes successive image events to successive markers", () => {
+    const store = makeStore();
+    store.messages = [
+      { role: "user", text: "画两张" },
+      { role: "assistant", text: "[[GEN_IMAGE:a]] 和 [[GEN_IMAGE:b]]" },
+    ];
+    store.handleEvent({ type: "image", markdown: "![甲](https://x/a.png)" });
+    store.handleEvent({ type: "image", markdown: "![乙](https://x/b.png)" });
+    expect(store.messages[1].text).toBe("![甲](https://x/a.png) 和 ![乙](https://x/b.png)");
+  });
+
+  it("ignores image events with no assistant bubble", () => {
+    const store = makeStore();
+    store.messages = [{ role: "user", text: "q" }];
+    store.handleEvent({ type: "image", markdown: "![生成图片](https://x/1.png)" });
+    expect(store.messages[0].text).toBe("q");
+  });
+});
+
 describe("course citations (P2)", () => {
   const CITATION = {
     episodeId: "p03",

@@ -218,12 +218,13 @@ pub fn zh_lines(block: &Block, segments: &[Segment], zh: &[String]) -> Vec<Segme
 /// 一次翻译：调用聊天模型，把块内英文翻成中文句子。
 pub async fn translate_block(
     endpoint: &ChatEndpoint,
+    system: &str,
     block: &Block,
     segments: &[Segment],
 ) -> Result<Vec<String>, String> {
     let count = block.last - block.first + 1;
     let prompt = translate_prompt(block, segments);
-    let raw = llm::complete(endpoint, TRANSLATE_SYSTEM, &prompt, 2000).await?;
+    let raw = llm::complete(endpoint, system, &prompt, 2000).await?;
     parse_translation(&raw, count)
 }
 

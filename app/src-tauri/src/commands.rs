@@ -397,6 +397,40 @@ pub fn select_model(
     state.select_model(selection)
 }
 
+/// Current image-generation settings (MaiziAI-compatible). The panel prefills
+/// from this; the key round-trips to the webview, same as manual override.
+#[tauri::command]
+pub fn get_image_gen_config(state: State<'_, AppState>) -> crate::settings::ImageGenConfig {
+    state.image_gen_config()
+}
+
+/// Saves image-generation settings. An empty key disables the feature in
+/// chat: markers are replaced with a hint instead of an API call.
+#[tauri::command]
+pub fn save_image_gen_config(
+    state: State<'_, AppState>,
+    config: crate::settings::ImageGenConfig,
+) -> Result<(), String> {
+    state.save_image_gen_config(&config)
+}
+
+/// Every registered LLM prompt with its effective text (override or default).
+#[tauri::command]
+pub fn list_prompts(state: State<'_, AppState>) -> Vec<crate::prompts::PromptView> {
+    state.list_prompts()
+}
+
+/// Overrides one prompt (`null` or blank reverts to the built-in default).
+/// The change applies from the next request.
+#[tauri::command]
+pub fn save_prompt(
+    state: State<'_, AppState>,
+    key: String,
+    value: Option<String>,
+) -> Result<(), String> {
+    state.set_prompt(&key, value.as_deref())
+}
+
 /// Commands the Tauri layer calls to restore the chat panel after a restart.
 #[tauri::command]
 pub fn load_latest_session(
@@ -449,6 +483,11 @@ enum ChatEvent {
     /// stores this id and sends it back on the next turn.
     #[serde(rename_all = "camelCase")]
     SessionStarted { session_id: String },
+    /// A finished generated image, ready to splice into the answer.
+    /// `markdown` replaces the `[[GEN_IMAGE: ...]]` marker in the bubble
+    /// and is what gets persisted, so it renders after a restart.
+    #[serde(rename_all = "camelCase")]
+    Image { markdown: String },
     Done,
     Error { message: String },
 }
@@ -549,6 +588,35 @@ fn persist_answer(state: &AppState, session_id: &str, answer: &str) {
     if let Ok(mut store) = state.open_store() {
         let _ = store.append_message(session_id, "assistant", answer, None, None);
     }
+}
+
+/// Replaces `[[GEN_IMAGE: ...]]` markers in a completed answer with rendered
+/// markdown (hosted URL from the API, or a PNG saved under `generated/` and
+/// referenced through the asset protocol). One `ChatEvent::Image` goes out
+/// per marker so the UI swaps them into the bubble live. Without a key the
+/// markers degrade to a hint; the model's own text is otherwise untouched.
+async fn finalize_images(app: &AppHandle, answer: String) -> String {
+    let markers = crate::imagegen::extract_markers(&answer);
+    if markers.is_empty() {
+        return answer;
+    }
+    let cfg = app.state::<AppState>().image_gen_config();
+    let save = |bytes: &[u8]| save_generated_png(app, bytes);
+    let mut text = answer;
+    for (full, prompt) in markers {
+        let markdown = crate::imagegen::resolve_marker(&cfg, &prompt, &save).await;
+        text = text.replace(&full, &markdown);
+        // Frontend went away: keep going so the answer still persists.
+        let _ = app.emit("chat://event", ChatEvent::Image { markdown });
+    }
+    text
+}
+
+/// Writes downloaded image bytes into the app data dir. The asset protocol
+/// scope covers `$APPDATA/generated/**` (tauri.conf.json), so the persisted
+/// markdown keeps rendering after restarts.
+fn save_generated_png(app: &AppHandle, bytes: &[u8]) -> Result<std::path::PathBuf, String> {
+    crate::imagegen::save_png(&app.state::<AppState>().generated_dir(), bytes)
 }
 
 #[tauri::command]
@@ -675,6 +743,9 @@ pub async fn chat(
                 }
 
                 if matches!(event, ChatEvent::Done) {
+                    // Images first: markers must be replaced before persisting
+                    // so the stored text is the final markdown.
+                    let answer = finalize_images(&app, answer.clone()).await;
                     // Persist the completed answer before telling the UI it's done,
                     // so a restart right after `Done` still has the full exchange.
                     persist_answer(&app.state::<AppState>(), &session_for_task, &answer);
@@ -988,7 +1059,11 @@ mod tests {
 /// data directories (useful in development).
 #[tauri::command]
 pub fn list_courses(state: State<'_, AppState>) -> Result<crate::courses::Library, String> {
-    state.library()
+    let mut library = state.library()?;
+    // Groups live in the notebook store since the 分组=专题 unification; the
+    // papers page consumes them as a derived view here.
+    library.paper_groups = state.paper_groups()?;
+    Ok(library)
 }
 
 #[tauri::command]
@@ -2690,4 +2765,37 @@ pub(crate) async fn import_local_paper_impl(
         Some(meta.authors.join(", "))
     };
     register_course(app, state, &dir, Some(meta.title.clone()), instructor, "paper")
+}
+
+/// Saves a generated image to a user-chosen location via the native save
+/// dialog. `src` is the absolute local path decoded from the asset URL in
+/// the persisted markdown. Returns the chosen destination path so the
+/// frontend can confirm it.
+#[tauri::command]
+pub async fn save_generated_image(app: AppHandle, src: String) -> Result<String, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let source = std::path::PathBuf::from(&src);
+    if !source.is_file() {
+        return Err(format!("图片文件不存在：{src}"));
+    }
+    let default_name = source
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "generated.png".to_string());
+    // blocking_save_file pumps the macOS event loop internally and must not
+    // run on the main thread; async commands execute on worker threads.
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_file_name(&default_name)
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|e| format!("对话框调度失败：{e}"))?;
+    let Some(dest) = picked else {
+        return Err("已取消保存".to_string());
+    };
+    let dest = dest.into_path().map_err(|e| format!("路径解析失败：{e}"))?;
+    let copied = std::fs::copy(&source, &dest).map_err(|e| format!("写入失败：{e}"))?;
+    Ok(format!("{} ({} bytes)", dest.to_string_lossy(), copied))
 }

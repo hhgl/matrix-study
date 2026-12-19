@@ -3,10 +3,11 @@
 // transcript window (managed by the chat store) and streams the assistant reply
 // into a bubble. The store is connected to backend events on mount.
 
-import { ref, computed, onMounted, nextTick, watch } from "vue";
+import { ref, computed, onMounted, onUnmounted, nextTick, watch } from "vue";
 import { useChatStore } from "../stores/chat";
 import { useIndexStore } from "../stores/index";
-import { renderMarkdown, renderMathText } from "../lib/renderMarkdown";
+import { renderMarkdown, renderMathText, hideImageMarkers } from "../lib/renderMarkdown";
+import { saveGeneratedImage } from "../api";
 import { splitFollowups } from "../lib/followupQuestions";
 import { formatClock } from "../lib/formatClock";
 import { saveChatNote } from "../api";
@@ -153,7 +154,7 @@ const mdCache = new WeakMap<object, { text: string; html: string }>();
 function htmlFor(text: string, key: object): string {
   const cached = mdCache.get(key);
   if (cached && cached.text === text) return cached.html;
-  const html = renderMarkdown(text);
+  const html = renderMarkdown(hideImageMarkers(text));
   mdCache.set(key, { text, html });
   return html;
 }
@@ -165,6 +166,55 @@ function onKeydown(e: KeyboardEvent) {
     void send();
   }
 }
+
+// ── Generated-image lightbox ──────────────────────────────────────────────
+// Generated images render small in the bubble; clicking opens the original
+// full size, with a save action that shells to the native save dialog.
+// The asset URL percent-encodes the absolute path, so decoding it recovers
+// the local file for the backend command.
+const lightbox = ref<{ src: string; path: string } | null>(null);
+const savingImage = ref(false);
+const imageTip = ref("");
+
+function onMdClick(e: MouseEvent) {
+  const target = e.target as HTMLElement;
+  if (target.tagName !== "IMG") return;
+  const src = target.getAttribute("src") ?? "";
+  const prefix = "asset://localhost/";
+  if (!src.startsWith(prefix)) return;
+  try {
+    lightbox.value = { src, path: decodeURIComponent(src.slice(prefix.length)) };
+    imageTip.value = "";
+  } catch {
+    // Malformed percent-encoding: ignore the click rather than crash.
+  }
+}
+
+function closeLightbox() {
+  lightbox.value = null;
+  imageTip.value = "";
+}
+
+async function saveOriginal() {
+  if (!lightbox.value || savingImage.value) return;
+  savingImage.value = true;
+  imageTip.value = "";
+  try {
+    const dest = await saveGeneratedImage(lightbox.value.path);
+    imageTip.value = `已保存：${dest}`;
+  } catch (err) {
+    const msg = String(err);
+    imageTip.value = msg.includes("已取消") ? "已取消保存" : `保存失败：${msg}`;
+  } finally {
+    savingImage.value = false;
+  }
+}
+
+function onWindowKeydown(e: KeyboardEvent) {
+  if (e.key === "Escape" && lightbox.value) closeLightbox();
+}
+onMounted(() => window.addEventListener("keydown", onWindowKeydown));
+onUnmounted(() => window.removeEventListener("keydown", onWindowKeydown));
 
 // Keep the latest message in view as chunks stream in.
 watch(
@@ -274,6 +324,7 @@ watch(followups, async () => {
           v-else
           class="text md"
           data-role="md-text"
+          @click="onMdClick"
           v-html="htmlFor(displayText(m), m)"
         ></div>
         <div
@@ -387,6 +438,29 @@ watch(followups, async () => {
       >
         {{ chat.streaming ? "回答中…" : "发送" }}
       </button>
+    </div>
+
+    <!-- Generated-image lightbox: click a bubble image to view the original
+         full size and save it anywhere via the native dialog. -->
+    <div
+      v-if="lightbox"
+      class="img-lightbox"
+      data-role="img-lightbox"
+      @click.self="closeLightbox"
+    >
+      <img :src="lightbox.src" alt="生成图片原图" />
+      <div class="lightbox-bar">
+        <button
+          type="button"
+          data-action="save-original"
+          :disabled="savingImage"
+          @click="saveOriginal"
+        >
+          {{ savingImage ? "保存中…" : "保存原图" }}
+        </button>
+        <button type="button" data-action="close-lightbox" @click="closeLightbox">关闭</button>
+        <span v-if="imageTip" class="save-tip" data-role="save-tip">{{ imageTip }}</span>
+      </div>
     </div>
   </div>
 </template>
@@ -557,6 +631,57 @@ watch(followups, async () => {
 }
 .bubble.assistant .text.md :deep(p) {
   margin: 0 0 6px;
+}
+/* Generated images: fit the bubble instead of printing at natural width
+   (some renders are 1700px+). Click opens the lightbox for the original. */
+.bubble.assistant .text.md :deep(img) {
+  display: block;
+  max-width: min(100%, 420px);
+  max-height: 320px;
+  margin: 8px auto;
+  border-radius: 8px;
+  border: 1px solid var(--border, #ddd);
+  cursor: zoom-in;
+}
+.img-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  background: rgba(0, 0, 0, 0.72);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+.img-lightbox img {
+  max-width: 92vw;
+  max-height: 80vh;
+  object-fit: contain;
+  background: #fff;
+  border-radius: 8px;
+}
+.lightbox-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.lightbox-bar button {
+  padding: 4px 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  cursor: pointer;
+}
+.lightbox-bar button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.save-tip {
+  color: #fff;
+  font-size: 12px;
+  opacity: 0.9;
 }
 .bubble.assistant .text.md :deep(p:last-child) {
   margin-bottom: 0;

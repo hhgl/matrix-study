@@ -40,6 +40,86 @@ pub struct ModelSelection {
     pub model: String,
 }
 
+/// Image-generation API settings (MaiziAI-compatible, OpenAI image shape).
+/// Lives in its own file so an absent file means "feature unconfigured"
+/// instead of surprising defaults for existing installs.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageGenConfig {
+    #[serde(default = "default_image_base_url")]
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default = "default_image_model")]
+    pub model: String,
+    /// 1K / 2K / 4K per the MaiziAI pricing tiers.
+    #[serde(default = "default_image_resolution")]
+    pub resolution: String,
+    /// Aspect ratio: "auto" or a fixed ratio like "16:9" (pixel sizes are
+    /// not accepted by the extended routing lines).
+    #[serde(default = "default_image_size")]
+    pub size: String,
+    /// low / medium / high / auto; xhigh and max exist only on 2K/4K.
+    #[serde(default = "default_image_quality")]
+    pub quality: String,
+}
+
+fn default_image_base_url() -> String {
+    "https://www.maizitech.ai".into()
+}
+fn default_image_model() -> String {
+    "gpt-image-2.6-sunburst-t".into()
+}
+fn default_image_resolution() -> String {
+    "2K".into()
+}
+fn default_image_size() -> String {
+    "16:9".into()
+}
+fn default_image_quality() -> String {
+    "high".into()
+}
+
+impl Default for ImageGenConfig {
+    fn default() -> Self {
+        Self {
+            base_url: default_image_base_url(),
+            api_key: String::new(),
+            model: default_image_model(),
+            resolution: default_image_resolution(),
+            size: default_image_size(),
+            quality: default_image_quality(),
+        }
+    }
+}
+
+impl ImageGenConfig {
+    /// `None` when the file is missing entirely: callers treat that the same
+    /// as an empty key (feature off) without manufacturing a config file.
+    pub fn load(path: &Path) -> Result<Option<Self>, String> {
+        match std::fs::read_to_string(path) {
+            Ok(s) => serde_json::from_str(&s)
+                .map(Some)
+                .map_err(|e| format!("invalid imagegen config: {e}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("cannot read imagegen config: {e}")),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        std::fs::write(path, json).map_err(|e| format!("cannot write imagegen config: {e}"))
+    }
+
+    /// The feature is usable only with a key.
+    pub fn is_configured(&self) -> bool {
+        !self.api_key.trim().is_empty()
+    }
+}
+
 impl ModelSelection {
     pub fn load(path: &Path) -> Result<Option<Self>, String> {
         match std::fs::read_to_string(path) {
@@ -288,5 +368,23 @@ mod tests {
             ..base_ov()
         };
         assert!(ov.validate_for_save().is_ok());
+    }
+
+    #[test]
+    fn image_gen_config_roundtrips_and_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("imagegen.json");
+        assert_eq!(ImageGenConfig::load(&path).unwrap(), None);
+        let cfg = ImageGenConfig { api_key: "sk-t".into(), ..ImageGenConfig::default() };
+        cfg.save(&path).unwrap();
+        let loaded = ImageGenConfig::load(&path).unwrap().unwrap();
+        assert_eq!(loaded, cfg);
+        assert_eq!(loaded.base_url, "https://www.maizitech.ai");
+        assert_eq!(loaded.model, "gpt-image-2.6-sunburst-t");
+        assert_eq!(loaded.resolution, "2K");
+        assert_eq!(loaded.size, "16:9");
+        assert_eq!(loaded.quality, "high");
+        assert!(loaded.is_configured());
+        assert!(!ImageGenConfig::default().is_configured());
     }
 }

@@ -475,9 +475,32 @@ pub(crate) async fn run_turn(
         };
 
     let (status, error, answer, steps) = match result {
-        Ok((answer, mut steps)) => {
+        Ok((mut answer, mut steps)) => {
             let mut all = context_steps.clone();
             all.append(&mut steps);
+            // 研究回答可能带 [[GEN_IMAGE: ...]] 标记（system prompt 教学）。
+            // 与论文聊天同一套管线：异步生成→下载→落盘 generated/，持久化前
+            // 替换成 markdown；逐张发 progress step，让 UI 有可感知的过程。
+            let cfg = state.image_gen_config();
+            let markers = crate::imagegen::extract_markers(&answer.text);
+            if !markers.is_empty() {
+                let dir = state.generated_dir();
+                let save = |bytes: &[u8]| crate::imagegen::save_png(&dir, bytes);
+                let total = markers.len();
+                for (idx, (full, prompt)) in markers.into_iter().enumerate() {
+                    let step = crate::agent::AgentStep {
+                        kind: "image".into(),
+                        name: "generate_image".into(),
+                        input: prompt.clone(),
+                        summary: format!("生成配图 {}/{}", idx + 1, total),
+                    };
+                    on_progress(progress_payload(request, &step));
+                    let markdown =
+                        crate::imagegen::resolve_marker(&cfg, &prompt, &save).await;
+                    answer.text = answer.text.replace(&full, &markdown);
+                    all.push(step);
+                }
+            }
             (STATUS_COMPLETED, String::new(), answer, all)
         }
         Err((message, failure_steps)) => {

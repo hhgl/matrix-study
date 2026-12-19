@@ -9,9 +9,10 @@ use crate::courses::Course;
 use crate::derivation::{self, Derivation};
 use crate::llm::ChatEndpoint;
 use crate::media::MediaServer;
+use crate::prompts::PromptStore;
 use crate::models::{Episode, Index};
 use crate::paths::{AssetKind, MediaRoots};
-use crate::settings::{ManualOverride, ModelSelection};
+use crate::settings::{ImageGenConfig, ManualOverride, ModelSelection};
 use crate::transcript::Transcript;
 use std::path::{Path, PathBuf};
 use futures_util::StreamExt;
@@ -28,12 +29,17 @@ pub const DEFAULT_COURSE_ID: &str = "matrix-theory";
 /// Token budget for replayed history. Compaction keeps the session under it.
 pub const HISTORY_BUDGET_TOKENS: usize = 7_500;
 /// System prompt used only to fold old turns into a summary.
+/// Teaches the paper-chat model the [[GEN_IMAGE: ...]] marker protocol.
+/// The marker is intercepted by the backend before persisting, so it never
+/// reaches the UI; the inner prompt is passed verbatim to the image API.
+pub const IMAGE_TOOL_PROMPT: &str = "当用户要求画图、绘制示意图、生成图片、画一张配图时，不要只用文字描述：另起一行输出一行标记 [[GEN_IMAGE:图像提示词]]，随后用一两句话说明这张图画了什么。提示词要具体：画面主体、布局结构、风格（学术论文示意图 / 流程图 / 架构图 / 插画）、需要在图中标注的文字（文字请用英文，避免图中出现乱码）。一次对话最多只输出一个标记。若用户没有明确要求生图，不要输出该标记。";
+
 pub const SUMMARY_PROMPT: &str = "你在为一个学习助手压缩对话历史。把下面这段「学生与助教的早期对话」\
 压缩成不超过 200 字的中文摘要，保留：学生问过的概念、已经解释清楚的关键结论、仍未解决的问题。\
 只输出摘要正文，不要任何前后缀。";
 
 /// System prompt for the study assistant.
-const TRANSLATE_SYSTEM: &str = "你是学术翻译。把用户给出的英文（或夹杂公式）片段翻成简洁、准确的中文；\
+pub(crate) const TRANSLATE_SYSTEM: &str = "你是学术翻译。把用户给出的英文（或夹杂公式）片段翻成简洁、准确的中文；\
 术语首次出现时在括号里保留英文原词；公式与符号原样保留；只输出译文，不要解释、不要加引号。";
 
 fn translation_prompt(text: &str) -> String {
@@ -41,7 +47,7 @@ fn translation_prompt(text: &str) -> String {
 }
 
 /// System prompt for a numbered batch (listing titles, author names).
-const BATCH_TRANSLATE_SYSTEM: &str = "你是学术翻译。用户会给出若干条带编号的英文片段，\
+pub(crate) const BATCH_TRANSLATE_SYSTEM: &str = "你是学术翻译。用户会给出若干条带编号的英文片段，\
 把每一条翻成简洁、准确的中文，按编号顺序每行输出一条译文，格式为 \"序号|译文\"；\
 序号必须与输入一一对应，从 1 开始连续递增，一条不多、一条不少、不要跳号、不要合并；\
 每条译文写在一行内（不要把一条译文拆成多行）；\
@@ -179,7 +185,7 @@ pub enum PaperStage {
     Three,
 }
 
-const PAPER_STAGE_ONE_GUIDE: &str = "\n\n【当前阶段：阶段一 · 宏观骨架】本次回答依次给出：\
+pub(crate) const PAPER_STAGE_ONE_GUIDE: &str = "\n\n【当前阶段：阶段一 · 宏观骨架】本次回答依次给出：\
 1) 总体深度解读：论文真正研究的问题、核心新意、作者能合理主张的结论（不复述摘要）；\
 2) 问题定位：学术价值与工程/产业价值分开说明；\
 3) 前置知识预警：列出读懂本文必需的理论与数学工具，每项注明「缺了它会在哪一节卡住」；\
@@ -188,7 +194,7 @@ const PAPER_STAGE_ONE_GUIDE: &str = "\n\n【当前阶段：阶段一 · 宏观�
 > 💡 **阶段提示**：宏观框架已建立。接下来进入**【阶段二：机制深度理解与技术细节】**，重点是真正搞懂它是怎么工作的、公式怎么推导的。\n\
 > 你可以直接回复“进入阶段二”，或先针对阶段一的概念、机制向我追问。";
 
-const PAPER_STAGE_TWO_GUIDE: &str = "\n\n【当前阶段：阶段二 · 机制深挖】本次回答依次给出：\
+pub(crate) const PAPER_STAGE_TWO_GUIDE: &str = "\n\n【当前阶段：阶段二 · 机制深挖】本次回答依次给出：\
 1) 实验设计与基线审查：数据集/指标/划分/实现细节，指出 cherry-picking、弱基线、数据泄漏或显著性缺失的风险；\
 2) 关键数据与图表穿透：逐图逐表回答「它证明了哪个核心主张，数字的实际含义是什么」；\
 3) 消融实验：每个组件为什么存在，去掉会坏什么，揭示什么内在逻辑；\
@@ -197,7 +203,7 @@ const PAPER_STAGE_TWO_GUIDE: &str = "\n\n【当前阶段：阶段二 · 机制�
 > 💡 **阶段提示**：技术机制已深度解析。接下来进入最终的**【阶段三：知识内化、批判审视与复现路线】**，检验你是否真正学懂了，并建立你自己的独立科研判断。\n\
 > 你可以直接回复“进入阶段三”，或先针对刚才的实验、图表、公式向我追问。";
 
-const PAPER_STAGE_THREE_GUIDE: &str = "\n\n【当前阶段：阶段三 · 内化、批判与复现】本次回答依次给出：\
+pub(crate) const PAPER_STAGE_THREE_GUIDE: &str = "\n\n【当前阶段：阶段三 · 内化、批判与复现】本次回答依次给出：\
 1) 费曼自测：出 3–5 个针对本文核心机制的考题请用户作答，等用户回答后再点评盲区；\
 2) 严苛审稿人视角：区分作者承认的局限与未言明的脆弱点（未声明假设、缺对照组、弱基线、数据偏差、夸大的结论）；\
 3) 研究迁移：哪些技巧/评估流程/架构模式可以直接迁移到用户自己的研究；\
@@ -205,7 +211,7 @@ const PAPER_STAGE_THREE_GUIDE: &str = "\n\n【当前阶段：阶段三 · 内化
 回答结束后必须原文附上：\n\
 > 💡 **阅读完成**：3 阶段导读全部完成。唯一的检验标准：不看论文，你现在能向同门把这篇文章的核心公式、代码逻辑或实验设计讲清楚吗？如果还有模糊的地方，随时告诉我，我们可以针对性地定点清除。";
 
-const PAPER_STAGE_RULES: &str = "\n\n【阶段规则】用户在阶段之间的追问要先完整回答，再保留当前阶段边界并邀请进入下一阶段；\
+pub(crate) const PAPER_STAGE_RULES: &str = "\n\n【阶段规则】用户在阶段之间的追问要先完整回答，再保留当前阶段边界并邀请进入下一阶段；\
 用户明确要求一次性完整导读时，先说明通常分三阶段，然后按三阶段结构给出压缩的完整版；\
 用户回复「进入阶段二」或「进入阶段三」后，下一次回答切换到对应阶段。\
 \n【推荐问题】每轮回答的最末尾（阶段提示之后），另起一段严格按如下格式输出 3 个推测读者接下来最想问的问题（要具体到论文中的对象、数字或章节，不要泛泛而问）：\n\
@@ -219,21 +225,18 @@ const PAPER_STAGE_RULES: &str = "\n\n【阶段规则】用户在阶段之间的�
 /// and no textbook: the paper itself is the only material, so the assistant is
 /// a close-reading companion, not a course TA. `stage` selects the guided
 /// reading stage (macro → mechanism → internalize/critique/reproduce).
-pub fn paper_system_prompt_for(title: &str, stage: PaperStage) -> String {
-    let guide = match stage {
-        PaperStage::One => PAPER_STAGE_ONE_GUIDE,
-        PaperStage::Two => PAPER_STAGE_TWO_GUIDE,
-        PaperStage::Three => PAPER_STAGE_THREE_GUIDE,
+pub fn paper_system_prompt_for(store: &PromptStore, title: &str, stage: PaperStage) -> String {
+    let guide_key = match stage {
+        PaperStage::One => "paper.stage1",
+        PaperStage::Two => "paper.stage2",
+        PaperStage::Three => "paper.stage3",
     };
-    format!(
-        "你正在陪用户逐段导读论文「{}」。这不是课程问答：没有课程视频与教材，论文本身是唯一材料，所有解释都要回到论文原文。\
-回答时遵守：每个结论标注出处（§节号 / 图表编号 / 页码）；论文没写的内容先说明「论文未写」，再明确区分「论文原文」与「你的专业补充」，不要把补充伪装成论文内容；\
-区分「作者声称」与「实验证据支持」，两者冲突时指出；解释公式时先给直觉再给逐步推导；回答用中文。{}{}{}",
-        title.trim(),
-        SYSTEM_PROMPT_BASE,
-        guide,
-        PAPER_STAGE_RULES
-    )
+    store.get("paper.system").replace("{title}", title.trim())
+        + &store.get("chat.base")
+        + &store.get(guide_key)
+        + &store.get("paper.rules")
+        // Image marker protocol: paper chat only.
+        + &store.get("chat.imageTool")
 }
 
 /// Stage for a session: the latest stage trigger typed by the user wins
@@ -255,32 +258,22 @@ pub fn paper_stage_from_messages(messages: &[crate::store::StoredMessage]) -> Pa
 
 /// Prompt for spec (协议/规范) courses: a wireless-domain expert companion,
 /// not a course TA — specs have no videos, no textbook and no instructor.
-pub fn spec_system_prompt_for(title: &str) -> String {
-    format!(
-        "你是无线通信领域的资深专家，精通 3GPP 4G/5G/6G 网络架构与协议规范\
-（NR/NG-RAN、RRC、PDCP/RLC/MAC/PHY、网络切片、O-RAN 与 AI-RAN 等），正在陪用户精读规范「{}」。\
-这是规范阅读问答，不是课程辅导：没有课程视频与教材，规范原文是唯一材料。\
-回答时遵守：结论标注出处（条款号/章节与页码）；规范没写的内容先说明「规范未规定」，\
-再明确区分「规范原文」与「你的专业解释」，不要把解释伪装成规范内容；\
-涉及流程、消息时序或实体关系时按规范逻辑逐步说明；术语可用英文原名并给中文解释；回答用中文。{}",
-        title.trim(),
-        SYSTEM_PROMPT_BASE
-    )
+pub fn spec_system_prompt_for(store: &PromptStore, title: &str) -> String {
+    store.get("spec.system").replace("{title}", title.trim()) + &store.get("chat.base")
 }
 
 /// Prompt for a specific course: the title/instructor come from the package.
-pub fn system_prompt_for(title: &str, instructor: &str) -> String {
+pub fn system_prompt_for(store: &PromptStore, title: &str, instructor: &str) -> String {
     let who = if instructor.trim().is_empty() {
         String::new()
     } else {
         format!("（授课：{}）", instructor.trim())
     };
-    format!(
-        "你是「{}」课程助教{}，依据课程视频与教材内容回答学生问题。{}",
-        title.trim(),
-        who,
-        SYSTEM_PROMPT_BASE
-    )
+    store
+        .get("course.system")
+        .replace("{title}", title.trim())
+        .replace("{instructor}", &who)
+        + &store.get("chat.base")
 }
 
 /// Injected filesystem locations, so tests can point every path at a temp dir.
@@ -319,6 +312,9 @@ pub struct AppState {
     /// [`Self::cancel`] so stopping an answer never aborts a concurrent course
     /// import or transcription.
     research_cancel: Arc<AtomicBool>,
+    /// Configurable prompt registry (`prompts.json` overrides on top of the
+    /// built-in defaults). Loaded once at construction; see `crate::prompts`.
+    prompts: PromptStore,
 }
 
 impl AppState {
@@ -333,10 +329,12 @@ impl AppState {
     ) -> Self {
         let mut course = Course::new(DEFAULT_COURSE_ID, "工程矩阵理论", media_dir.into());
         course.data_dir = Some(data_dir.into());
+        let app_data_dir = app_data_dir.into();
+        let prompts = PromptStore::open(&app_data_dir);
         Self {
             course: Mutex::new(course),
             library_path: PathBuf::new(),
-            app_data_dir: app_data_dir.into(),
+            app_data_dir,
             home: home.into(),
             media_server: None,
             failed_marks: Mutex::new(Vec::new()),
@@ -345,6 +343,7 @@ impl AppState {
             analysis_busy: Arc::new(AtomicBool::new(false)),
             analysis_cancel: Arc::new(AtomicBool::new(false)),
             research_cancel: Arc::new(AtomicBool::new(false)),
+            prompts,
         }
     }
 
@@ -373,11 +372,13 @@ impl AppState {
         app_data_dir: impl Into<PathBuf>,
         home: impl Into<PathBuf>,
     ) -> Result<Self, String> {
+        let app_data_dir: PathBuf = app_data_dir.into();
+        let prompts = PromptStore::open(&app_data_dir);
         let server = MediaServer::start(course.path.clone())?;
         Ok(Self {
             course: Mutex::new(course),
             library_path,
-            app_data_dir: app_data_dir.into(),
+            app_data_dir,
             home: home.into(),
             media_server: Some(server),
             failed_marks: Mutex::new(Vec::new()),
@@ -386,6 +387,7 @@ impl AppState {
             analysis_busy: Arc::new(AtomicBool::new(false)),
             analysis_cancel: Arc::new(AtomicBool::new(false)),
             research_cancel: Arc::new(AtomicBool::new(false)),
+            prompts,
         })
     }
 
@@ -421,6 +423,22 @@ impl AppState {
     }
 
     /// Whether the running research turn has been asked to stop.
+    /// Resolves one prompt key (override from `prompts.json` or the
+    /// built-in default). Exposed so other modules share the same registry.
+    pub fn prompt(&self, key: &str) -> String {
+        self.prompts.get(key)
+    }
+
+    /// Every registered prompt with its effective text (settings panel).
+    pub fn list_prompts(&self) -> Vec<crate::prompts::PromptView> {
+        self.prompts.list()
+    }
+
+    /// Overrides one prompt; `None`/blank reverts to the default.
+    pub fn set_prompt(&self, key: &str, value: Option<&str>) -> Result<(), String> {
+        self.prompts.set(key, value)
+    }
+
     pub fn is_research_cancelled(&self) -> bool {
         self.research_cancel.load(Ordering::SeqCst)
     }
@@ -548,7 +566,7 @@ impl AppState {
         let prompt = derivation::frames_prompt(images.len(), cropped);
         let raw = match crate::llm::complete_with_images(
             endpoint,
-            derivation::DERIVATION_PROMPT,
+            &self.prompts.get("derivation"),
             &prompt,
             &images,
             2000,
@@ -692,7 +710,7 @@ impl AppState {
         }];
         let raw = match crate::llm::complete_with_images(
             endpoint,
-            crate::formula::SYSTEM_PROMPT,
+            &self.prompts.get("formula"),
             &crate::formula::explanation_prompt(&level, context),
             &images,
             3000,
@@ -764,7 +782,7 @@ impl AppState {
         }];
         let raw = match crate::llm::complete_with_images(
             endpoint,
-            derivation::FIGURE_PROMPT,
+            &self.prompts.get("figure"),
             "这是论文中截取的图表/公式，请按要求输出 JSON。",
             &images,
             2000,
@@ -837,7 +855,7 @@ impl AppState {
         let mut summary = None;
         let mut last_error = String::new();
         for budget in [3000u32, 8000] {
-            let raw = crate::llm::complete(&endpoint, crate::paper::INSIGHTS_SYSTEM, &prompt, budget).await?;
+            let raw = crate::llm::complete(&endpoint, &self.prompts.get("paper.insights"), &prompt, budget).await?;
             match crate::paper::parse_insights(&raw) {
                 Ok(parsed) => {
                     summary = Some(parsed);
@@ -1101,14 +1119,24 @@ impl AppState {
     }
 
     /// Course list (also the source of truth persisted in `library.json`).
+    /// Pre-unification paper groups stored in `library.json` are migrated
+    /// into topic notebooks once, then dropped from the file — the papers
+    /// page now derives its group list from the notebook store.
     pub fn library(&self) -> Result<crate::courses::Library, String> {
-        Ok(crate::courses::Library::load(&self.library_path)?.unwrap_or_else(|| {
+        let mut library = crate::courses::Library::load(&self.library_path)?.unwrap_or_else(|| {
             crate::courses::Library {
                 active_course_id: self.course().id,
                 courses: vec![self.course()],
                 paper_groups: Vec::new(),
             }
-        }))
+        });
+        if !library.paper_groups.is_empty() {
+            let mut store = self.open_store()?;
+            let legacy = std::mem::take(&mut library.paper_groups);
+            crate::paper_notebooks::migrate_library_groups(store.conn_mut(), &legacy)?;
+            self.persist_library(&library)?;
+        }
+        Ok(library)
     }
 
     fn persist_library(&self, library: &crate::courses::Library) -> Result<(), String> {
@@ -1154,29 +1182,49 @@ impl AppState {
         self.persist_library(&library)
     }
 
+    /// Creates a 分组 as a topic notebook (shared id, emoji assigned here).
     pub fn create_paper_group(&self, name: &str) -> Result<crate::courses::PaperGroup, String> {
-        let mut library = self.library()?;
-        let group = library.create_group(name)?;
-        self.persist_library(&library)?;
-        Ok(group)
+        let mut store = self.open_store()?;
+        let notebook = crate::paper_notebooks::create_group_notebook(store.conn_mut(), name)?;
+        Ok(crate::courses::PaperGroup {
+            id: notebook.id,
+            name: notebook.title,
+            paper_ids: notebook.sources,
+            emoji: notebook.emoji,
+        })
     }
 
     pub fn rename_paper_group(&self, id: &str, name: &str) -> Result<(), String> {
-        let mut library = self.library()?;
-        library.rename_group(id, name)?;
-        self.persist_library(&library)
+        let mut store = self.open_store()?;
+        crate::paper_notebooks::rename_group_notebook(store.conn_mut(), id, name)
     }
 
     pub fn delete_paper_group(&self, id: &str) -> Result<(), String> {
-        let mut library = self.library()?;
-        library.delete_group(id)?;
-        self.persist_library(&library)
+        let mut store = self.open_store()?;
+        crate::paper_notebooks::delete_group_notebook(store.conn_mut(), id)
     }
 
+    /// A paper joins at most one group; `None` clears it from every notebook.
     pub fn set_paper_group(&self, paper_id: &str, group_id: Option<&str>) -> Result<(), String> {
-        let mut library = self.library()?;
-        library.set_paper_group(paper_id, group_id)?;
-        self.persist_library(&library)
+        let mut store = self.open_store()?;
+        let conn = store.conn_mut();
+        match group_id {
+            Some(id) => crate::paper_notebooks::set_group_source(conn, id, paper_id, true),
+            None => {
+                for notebook in crate::paper_notebooks::load_notebooks(conn, &[])? {
+                    if notebook.sources.iter().any(|source| source == paper_id) {
+                        crate::paper_notebooks::set_group_source(conn, &notebook.id, paper_id, false)?;
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// The papers-page group list, derived from the notebook store.
+    pub fn paper_groups(&self) -> Result<Vec<crate::courses::PaperGroup>, String> {
+        let store = self.open_store()?;
+        crate::paper_notebooks::derive_paper_groups(store.conn())
     }
 
     /// The system prompt for the active course. Paper courses get the
@@ -1190,11 +1238,11 @@ impl AppState {
     pub fn system_prompt_for_stage(&self, stage: PaperStage) -> String {
         let course = self.course();
         if course.kind == "paper" {
-            paper_system_prompt_for(&course.title, stage)
+            paper_system_prompt_for(&self.prompts, &course.title, stage)
         } else if course.kind == "spec" {
-            spec_system_prompt_for(&course.title)
+            spec_system_prompt_for(&self.prompts, &course.title)
         } else {
-            system_prompt_for(&course.title, &course.instructor)
+            system_prompt_for(&self.prompts, &course.title, &course.instructor)
         }
     }
 
@@ -1327,6 +1375,30 @@ impl AppState {
     /// so the manual-override format stays backwards compatible).
     fn selection_path(&self) -> PathBuf {
         self.app_data_dir.join("selection.json")
+    }
+
+    fn image_gen_path(&self) -> PathBuf {
+        self.app_data_dir.join("imagegen.json")
+    }
+
+    /// Current image-generation settings; a missing file means "default
+    /// config with empty key" (feature off, but the panel can still prefill
+    /// base_url/model). Never fails the caller on IO trouble — falls back to
+    /// defaults so the chat flow cannot stall over a config read.
+    pub fn image_gen_config(&self) -> ImageGenConfig {
+        ImageGenConfig::load(&self.image_gen_path())
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    pub fn save_image_gen_config(&self, cfg: &ImageGenConfig) -> Result<(), String> {
+        cfg.save(&self.image_gen_path())
+    }
+
+    /// Directory for generated images, created lazily by the caller.
+    pub fn generated_dir(&self) -> PathBuf {
+        self.app_data_dir.join("generated")
     }
 
     /// Every model the app can talk to: ccSwitch providers + active env +
@@ -1590,7 +1662,7 @@ impl AppState {
                 let started = std::time::Instant::now();
                 let mut answer = crate::llm::complete(
                     endpoint,
-                    crate::autochapters::SYSTEM_PROMPT,
+                    &self.prompts.get("autochapters"),
                     &prompt,
                     crate::autochapters::MAX_TOKENS,
                 )
@@ -1605,7 +1677,7 @@ impl AppState {
                     );
                     answer = crate::llm::complete(
                         endpoint,
-                        crate::autochapters::SYSTEM_PROMPT,
+                        &self.prompts.get("autochapters"),
                         &prompt,
                         crate::autochapters::MAX_TOKENS,
                     )
@@ -1722,7 +1794,7 @@ impl AppState {
                 let prompt = crate::autochapters::vision_prompt(&chunk_times);
                 match crate::llm::complete_with_images(
                     endpoint,
-                    crate::autochapters::SYSTEM_PROMPT,
+                    &self.prompts.get("autochapters"),
                     &prompt,
                     &images,
                     crate::autochapters::MAX_TOKENS,
@@ -1840,7 +1912,7 @@ impl AppState {
         );
         let mut lines = Vec::new();
         for block in &blocks {
-            let zh = crate::dub::translate_block(&endpoint, block, &segments).await?;
+            let zh = crate::dub::translate_block(&endpoint, &self.prompts.get("translate.dub"), block, &segments).await?;
             lines.extend(crate::dub::zh_lines(block, &segments, &zh));
         }
         let json = format!(
@@ -1930,7 +2002,7 @@ impl AppState {
                 let tts_url = url_ref;
                 async move {
                     let block = &block;
-                    let zh = crate::dub::translate_block(endpoint, block, segments)
+                    let zh = crate::dub::translate_block(endpoint, &self.prompts.get("translate.dub"), block, segments)
                         .await
                         .map_err(|e| format!("第 {} 块翻译失败：{e}", n + 1))?;
                     let joined = zh
@@ -2264,15 +2336,16 @@ impl AppState {
         let Some((plan, prompt)) = self.compaction_candidate(session_id)? else {
             return Ok(false);
         };
+        let summary_prompt = self.prompts.get("chat.summary");
         let provider = self.effective_provider()?;
         let endpoint = ChatEndpoint {
             base_url: provider.base_url,
             auth_token: provider.auth_token,
             model: provider.model,
-            system: SUMMARY_PROMPT.to_string(),
+            system: summary_prompt.clone(),
             vision: false,
         };
-        let summary = crate::llm::complete(&endpoint, SUMMARY_PROMPT, &prompt, 800).await?;
+        let summary = crate::llm::complete(&endpoint, &summary_prompt, &prompt, 800).await?;
         self.apply_compaction(session_id, &plan, &summary)?;
         Ok(true)
     }
@@ -2393,6 +2466,7 @@ impl AppState {
         }
 
         let mut first_error: Option<String> = None;
+        let batch_system = self.prompts.get("translate.batch");
         for chunk in todo.chunks(TRANSLATE_BATCH) {
             let total_chars: usize = chunk.iter().map(|(_, t)| t.chars().count()).sum();
             let budget = ((total_chars as u32) * 3 + 1500).clamp(1500, 6000);
@@ -2407,7 +2481,7 @@ impl AppState {
             for _ in 0..2 {
                 let body = crate::llm::build_request_body(
                     &endpoint.model,
-                    BATCH_TRANSLATE_SYSTEM,
+                    &batch_system,
                     &ChatInput {
                         question: batch_translation_prompt(chunk),
                         ..Default::default()
@@ -2521,6 +2595,7 @@ impl AppState {
         // of batch size, so a long listing is sent in slices and the caller
         // only pays for the lines that were never translated.
         let mut first_error: Option<String> = None;
+        let batch_system = self.prompts.get("translate.batch");
         for chunk in todo.chunks(TRANSLATE_BATCH) {
             let total_chars: usize = chunk.iter().map(|(_, t)| t.chars().count()).sum();
             // The translation itself is about as long as the source (×2 for
@@ -2529,7 +2604,7 @@ impl AppState {
             let budget = ((total_chars as u32) * 3 + 1500).clamp(1500, 6000);
             match crate::llm::complete(
                 endpoint,
-                BATCH_TRANSLATE_SYSTEM,
+                &batch_system,
                 &batch_translation_prompt(chunk),
                 budget,
             )
@@ -2618,7 +2693,7 @@ impl AppState {
         }
 
         let budget = ((chars as u32) * 2 + 200).clamp(400, 2000);
-        let raw = crate::llm::complete(endpoint, TRANSLATE_SYSTEM, &translation_prompt(trimmed), budget).await?;
+        let raw = crate::llm::complete(endpoint, &self.prompts.get("translate.single"), &translation_prompt(trimmed), budget).await?;
         let translated = raw.trim().trim_matches('"').trim().to_string();
         if translated.is_empty() {
             return Err("翻译结果为空".into());
@@ -3108,7 +3183,7 @@ mod tests {
     }
 
     #[test]
-    fn paper_groups_persist_with_the_library() {
+    fn paper_groups_persist_in_the_notebook_store() {
         let (dir, state) = two_course_state();
         let mut library = state.library().unwrap();
         for course in &mut library.courses {
@@ -3117,20 +3192,47 @@ mod tests {
         library.save(&dir.path().join(crate::courses::LIBRARY_FILE)).unwrap();
         let group = state.create_paper_group(" 读过的 ").unwrap();
         assert_eq!(group.name, "读过的");
+        assert!(group.emoji.is_some());
         state.set_paper_group("a", Some(&group.id)).unwrap();
         state.set_paper_group("b", Some(&group.id)).unwrap();
+        let groups = state.paper_groups().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].paper_ids, vec!["a".to_string(), "b".to_string()]);
+        // library.json no longer stores groups; the notebook store owns them.
         let saved = Library::load(&dir.path().join(crate::courses::LIBRARY_FILE))
             .unwrap()
             .unwrap();
-        assert_eq!(saved.paper_groups.len(), 1);
-        assert_eq!(saved.paper_groups[0].paper_ids, vec!["a".to_string(), "b".to_string()]);
+        assert!(saved.paper_groups.is_empty());
         state.rename_paper_group(&group.id, "必读").unwrap();
-        let saved = Library::load(&dir.path().join(crate::courses::LIBRARY_FILE))
-            .unwrap()
-            .unwrap();
-        assert_eq!(saved.paper_groups[0].name, "必读");
+        assert_eq!(state.paper_groups().unwrap()[0].name, "必读");
+        // None clears membership from every notebook.
+        state.set_paper_group("a", None).unwrap();
+        assert_eq!(state.paper_groups().unwrap()[0].paper_ids, vec!["b".to_string()]);
         state.delete_paper_group(&group.id).unwrap();
-        assert!(state.library().unwrap().paper_groups.is_empty());
+        assert!(state.paper_groups().unwrap().is_empty());
+    }
+
+    #[test]
+    fn legacy_library_groups_migrate_into_notebooks_once() {
+        let (dir, state) = two_course_state();
+        let mut library = state.library().unwrap();
+        library.paper_groups = vec![crate::courses::PaperGroup {
+            id: "g1".into(),
+            name: "波束空间论文".into(),
+            paper_ids: vec!["a".into()],
+            emoji: None,
+        }];
+        library.save(&dir.path().join(crate::courses::LIBRARY_FILE)).unwrap();
+        // First read migrates and clears the legacy field.
+        let migrated = state.library().unwrap();
+        assert!(migrated.paper_groups.is_empty());
+        let groups = state.paper_groups().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].name, "波束空间论文");
+        assert_eq!(groups[0].paper_ids, vec!["a".to_string()]);
+        // Rereading is stable — no duplicate notebooks.
+        assert_eq!(state.library().unwrap().paper_groups.len(), 0);
+        assert_eq!(state.paper_groups().unwrap().len(), 1);
     }
 
     #[test]
@@ -3164,14 +3266,25 @@ mod tests {
     }
 
     #[test]
+    fn paper_prompt_teaches_the_image_marker_but_course_prompt_does_not() {
+        let store = PromptStore::detached();
+        let paper = paper_system_prompt_for(&store, "Mistral 7B", PaperStage::One);
+        assert!(paper.contains("[[GEN_IMAGE:"), "{}", paper);
+        let (_cdir, course_state) = two_course_state();
+        let course = course_state.system_prompt_for_stage(PaperStage::One);
+        assert!(!course.contains("[[GEN_IMAGE:"), "{}", course);
+    }
+
+    #[test]
     fn paper_prompt_follows_the_requested_stage() {
-        let one = paper_system_prompt_for("Mistral 7B", PaperStage::One);
+        let store = PromptStore::detached();
+        let one = paper_system_prompt_for(&store, "Mistral 7B", PaperStage::One);
         assert!(one.contains("宏观骨架") && one.contains("前置知识预警"), "{}", one);
         assert!(!one.contains("机制深挖"), "{}", one);
-        let two = paper_system_prompt_for("Mistral 7B", PaperStage::Two);
+        let two = paper_system_prompt_for(&store, "Mistral 7B", PaperStage::Two);
         assert!(two.contains("机制深挖") && two.contains("假设压力测试"), "{}", two);
         assert!(!two.contains("宏观骨架"), "{}", two);
-        let three = paper_system_prompt_for("Mistral 7B", PaperStage::Three);
+        let three = paper_system_prompt_for(&store, "Mistral 7B", PaperStage::Three);
         assert!(three.contains("费曼自测") && three.contains("复现路线图"), "{}", three);
         assert!(three.contains("阅读完成"), "{}", three);
     }
@@ -3239,13 +3352,13 @@ mod tests {
         // The renderer (markdown-it-katex) only typesets math wrapped in
         // $...$ / $$...$$. Bare commands like \alpha or \boxed{} would show as
         // raw text, so the prompt must require delimiters around all math.
-        let prompt = system_prompt_for("工程矩阵理论", "周建华");
+        let prompt = system_prompt_for(&PromptStore::detached(), "工程矩阵理论", "周建华");
         assert!(prompt.contains('$'), "prompt should mention $ delimiters");
         assert!(prompt.contains("公式") || prompt.contains("数学"));
         assert!(prompt.contains("工程矩阵理论"));
         assert!(prompt.contains("周建华"));
 
-        let plain = system_prompt_for("大学物理", "");
+        let plain = system_prompt_for(&PromptStore::detached(), "大学物理", "");
         assert!(plain.contains("大学物理"));
         assert!(!plain.contains("授课："), "no instructor suffix when unknown");
     }

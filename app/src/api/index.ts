@@ -62,6 +62,8 @@ export interface PaperGroup {
   id: string;
   name: string;
   paperIds: string[];
+  /** Icon shared with the topic-notebook entity (分组 = 专题). */
+  emoji?: string;
 }
 
 /** The persisted list of course packages plus the active one. */
@@ -345,7 +347,10 @@ export type ChatEvent =
   | { type: "error"; message: string }
   | { type: "switched"; providerName: string; model: string }
   | { type: "sessionStarted"; sessionId: string }
-  | { type: "citations"; citations: Citation[] };
+  | { type: "citations"; citations: Citation[] }
+  // A finished generated image; markdown replaces the pending
+  // [[GEN_IMAGE: ...]] marker in the last assistant bubble.
+  | { type: "image"; markdown: string };
 
 export function loadIndex(courseId?: string): Promise<Index> {
   return courseId ? invoke<Index>("load_index", { courseId }) : invoke<Index>("load_index");
@@ -382,8 +387,54 @@ export function listModels(): Promise<ModelOption[]> {
   return invoke<ModelOption[]>("list_models");
 }
 
+export interface ImageGenConfig {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  resolution: string;
+  /** Aspect ratio ("auto" or "16:9" style). */
+  size: string;
+  /** low / medium / high / auto. */
+  quality: string;
+}
+
+export function getImageGenConfig(): Promise<ImageGenConfig> {
+  return invoke<ImageGenConfig>("get_image_gen_config");
+}
+
+export function saveImageGenConfig(config: ImageGenConfig): Promise<void> {
+  return invoke<void>("save_image_gen_config", { config });
+}
+
+/**
+ * Saves a generated image (local asset path decoded from its markdown URL)
+ * to a user-chosen destination via the native save dialog. Resolves with a
+ * `path (N bytes)` confirmation string.
+ */
+export function saveGeneratedImage(srcPath: string): Promise<string> {
+  return invoke<string>("save_generated_image", { src: srcPath });
+}
+
 export function selectModel(selection: ModelSelection | null): Promise<LlmConfig> {
   return invoke<LlmConfig>("select_model", { selection });
+}
+
+/** One registered LLM prompt: effective `value` (override or default). */
+export interface PromptView {
+  key: string;
+  label: string;
+  value: string;
+  default: string;
+  custom: boolean;
+}
+
+export function listPrompts(): Promise<PromptView[]> {
+  return invoke<PromptView[]>("list_prompts");
+}
+
+/** Saves one prompt override; `null` or blank reverts to the built-in default. */
+export function savePrompt(key: string, value: string | null): Promise<void> {
+  return invoke<void>("save_prompt", { key, value });
 }
 
 export function getLlmConfig(): Promise<LlmConfig> {

@@ -23,21 +23,21 @@ struct Evidence {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PaperNotebook {
-    id: String,
-    title: String,
-    question: String,
-    sources: Vec<String>,
-    notes: Vec<Evidence>,
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) question: String,
+    pub(crate) sources: Vec<String>,
+    pub(crate) notes: Vec<Evidence>,
     #[serde(default)]
-    pending_papers: Vec<PendingPaper>,
+    pub(crate) pending_papers: Vec<PendingPaper>,
     /// Card icon on the notebook landing page; auto-assigned on creation and
     /// stable afterwards. Optional so legacy payloads keep loading.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    emoji: Option<String>,
+    pub(crate) emoji: Option<String>,
     /// Last-modified wall clock (ms since epoch), maintained by the frontend
     /// on every save; drives the card date on the landing page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    updated_at: Option<i64>,
+    pub(crate) updated_at: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -361,6 +361,14 @@ pub(crate) fn load_paper_notebooks(
     load(state.open_store()?.conn(), &legacy)
 }
 
+/// Test/store helper: reads every notebook from a raw connection.
+pub(crate) fn load_notebooks(
+    conn: &Connection,
+    legacy: &[PaperNotebook],
+) -> Result<Vec<PaperNotebook>, String> {
+    load(conn, legacy)
+}
+
 #[tauri::command]
 pub(crate) fn save_paper_notebook(
     state: State<'_, AppState>,
@@ -412,6 +420,160 @@ pub(crate) fn delete_paper_notebook(state: State<'_, AppState>, id: String) -> R
         .execute("DELETE FROM paper_notebooks WHERE id = ?1", [id])
         .map_err(|err| err.to_string())?;
     Ok(())
+}
+
+/// Card icons are shared by the notebook library and the papers-page 分组 —
+/// a group IS a topic notebook, so both views draw from one pool.
+pub(crate) const EMOJI_POOL: [&str; 10] = ["📡", "🛰️", "📊", "📈", "📄", "🧠", "🧮", "🛠️", "🗂️", "🔬"];
+
+fn unique_notebook_id(conn: &Connection) -> String {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    let mut candidate = format!("nb-{stamp}");
+    let mut salt = 0u32;
+    while read(conn, &candidate).unwrap_or(None).is_some() {
+        salt += 1;
+        candidate = format!("nb-{stamp}-{salt}");
+    }
+    candidate
+}
+
+fn assign_emoji(conn: &Connection) -> String {
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM paper_notebooks", [], |row| row.get(0))
+        .unwrap_or(0);
+    EMOJI_POOL[(count.max(0) as usize) % EMOJI_POOL.len()].to_string()
+}
+
+fn checked_group_title(name: &str) -> Result<String, String> {
+    let title = name.trim();
+    if title.is_empty() {
+        return Err("分组名称不能为空".into());
+    }
+    if title.chars().count() > 40 {
+        return Err("分组名称过长（最多 40 字）".into());
+    }
+    Ok(title.to_string())
+}
+
+/// Group–notebook interop: the papers-page 分组 IS a topic notebook, sharing
+/// its id, so the notebook library, the papers page and the research
+/// assistant all reference one entity. Creates the notebook with an emoji
+/// and an empty source list; duplicate titles are rejected case-insensitively.
+pub(crate) fn create_group_notebook(
+    conn: &mut Connection,
+    name: &str,
+) -> Result<PaperNotebook, String> {
+    let title = checked_group_title(name)?;
+    if load(conn, &[])?
+        .iter()
+        .any(|notebook| notebook.title.to_lowercase() == title.to_lowercase())
+    {
+        return Err(format!("分组「{title}」已存在"));
+    }
+    let notebook = PaperNotebook {
+        id: unique_notebook_id(conn),
+        title,
+        question: String::new(),
+        sources: Vec::new(),
+        notes: Vec::new(),
+        pending_papers: Vec::new(),
+        emoji: Some(assign_emoji(conn)),
+        updated_at: None,
+    };
+    save(conn, &notebook)?;
+    Ok(notebook)
+}
+
+pub(crate) fn rename_group_notebook(conn: &mut Connection, id: &str, name: &str) -> Result<(), String> {
+    let title = checked_group_title(name)?;
+    let mut notebook = read(conn, id)?.ok_or("分组不存在")?;
+    if load(conn, &[])?
+        .iter()
+        .any(|other| other.id != notebook.id && other.title.to_lowercase() == title.to_lowercase())
+    {
+        return Err(format!("分组「{title}」已存在"));
+    }
+    notebook.title = title;
+    notebook.updated_at = Some(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0));
+    save(conn, &notebook)
+}
+
+pub(crate) fn delete_group_notebook(conn: &mut Connection, id: &str) -> Result<(), String> {
+    if read(conn, id)?.is_none() {
+        return Err("分组不存在".into());
+    }
+    conn.execute("DELETE FROM paper_notebooks WHERE id = ?1", [id])
+        .map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+/// Adds or removes a paper from a group notebook's source list.
+pub(crate) fn set_group_source(
+    conn: &mut Connection,
+    id: &str,
+    paper_id: &str,
+    member: bool,
+) -> Result<(), String> {
+    let mut notebook = read(conn, id)?.ok_or("分组不存在")?;
+    let mut sources: Vec<String> = notebook.sources.iter().filter(|s| *s != paper_id).cloned().collect();
+    if member {
+        sources.push(paper_id.to_string());
+    }
+    notebook.sources = sources;
+    notebook.updated_at = Some(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0));
+    save(conn, &notebook)
+}
+
+/// The papers-page group list, derived from the notebooks — never persisted.
+pub(crate) fn derive_paper_groups(conn: &Connection) -> Result<Vec<crate::courses::PaperGroup>, String> {
+    Ok(load(conn, &[])?
+        .into_iter()
+        .map(|notebook| crate::courses::PaperGroup {
+            id: notebook.id,
+            name: notebook.title,
+            paper_ids: notebook.sources,
+            emoji: notebook.emoji,
+        })
+        .collect())
+}
+
+/// One-shot migration of pre-unification groups stored in `library.json`.
+/// A legacy group whose title matches an existing notebook (case-insensitive)
+/// is skipped, so reruns are no-ops. Returns the number of notebooks created.
+pub(crate) fn migrate_library_groups(
+    conn: &mut Connection,
+    legacy: &[crate::courses::PaperGroup],
+) -> Result<usize, String> {
+    let mut created = 0;
+    for group in legacy {
+        let title = checked_group_title(&group.name)?;
+        if load(conn, &[])?
+            .iter()
+            .any(|notebook| notebook.title.to_lowercase() == title.to_lowercase())
+        {
+            continue;
+        }
+        let notebook = PaperNotebook {
+            id: if read(conn, &group.id)?.is_none() {
+                group.id.clone()
+            } else {
+                unique_notebook_id(conn)
+            },
+            title,
+            question: String::new(),
+            sources: group.paper_ids.clone(),
+            notes: Vec::new(),
+            pending_papers: Vec::new(),
+            emoji: Some(assign_emoji(conn)),
+            updated_at: None,
+        };
+        save(conn, &notebook)?;
+        created += 1;
+    }
+    Ok(created)
 }
 
 #[cfg(test)]
@@ -661,5 +823,82 @@ mod tests {
         assert_eq!(notebooks.len(), 1);
         assert_eq!(notebooks[0].notes[0].page, Some(4));
         assert_eq!(notebooks[0].notes[0].text, "更新后的证据");
+    }
+}
+
+#[cfg(test)]
+mod group_interop_tests {
+    use super::*;
+    use crate::courses::PaperGroup;
+    use crate::store::SessionStore;
+
+    #[test]
+    fn create_group_notebook_rejects_duplicate_and_assigns_emoji() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = SessionStore::open(dir.path().join("study.db")).unwrap();
+        let first = create_group_notebook(store.conn_mut(), "AI-RAN").unwrap();
+        assert_eq!(first.title, "AI-RAN");
+        assert!(EMOJI_POOL.contains(&first.emoji.as_deref().unwrap()));
+        assert!(first.sources.is_empty());
+        // Duplicate (case-insensitive) names are rejected.
+        assert!(create_group_notebook(store.conn_mut(), "ai-ran").is_err());
+        assert!(create_group_notebook(store.conn_mut(), "  ").is_err());
+    }
+
+    #[test]
+    fn group_notebook_rename_delete_and_source_toggle_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = SessionStore::open(dir.path().join("study.db")).unwrap();
+        let notebook = create_group_notebook(store.conn_mut(), "波束").unwrap();
+        set_group_source(store.conn_mut(), &notebook.id, "p1", true).unwrap();
+        set_group_source(store.conn_mut(), &notebook.id, "p2", true).unwrap();
+        set_group_source(store.conn_mut(), &notebook.id, "p1", true).unwrap();
+        let mut read_back = read(store.conn(), &notebook.id).unwrap().unwrap();
+        read_back.sources.sort();
+        assert_eq!(read_back.sources, vec!["p1".to_string(), "p2".to_string()]);
+        set_group_source(store.conn_mut(), &notebook.id, "p1", false).unwrap();
+        let read_back = read(store.conn(), &notebook.id).unwrap().unwrap();
+        assert_eq!(read_back.sources, vec!["p2".to_string()]);
+        rename_group_notebook(store.conn_mut(), &notebook.id, "波束空间").unwrap();
+        assert_eq!(read(store.conn(), &notebook.id).unwrap().unwrap().title, "波束空间");
+        delete_group_notebook(store.conn_mut(), &notebook.id).unwrap();
+        assert!(read(store.conn(), &notebook.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn derived_paper_groups_mirror_notebooks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = SessionStore::open(dir.path().join("study.db")).unwrap();
+        let notebook = create_group_notebook(store.conn_mut(), "无线电地图").unwrap();
+        set_group_source(store.conn_mut(), &notebook.id, "p1", true).unwrap();
+        let groups = derive_paper_groups(store.conn()).unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].id, notebook.id);
+        assert_eq!(groups[0].name, "无线电地图");
+        assert_eq!(groups[0].paper_ids, vec!["p1".to_string()]);
+        assert_eq!(groups[0].emoji, notebook.emoji);
+    }
+
+    #[test]
+    fn legacy_library_groups_migrate_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = SessionStore::open(dir.path().join("study.db")).unwrap();
+        let legacy = vec![PaperGroup {
+            id: "g1".into(),
+            name: "波束空间论文".into(),
+            paper_ids: vec!["p1".into(), "p2".into()],
+            emoji: None,
+        }];
+        let migrated = migrate_library_groups(store.conn_mut(), &legacy).unwrap();
+        assert_eq!(migrated, 1);
+        let notebooks = load(store.conn(), &[]).unwrap();
+        assert_eq!(notebooks.len(), 1);
+        assert_eq!(notebooks[0].title, "波束空间论文");
+        assert_eq!(notebooks[0].sources, vec!["p1".to_string(), "p2".to_string()]);
+        assert!(notebooks[0].emoji.is_some());
+        // A notebook with the same title suppresses re-migration; rerun is a no-op.
+        let again = migrate_library_groups(store.conn_mut(), &legacy).unwrap();
+        assert_eq!(again, 0);
+        assert_eq!(load(store.conn(), &[]).unwrap().len(), 1);
     }
 }

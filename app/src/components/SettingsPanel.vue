@@ -4,10 +4,16 @@
 // before saving.
 import { computed, ref, watch } from "vue";
 import {
+  getImageGenConfig,
+  listPrompts,
+  saveImageGenConfig,
   saveManualOverride,
+  savePrompt,
   testLlmConnection,
+  type ImageGenConfig,
   type LlmConfig,
   type ManualOverride,
+  type PromptView,
 } from "../api";
 import { colorThemes, type ColorTheme } from "../lib/colorTheme";
 import { useLlmConfig } from "../composables/useLlmConfig";
@@ -21,6 +27,97 @@ const skills = useSkillsStore();
 const skillSource = ref("");
 const syncing = ref(false);
 const skillMessage = ref("");
+// Image-generation API (MaiziAI-compatible). Separate from the chat LLM:
+// a missing/empty key just disables generation in paper chat.
+const imageGen = ref<ImageGenConfig>({
+  baseUrl: "https://www.maizitech.ai",
+  apiKey: "",
+  model: "gpt-image-2.6-sunburst-t",
+  resolution: "2K",
+  size: "16:9",
+  quality: "high",
+});
+const imageSaving = ref(false);
+const imageMessage = ref("");
+const imageError = ref("");
+
+async function loadImageGen() {
+  try {
+    imageGen.value = await getImageGenConfig();
+  } catch {
+    // keep defaults; the panel still allows entering a key
+  }
+}
+
+async function saveImageGen() {
+  imageError.value = "";
+  imageMessage.value = "";
+  imageSaving.value = true;
+  try {
+    await saveImageGenConfig({ ...imageGen.value });
+    imageMessage.value = "已保存生图配置";
+  } catch (e) {
+    imageError.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    imageSaving.value = false;
+  }
+}
+
+
+// LLM prompt overrides: one registry row per behaviour; editing writes to
+// prompts.json in the app data dir, blank reverts to the built-in default.
+const prompts = ref<PromptView[]>([]);
+const promptKey = ref("");
+const promptDraft = ref("");
+const promptSaving = ref(false);
+const promptMessage = ref("");
+const promptError = ref("");
+
+const activePrompt = computed(
+  () => prompts.value.find((row) => row.key === promptKey.value) ?? null,
+);
+
+function selectPrompt(key: string) {
+  promptKey.value = key;
+  promptDraft.value = prompts.value.find((row) => row.key === key)?.value ?? "";
+  promptMessage.value = "";
+  promptError.value = "";
+}
+
+function onPromptSelect(event: Event) {
+  selectPrompt((event.target as HTMLSelectElement).value);
+}
+
+async function loadPrompts() {
+  promptError.value = "";
+  try {
+    prompts.value = await listPrompts();
+    if (!prompts.value.some((row) => row.key === promptKey.value)) {
+      promptKey.value = prompts.value[0]?.key ?? "";
+    }
+    selectPrompt(promptKey.value);
+  } catch (e) {
+    promptError.value = e instanceof Error ? e.message : String(e);
+  }
+}
+
+async function saveCurrentPrompt(revert: boolean) {
+  const key = promptKey.value;
+  if (!key || promptSaving.value) return;
+  promptSaving.value = true;
+  promptError.value = "";
+  promptMessage.value = "";
+  try {
+    await savePrompt(key, revert ? null : promptDraft.value.trim() || null);
+    await loadPrompts();
+    selectPrompt(key);
+    promptMessage.value = revert ? "已恢复默认提示词" : "已保存提示词";
+  } catch (e) {
+    promptError.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    promptSaving.value = false;
+  }
+}
 
 watch(
   () => props.visible,
@@ -29,6 +126,8 @@ watch(
     void skills.load().then(() => {
       if (!skillSource.value) skillSource.value = skills.source;
     });
+    void loadPrompts();
+    void loadImageGen();
   },
   { immediate: true },
 );
@@ -202,6 +301,67 @@ async function test() {
           {{ saving ? "保存中…" : "保存" }}
         </button>
       </footer>
+
+      <h3 class="section-title">生图 API</h3>
+      <section class="imagegen" data-role="imagegen-section">
+        <p class="current">论文对话中模型要求画图时调用（MaiziAI 兼容接口）。留空 API Key 时生图请求会提示先配置。</p>
+        <div class="grid">
+          <label>baseUrl<input v-model="imageGen.baseUrl" data-role="imagegen-baseurl" placeholder="https://www.maizitech.ai" /></label>
+          <label>model<input v-model="imageGen.model" data-role="imagegen-model" placeholder="gpt-image-2.6-sunburst-t" /></label>
+          <label>API Key<input v-model="imageGen.apiKey" data-role="imagegen-key" type="password" placeholder="sk-..." /></label>
+          <label>分辨率<input v-model="imageGen.resolution" data-role="imagegen-resolution" placeholder="1K / 2K / 4K" /></label>
+          <label>比例<input v-model="imageGen.size" data-role="imagegen-size" placeholder="auto / 16:9 / 4:3 …" /></label>
+          <label>质量<input v-model="imageGen.quality" data-role="imagegen-quality" placeholder="low / medium / high / auto" /></label>
+        </div>
+        <p v-if="imageError" class="error" data-role="imagegen-error">{{ imageError }}</p>
+        <p v-if="imageMessage" class="ok" data-role="imagegen-message">{{ imageMessage }}</p>
+        <footer class="actions">
+          <button class="primary" data-action="save-imagegen" :disabled="imageSaving" @click="saveImageGen">
+            {{ imageSaving ? "保存中…" : "保存生图配置" }}
+          </button>
+        </footer>
+      </section>
+
+      <h3 class="section-title">提示词</h3>
+      <section class="prompts" data-role="prompts-section">
+        <p class="current">每类回答的行为提示词。留空即用内置默认；改动保存到应用数据目录的 prompts.json，下次请求生效。</p>
+        <label class="prompt-picker">选择提示词
+          <select data-role="prompt-select" @change="onPromptSelect">
+            <option v-for="row in prompts" :key="row.key" :value="row.key">
+              {{ row.label }}{{ row.custom ? "（自定义）" : "" }}
+            </option>
+          </select>
+        </label>
+        <textarea
+          v-model="promptDraft"
+          rows="9"
+          data-role="prompt-editor"
+          spellcheck="false"
+        ></textarea>
+        <details v-if="activePrompt?.custom" class="prompt-default" data-role="prompt-default">
+          <summary>查看内置默认</summary>
+          <pre>{{ activePrompt.default }}</pre>
+        </details>
+        <p v-if="promptError" class="error" data-role="prompt-error">{{ promptError }}</p>
+        <p v-if="promptMessage" class="ok" data-role="prompt-message">{{ promptMessage }}</p>
+        <footer class="actions">
+          <button
+            data-action="revert-prompt"
+            :disabled="promptSaving || !activePrompt?.custom"
+            @click="saveCurrentPrompt(true)"
+          >
+            恢复默认
+          </button>
+          <button
+            class="primary"
+            data-action="save-prompt"
+            :disabled="promptSaving || !promptKey"
+            @click="saveCurrentPrompt(false)"
+          >
+            {{ promptSaving ? "保存中…" : "保存提示词" }}
+          </button>
+        </footer>
+      </section>
     </div>
   </div>
 </template>
@@ -296,6 +456,46 @@ async function test() {
 .error {
   color: var(--danger);
   font-size: 12px;
+}
+.prompts {
+  display: grid;
+  gap: 8px;
+}
+.prompt-picker {
+  display: grid;
+  gap: 3px;
+  font-size: 12px;
+  opacity: 0.9;
+}
+.prompt-picker select,
+.prompts textarea {
+  padding: 6px 8px;
+  border: 1px solid var(--border, #3a3f4b);
+  border-radius: 6px;
+  background: var(--bg-elev);
+  color: inherit;
+  font: inherit;
+}
+.prompts textarea {
+  font: 12px/1.5 ui-monospace, "SF Mono", Menlo, monospace;
+  resize: vertical;
+}
+.prompt-default summary {
+  cursor: pointer;
+  font-size: 12px;
+  opacity: 0.75;
+}
+.prompt-default pre {
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  border: 1px dashed var(--border, #3a3f4b);
+  border-radius: 6px;
+  max-height: 140px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-size: 11px;
+  opacity: 0.8;
 }
 .ok {
   color: var(--success);

@@ -27,6 +27,7 @@ import { useReadingsStore } from "./stores/readings";
 import Divider from "./components/Divider.vue";
 import EpisodePicker from "./components/EpisodePicker.vue";
 import { paperInsights, paperCard as fetchPaperCard, annotateText, closeReadText, importNotebookPaper, loadIndex, type PaperNotebook } from "./api";
+import { listPrompts } from "./api";
 import { looksChinese } from "./lib/textDetect";
 import type { Citation, Course, Derivation, Highlight, PaperCard, PaperSummary, FormulaExplanation, FormulaLevel, ResearchMode } from "./api";
 import ModelPicker from "./components/ModelPicker.vue";
@@ -158,9 +159,21 @@ function openResearch(sourceIds?: string[], notebookId?: string, question?: stri
   mainView.value = "research";
   if (sourceIds) researchRef.value?.setSources(sourceIds, notebookId, question, mode);
 }
-function analyzePaperGroup(ids: string[], name: string) {
-  const question = `这组论文「${name}」之间有什么关联？请比较它们的研究问题、方法、结果和局限，指出可以直接比较的证据、继承关系与分歧。`;
-  openResearch(ids, undefined, question, "compare");
+
+// Prompt overrides from the settings panel; missing keys keep the literals.
+const promptMap = ref<Record<string, string>>({});
+void listPrompts()
+  .then((rows) => {
+    const map: Record<string, string> = {};
+    for (const row of rows) map[row.key] = row.value;
+    promptMap.value = map;
+  })
+  .catch(() => {});
+
+function analyzePaperGroup(ids: string[], name: string, groupId?: string) {
+  const question = (promptMap.value["research.compareQuestion"] || "这组论文「{name}」之间有什么关联？请比较它们的研究问题、方法、结果和局限，指出可以直接比较的证据、继承关系与分歧。").replace("{name}", name);
+  // 分组 id 就是专题 id：关联分析的记忆与笔记落在同一专题作用域。
+  openResearch(ids, groupId, question, "compare");
 }
 function deepReadActivePaper() {
   const id = courses.active?.id;
@@ -168,7 +181,8 @@ function deepReadActivePaper() {
   openResearch(
     [id],
     undefined,
-    "请深读这篇论文：重建研究问题与约束、承重设计、关键公式与数字例子、证据边界和局限。",
+    promptMap.value["research.deepReadQuestion"] ||
+      "请深读这篇论文：重建研究问题与约束、承重设计、关键公式与数字例子、证据边界和局限。",
     "closeReading",
   );
 }

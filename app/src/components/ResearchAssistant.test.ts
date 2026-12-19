@@ -203,6 +203,18 @@ describe("ResearchAssistant skills", () => {
     w.unmount();
   });
 
+  it("labels the history selector so the entry is discoverable", async () => {
+    loadHistoryMock.mockResolvedValue([CONVERSATION]);
+    const w = mountAssistant();
+    await flushPromises();
+    const label = w.get('[data-role="history-label"]');
+    expect(label.text()).toContain("历史");
+    // Visible label must point at the actual select (accessible association).
+    const select = w.get('[data-role="conversation-select"]');
+    expect(label.attributes("for")).toBe(select.attributes("id"));
+    w.unmount();
+  });
+
   it("renders NotebookLM-style time, copy and feedback actions", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });

@@ -51,6 +51,16 @@ md.use(mdKatex);
 // to CJK punctuation (e.g. 进入**【阶段三】**) — the plugin fixes exactly that.
 md.use(mdCjkFriendly);
 
+/**
+ * Hides unanswered [[GEN_IMAGE: ...]] markers while the stream is running
+ * or while the backend is generating: the marker is a backend protocol,
+ * not content, so the bubble shows a progress note until ChatEvent::image
+ * swaps in the finished markdown. Global: text may carry several markers.
+ */
+export function hideImageMarkers(src: string): string {
+  return src.replace(/\[\[GEN_IMAGE:[\s\S]*?(?:\]\]|$)/g, "\u3010\u751f\u56fe\u4e2d\u2026\u3011");
+}
+
 export function renderMarkdown(src: string): string {
   if (!src) return "";
   // Repair any bare LaTeX the model emitted without $...$ delimiters before

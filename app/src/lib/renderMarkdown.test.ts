@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { renderMarkdown, renderMathText } from "./renderMarkdown";
+import { renderMarkdown, renderMathText , hideImageMarkers } from "./renderMarkdown";
 
 // Markdown rendering shared by the chat panel. The chat panel renders only
 // (a) the user's question — always shown verbatim — and (b) the assistant's
@@ -108,5 +108,24 @@ describe("renderMathText", () => {
   it("leaves an unpaired dollar sign as plain text", () => {
     expect(renderMathText("价格 $5 起")).not.toContain("katex");
     expect(renderMathText("价格 $5 起")).toContain("$5");
+  });
+});
+
+describe("hideImageMarkers (paper chat image protocol)", () => {
+  it("replaces a complete marker with a progress note", () => {
+    const out = hideImageMarkers("说明 [[GEN_IMAGE: a diagram]] 完毕");
+    expect(out).toContain("【生图中…】");
+    expect(out).not.toContain("GEN_IMAGE");
+    expect(out).toContain("说明");
+    expect(out).toContain("完毕");
+  });
+
+  it("hides an unclosed streaming prefix too", () => {
+    expect(hideImageMarkers("回答中 [[GEN_IMAGE: a diag")).not.toContain("a diag");
+    expect(hideImageMarkers("回答中 [[GEN_IMAGE: a diag")).toContain("【生图中…】");
+  });
+
+  it("keeps normal text untouched", () => {
+    expect(hideImageMarkers("纯文本 $x^2$")).toBe("纯文本 $x^2$");
   });
 });

@@ -16,6 +16,7 @@ pub mod highlight;
 mod dub;
 mod compaction;
 mod history;
+mod imagegen;
 mod commands;
 #[doc(hidden)]
 pub use commands::{course_id_from, paper_base_dir};
@@ -30,10 +31,12 @@ mod meter;
 pub mod models;
 pub mod ocw;
 pub mod paper;
+mod prompts;
 mod paths;
 pub mod pdf_outline;
 pub mod reading;
 pub mod reader;
+mod paper_meta;
 mod paper_notebooks;
 mod notebooklm;
 mod research;
@@ -113,7 +116,12 @@ pub fn run() {
             commands::chat,
             commands::load_latest_session,
             commands::list_models,
+            commands::list_prompts,
+            commands::save_prompt,
             commands::select_model,
+            commands::save_generated_image,
+            commands::get_image_gen_config,
+            commands::save_image_gen_config,
             commands::test_llm_connection,
             commands::load_transcript_lines,
             commands::list_courses,

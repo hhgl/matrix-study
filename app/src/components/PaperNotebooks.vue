@@ -2,7 +2,6 @@
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { deletePaperNotebook, loadPaperNotebooks, queueNotebookPapers, type Course, type PaperNotebook as Notebook } from "../api";
-import { renderMarkdown } from "../lib/renderMarkdown";
 
 const props = defineProps<{
   courses: Course[];
@@ -19,14 +18,13 @@ const emit = defineEmits<{
   discover: [id: string];
   "notebook-queued": [notebook: Notebook, paperIds: string[]];
   "retry-import": [notebookId: string, paperIds: string[]];
-  research: [sourceIds: string[], notebookId: string, question: string];
+  research: [sourceIds: string[], notebookId: string, question?: string];
   "open-source": [id: string, page?: number, section?: string];
 }>();
 
 const notebooks = ref<Notebook[]>([]);
 const selected = ref("");
 const newTitle = ref("");
-const noteText = ref("");
 const documentQuery = ref("");
 const noteSource = ref("");
 const error = ref("");
@@ -43,6 +41,14 @@ const menuOpenId = ref("");
 const renamingId = ref("");
 const renameDraft = ref("");
 const renameInput = ref<HTMLInputElement | null>(null);
+// The rename input lives inside the card v-for, where plain template refs
+// collect into arrays — a function ref keeps a single element binding.
+function renameInputEl(): HTMLInputElement | null {
+  return renameInput.value;
+}
+function setRenameInput(el: unknown) {
+  renameInput.value = (el as HTMLInputElement | null) ?? null;
+}
 const deletingId = ref("");
 const active = computed(() => notebooks.value.find((item) => item.id === selected.value));
 const importing = computed(() => props.importingNotebooks?.includes(selected.value) ?? false);
@@ -116,8 +122,8 @@ async function startRename(notebook: Notebook) {
   renameDraft.value = notebook.title;
   menuOpenId.value = "";
   await nextTick();
-  renameInput.value?.focus();
-  renameInput.value?.select();
+  renameInputEl()?.focus();
+  renameInputEl()?.select();
 }
 
 async function commitRename() {
@@ -154,6 +160,17 @@ async function removeNotebook(id: string) {
 }
 
 watch(() => active.value?.question, (value) => { question.value = value ?? ""; });
+/** One-line content summary under the 文献库说明 — concise by design. */
+const briefSummary = computed(() => {
+  const member = availableSources.value;
+  const papers = member.filter((source) => source.kind === "paper").map((source) => source.title);
+  const specs = member.filter((source) => source.kind === "spec").map((source) => source.title);
+  const parts: string[] = [];
+  if (papers.length) parts.push(`论文 ${papers.length} 篇：${papers.join("、")}`);
+  if (specs.length) parts.push(`协议 ${specs.length} 部：${specs.join("、")}`);
+  if (!parts.length) return "尚未收录文献——从论文页分组或上方 arXiv 按钮添加。";
+  return parts.join("　");
+});
 watch(selected, () => {
   emit("selected", selected.value);
   chosenSources.value = null;
@@ -162,7 +179,6 @@ watch(selected, () => {
   linkError.value = "";
   documentQuery.value = "";
   question.value = active.value?.question ?? "";
-  noteText.value = "";
   noteSource.value = props.currentSource ?? "";
   menuOpenId.value = "";
   deletingId.value = "";
@@ -238,23 +254,6 @@ function update(change: Partial<Notebook>) {
   return active.value && !importing.value ? save({ ...active.value, ...change }) : Promise.resolve(false);
 }
 
-async function toggleSource(id: string, input: HTMLInputElement) {
-  if (!active.value) return;
-  const ids = active.value.sources.filter((source) => source !== id);
-  if (input.checked) ids.push(id);
-  if (!await update({ sources: ids })) input.checked = active.value?.sources.includes(id) ?? false;
-}
-
-async function addNote() {
-  const notebook = active.value;
-  const course = sources.value.find((item) => item.id === noteSource.value);
-  const text = noteText.value.trim();
-  if (!notebook || !course || !notebook.sources.includes(course.id) || !text) return;
-  const page = course.id === props.currentSource && course.kind === "paper" ? props.currentPage : undefined;
-  const note = { id: crypto.randomUUID(), sourceId: course.id, title: course.title, page, text };
-  if (await update({ notes: [...notebook.notes, note] })) noteText.value = "";
-}
-
 function exportMarkdown() {
   const notebook = active.value;
   if (!notebook) return;
@@ -323,7 +322,7 @@ function exportMarkdown() {
             <p class="card-meta">{{ formatDate(item.updatedAt) }} · {{ item.sources.length }} 个来源</p>
           </button>
           <form v-else class="card-open" @submit.prevent="commitRename">
-            <input ref="renameInput" v-model="renameDraft" aria-label="专题名称"
+            <input :ref="setRenameInput" v-model="renameDraft" aria-label="专题名称"
               @blur="cancelRename" @keydown.esc.prevent="cancelRename" />
           </form>
         </article>
@@ -331,7 +330,7 @@ function exportMarkdown() {
       <p v-else-if="libraryQuery" class="empty-hint" role="status">没有匹配的专题。</p>
       <div v-else-if="loaded" class="empty">
         <h3>创建一个研究专题</h3>
-        <p>把相关论文和协议放在一起，记录研究问题和可回跳的证据。</p>
+        <p>把相关论文和协议放在一起，写一段简介，方便随时回来提问。</p>
       </div>
       <p v-else role="status">正在读取专题…</p>
     </section>
@@ -347,7 +346,7 @@ function exportMarkdown() {
           <button type="button" :aria-expanded="showArxivLinks" :disabled="queuingLinks"
             @click="showArxivLinks = !showArxivLinks">粘贴 arXiv 编号或链接</button>
           <button v-if="availableSources.length" type="button" :disabled="!researchSources.length"
-            @click="emit('research', researchSources, active.id, active.question)">用专题文献提问</button>
+            @click="emit('research', researchSources, active.id)">用专题文献提问</button>
           <button type="button" @click="exportMarkdown">导出 Markdown</button>
         </div>
       </div>
@@ -394,64 +393,18 @@ function exportMarkdown() {
           </div>
         </div>
       </section>
-      <div class="notebook-columns">
-        <div class="notebook-main">
-          <form @submit.prevent="update({ question: question.trim() })">
-            <label>研究问题
-              <textarea v-model="question" rows="2" :disabled="saving" />
-            </label>
-            <button :disabled="saving || importing || question.trim() === active.question">保存研究问题</button>
-          </form>
-          <section class="evidence" aria-labelledby="evidence-title">
-            <h4 id="evidence-title">证据笔记</h4>
-            <form v-if="availableSources.length" @submit.prevent="addNote">
-              <label>笔记来源
-                <select v-model="noteSource" required>
-                  <option value="" disabled>选择来源</option>
-                  <option v-for="source in availableSources"
-                    :key="source.id" :value="source.id">{{ source.title }}</option>
-                </select>
-              </label>
-              <label>笔记内容
-                <textarea v-model="noteText" :disabled="saving" rows="3" required />
-              </label>
-              <button :disabled="saving || importing">保存笔记</button>
-            </form>
-            <p v-if="!active.notes.length && !availableSources.length">添加论文或协议后，即可保存带来源的笔记。</p>
-            <article v-for="note in active.notes" :key="note.id">
-              <button v-if="note.sourceId" type="button" :disabled="!sources.some((source) => source.id === note.sourceId)"
-                @click="emit('open-source', note.sourceId, note.page)">
-                {{ note.title }}{{ note.page ? ` · PDF 第 ${note.page} 页` : "" }}
-              </button>
-              <strong v-else>{{ note.title }}</strong>
-              <p v-if="note.sourceId">{{ note.text }}</p>
-              <div v-else class="research-note" v-html="renderMarkdown(note.text)" />
-              <details v-for="citation in note.citations" :key="citation.label">
-                <summary>{{ citation.label }} · {{ citation.title }}</summary>
-                <blockquote>{{ citation.excerpt }}</blockquote>
-                <button type="button" :disabled="!sources.some(({ id }) => id === citation.sourceId)"
-                  @click="emit('open-source', citation.sourceId, citation.page ?? undefined, citation.section ?? undefined)">
-                  {{ citation.section && sources.find(({ id }) => id === citation.sourceId)?.kind === "spec"
-                    ? `打开条款 ${citation.section}` : citation.page ? `打开 PDF 第 ${citation.page} 页` : "打开原文" }}
-                </button>
-              </details>
-            </article>
-          </section>
-        </div>
-        <fieldset :disabled="saving || importing">
-          <legend>管理来源</legend>
-          <p v-if="!sources.length">先从论文库导入论文或协议。</p>
-          <div v-for="source in sources" :key="source.id" class="source">
-            <label>
-              <input type="checkbox" :checked="active.sources.includes(source.id)"
-                @change="toggleSource(source.id, $event.target as HTMLInputElement)" />
-              {{ source.title }}
-            </label>
-            <button v-if="active.sources.includes(source.id)" type="button"
-              @click="emit('open-source', source.id)">阅读</button>
-          </div>
-        </fieldset>
-      </div>
+      <section class="library-brief" aria-labelledby="brief-title">
+        <form @submit.prevent="update({ question: question.trim() })">
+          <h4 id="brief-title">文献库说明</h4>
+          <label class="visually-hidden" for="brief-input">文献库说明</label>
+          <textarea id="brief-input" v-model="question" rows="2" :disabled="saving"
+            placeholder="一两句话介绍本专题库的主要内容" />
+          <button :disabled="saving || importing || question.trim() === active.question">保存说明</button>
+        </form>
+        <p class="brief-summary">
+          {{ briefSummary }}
+        </p>
+      </section>
     </div>
   </main>
 </template>
@@ -517,16 +470,13 @@ h4 { font-size: 16px; }
 .document-card { width: 100%; display: grid; align-content: start; gap: 8px; min-height: 92px; padding: 14px; border-color: var(--line); text-align: left; overflow-wrap: anywhere; }
 .document-card:hover { border-color: var(--accent); background: var(--bg-hover); }
 .document-card span { color: var(--muted); font-size: 12px; }
-.notebook-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(190px, 31%); align-items: start; gap: 20px; }
 .notebook-main { display: grid; gap: 18px; min-width: 0; }
-.notebook-main > form, .evidence, fieldset { min-width: 0; margin: 0; padding: 16px; border: 1px solid var(--line); border-radius: 10px; }
-legend { padding: 0 5px; font-weight: 600; }
+.notebook-main > form { min-width: 0; margin: 0; padding: 16px; border: 1px solid var(--line); border-radius: 10px; }
 label { display: block; font-weight: 500; }
-.source { padding: 8px 0; overflow-wrap: anywhere; }
-.source + .source, article { border-top: 1px solid var(--line); }
-article { margin-top: 14px; padding-top: 12px; }
-.research-note { overflow: auto; overflow-wrap: anywhere; }
-article p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.library-brief { min-width: 0; margin: 0; padding: 16px; border: 1px solid var(--line); border-radius: 10px; }
+.library-brief h4 { margin-bottom: 4px; }
+.brief-summary { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 textarea, select, .controls input { box-sizing: border-box; }
 textarea, select { display: block; width: 100%; margin: 6px 0 12px; }
 textarea { resize: vertical; }
@@ -535,13 +485,10 @@ button, .controls input, textarea, select { padding: 7px 10px; border: 1px solid
 button { cursor: pointer; }
 button:disabled { cursor: default; opacity: .62; }
 form button { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-.evidence form { margin-top: 14px; }
 .empty { padding: 12vh 24px 24px; text-align: center; }
-.empty p, .evidence > p { color: var(--muted); }
+.empty p { color: var(--muted); }
 .error { margin: 0; padding: 8px 24px; color: var(--danger); }
 @media (max-width: 800px) {
-  .notebook-columns { grid-template-columns: minmax(0, 1fr); }
-  fieldset { grid-row: 1; }
   .workspace-bar { flex-wrap: wrap; }
 }
 </style>

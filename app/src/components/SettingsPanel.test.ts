@@ -6,9 +6,13 @@ import { resetLlmConfigState } from "../composables/useLlmConfig";
 
 const saveMock = vi.fn();
 const testMock = vi.fn();
+const listPromptsMock = vi.fn();
+const savePromptMock = vi.fn();
 const listSkillsMock = vi.fn();
 const setSkillEnabledMock = vi.fn();
 const syncSkillsMock = vi.fn();
+const getImageGenMock = vi.fn();
+const saveImageGenMock = vi.fn();
 
 const SKILL_CATALOG = {
   skills: [
@@ -51,9 +55,13 @@ vi.mock("../api", async (importOriginal) => {
     testLlmConnection: (...a: unknown[]) => testMock(...a),
     getLlmConfig: vi.fn(),
     listModels: vi.fn(() => Promise.resolve([])),
+    listPrompts: (...a: unknown[]) => listPromptsMock(...a),
+    savePrompt: (...a: unknown[]) => savePromptMock(...a),
     listSkills: (...a: unknown[]) => listSkillsMock(...a),
     setSkillEnabled: (...a: unknown[]) => setSkillEnabledMock(...a),
     syncSkills: (...a: unknown[]) => syncSkillsMock(...a),
+    getImageGenConfig: (...a: unknown[]) => getImageGenMock(...a),
+    saveImageGenConfig: (...a: unknown[]) => saveImageGenMock(...a),
   };
 });
 
@@ -64,6 +72,23 @@ const CURRENT = {
   hasToken: true,
   vision: false,
 };
+
+const PROMPTS = [
+  {
+    key: "chat.base",
+    label: "对话基础人设",
+    value: "你是课程助教。",
+    default: "你是课程助教。",
+    custom: false,
+  },
+  {
+    key: "research.system",
+    label: "研究助手人设",
+    value: "自定义研究人设",
+    default: "默认研究人设",
+    custom: true,
+  },
+];
 
 function mountPanel() {
   return mount(SettingsPanel, { props: { current: CURRENT, visible: true } });
@@ -76,6 +101,10 @@ beforeEach(() => {
   testMock.mockReset().mockResolvedValue("ark-code-latest 可用（输入 42 tokens）");
   listSkillsMock.mockReset().mockResolvedValue(SKILL_CATALOG);
   setSkillEnabledMock.mockReset().mockResolvedValue(SKILL_CATALOG);
+  listPromptsMock.mockReset().mockResolvedValue(PROMPTS);
+  savePromptMock.mockReset().mockResolvedValue(undefined);
+  getImageGenMock.mockReset().mockRejectedValue(new Error("not configured"));
+  saveImageGenMock.mockReset().mockResolvedValue(undefined);
   syncSkillsMock.mockReset().mockResolvedValue({
     source: "/home/.claude/skills",
     dest: "/app/skills",
@@ -155,6 +184,36 @@ describe("SettingsPanel", () => {
     expect(w.find("[data-role='settings-error']").text()).toContain("401");
   });
 
+  it("lists the prompt registry and marks custom overrides", async () => {
+    const w = mountPanel();
+    await flushPromises();
+    const options = w.findAll("[data-role='prompt-select'] option");
+    expect(options).toHaveLength(2);
+    expect(options[1].text()).toContain("（自定义）");
+    const editor = w.find("[data-role='prompt-editor']").element as HTMLTextAreaElement;
+    expect(editor.value).toBe("你是课程助教。");
+  });
+
+  it("saves an edited prompt with surrounding whitespace trimmed", async () => {
+    const w = mountPanel();
+    await flushPromises();
+    await w.find("[data-role='prompt-editor']").setValue("  新的提示词  ");
+    await w.find("[data-action='save-prompt']").trigger("click");
+    await flushPromises();
+    expect(savePromptMock).toHaveBeenCalledWith("chat.base", "新的提示词");
+    expect(w.find("[data-role='prompt-message']").text()).toContain("已保存");
+  });
+
+  it("reverts a custom prompt back to the default", async () => {
+    const w = mountPanel();
+    await flushPromises();
+    await w.find("[data-role='prompt-select']").setValue("research.system");
+    await w.find("[data-action='revert-prompt']").trigger("click");
+    await flushPromises();
+    expect(savePromptMock).toHaveBeenCalledWith("research.system", null);
+    expect(w.find("[data-role='prompt-message']").text()).toContain("恢复默认");
+  });
+
   it("lists the skill library and toggles a loadable skill", async () => {
     const w = mountPanel();
     await flushPromises();
@@ -180,4 +239,59 @@ describe("SettingsPanel", () => {
     expect(syncSkillsMock).toHaveBeenCalledWith("/other/skills");
     expect(w.find("[data-role='skills-message']").text()).toContain("23 个技能");
   });
+
+  it("prefills image-gen settings from the saved config", async () => {
+    getImageGenMock.mockResolvedValue({
+      baseUrl: "https://api.example.com",
+      apiKey: "sk-saved",
+      model: "img-model-x",
+      resolution: "2K",
+      size: "4:3",
+      quality: "medium",
+    });
+    const w = mountPanel();
+    await flushPromises();
+    expect((w.get("[data-role='imagegen-baseurl']").element as HTMLInputElement).value).toBe(
+      "https://api.example.com",
+    );
+    expect((w.get("[data-role='imagegen-model']").element as HTMLInputElement).value).toBe(
+      "img-model-x",
+    );
+    expect((w.get("[data-role='imagegen-key']").element as HTMLInputElement).value).toBe("sk-saved");
+    expect((w.get("[data-role='imagegen-resolution']").element as HTMLInputElement).value).toBe("2K");
+    expect((w.get("[data-role='imagegen-size']").element as HTMLInputElement).value).toBe("4:3");
+    expect((w.get("[data-role='imagegen-quality']").element as HTMLInputElement).value).toBe("medium");
+  });
+
+  it("keeps defaults when no image-gen config exists and saves the entered key", async () => {
+    getImageGenMock.mockRejectedValue(new Error("not configured"));
+    const w = mountPanel();
+    await flushPromises();
+    expect((w.get("[data-role='imagegen-baseurl']").element as HTMLInputElement).value).toBe(
+      "https://www.maizitech.ai",
+    );
+    await w.get("[data-role='imagegen-key']").setValue("sk-new");
+    await w.get("[data-action='save-imagegen']").trigger("click");
+    await flushPromises();
+    expect(saveImageGenMock).toHaveBeenCalledWith({
+      baseUrl: "https://www.maizitech.ai",
+      apiKey: "sk-new",
+      model: "gpt-image-2.6-sunburst-t",
+      resolution: "2K",
+      size: "16:9",
+      quality: "high",
+    });
+    expect(w.get("[data-role='imagegen-message']").text()).toContain("已保存");
+  });
+
+  it("shows the save error when the image-gen config cannot be written", async () => {
+    const w = mountPanel();
+    await flushPromises();
+    saveImageGenMock.mockRejectedValue(new Error("disk full"));
+    await w.get("[data-role='imagegen-key']").setValue("sk-x");
+    await w.get("[data-action='save-imagegen']").trigger("click");
+    await flushPromises();
+    expect(w.get("[data-role='imagegen-error']").text()).toContain("disk full");
+  });
+
 });

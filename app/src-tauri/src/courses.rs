@@ -77,6 +77,9 @@ pub struct PaperGroup {
     pub name: String,
     #[serde(default)]
     pub paper_ids: Vec<String>,
+    /// Icon shared with the topic-notebook entity (a 分组 IS a notebook).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emoji: Option<String>,
 }
 
 /// The app-level list of course packages.
@@ -208,6 +211,7 @@ impl Library {
             id: self.next_group_id(),
             name,
             paper_ids: Vec::new(),
+            emoji: None,
         };
         self.paper_groups.push(group.clone());
         Ok(group)

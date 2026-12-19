@@ -12,6 +12,7 @@ vi.mock("../api", () => ({
   onChatEvent: vi.fn(() => Promise.resolve(() => {})),
   loadLatestSession: vi.fn(() => Promise.resolve({ sessionId: null, title: "", messages: [] })),
   saveChatNote: vi.fn(() => Promise.resolve()),
+  saveGeneratedImage: vi.fn((src: string) => Promise.resolve(`/tmp/saved-${src.slice(-10)} (100 bytes)`)),
 }));
 
 let pinia: ReturnType<typeof createPinia>;
@@ -432,5 +433,85 @@ describe("ChatPanel followup chips math", () => {
     const chip = wrapper.get('[data-role="followup"]');
     expect(chip.html()).toContain("katex");
     expect(chip.text()).not.toContain("\\(\\theta\\)");
+  });
+});
+
+describe("ChatPanel generated-image lightbox", () => {
+  const IMG_MD =
+    "示意图如下\n\n![图](asset://localhost/%2FUsers%2Fhangl%2FLibrary%2FApplication%20Support%2Fcom.matrixstudy.app%2Fgenerated%2Fgen-1.png)";
+
+  function seed(wrapper: ReturnType<typeof mount>) {
+    const store = useChatStore();
+    store.messages.push({ role: "assistant", text: IMG_MD });
+    return wrapper.vm.$nextTick();
+  }
+
+  it("opens the lightbox with the decoded local path when the bubble image is clicked", async () => {
+    pinia = createPinia();
+    setActivePinia(pinia);
+    const wrapper = mountPanel({ paper: true });
+    await flushPromises();
+    await seed(wrapper);
+    expect(wrapper.find('[data-role="img-lightbox"]').exists()).toBe(false);
+
+    const img = wrapper.get('[data-role="md-text"] img');
+    expect(img.attributes("src")).toContain("asset://localhost/");
+    await img.trigger("click");
+    await wrapper.vm.$nextTick();
+
+    const box = wrapper.get('[data-role="img-lightbox"]');
+    expect(box.find("img").attributes("src")).toContain("asset://localhost/");
+    expect(box.get('[data-action="save-original"]').text()).toBe("保存原图");
+  });
+
+  it("saves the original via the backend command and shows the destination", async () => {
+    pinia = createPinia();
+    setActivePinia(pinia);
+    const wrapper = mountPanel({ paper: true });
+    await flushPromises();
+    await seed(wrapper);
+    await wrapper.get('[data-role="md-text"] img').trigger("click");
+    await wrapper.get('[data-action="save-original"]').trigger("click");
+    await flushPromises();
+
+    const api = await import("../api");
+    expect(api.saveGeneratedImage).toHaveBeenCalledWith(
+      "/Users/hangl/Library/Application Support/com.matrixstudy.app/generated/gen-1.png",
+    );
+    expect(wrapper.get('[data-role="save-tip"]').text()).toContain("已保存");
+    expect(wrapper.get('[data-action="save-original"]').text()).toBe("保存原图");
+  });
+
+  it("reports cancellation instead of a failure when the dialog is dismissed", async () => {
+    pinia = createPinia();
+    setActivePinia(pinia);
+    const api = await import("../api");
+    vi.mocked(api.saveGeneratedImage).mockRejectedValueOnce("已取消保存");
+    const wrapper = mountPanel({ paper: true });
+    await flushPromises();
+    await seed(wrapper);
+    await wrapper.get('[data-role="md-text"] img').trigger("click");
+    await wrapper.get('[data-action="save-original"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-role="save-tip"]').text()).toBe("已取消保存");
+  });
+
+  it("closes on Escape and on the close button", async () => {
+    pinia = createPinia();
+    setActivePinia(pinia);
+    const wrapper = mountPanel({ paper: true });
+    await flushPromises();
+    await seed(wrapper);
+    await wrapper.get('[data-role="md-text"] img').trigger("click");
+    expect(wrapper.find('[data-role="img-lightbox"]').exists()).toBe(true);
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[data-role="img-lightbox"]').exists()).toBe(false);
+
+    await wrapper.get('[data-role="md-text"] img').trigger("click");
+    await wrapper.get('[data-action="close-lightbox"]').trigger("click");
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[data-role="img-lightbox"]').exists()).toBe(false);
   });
 });

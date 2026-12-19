@@ -5,7 +5,7 @@
   "identifier": "com.matrixstudy.app",
   "build": {
     "beforeDevCommand": "npm run dev",
-    "devUrl": "http://localhost:1420",
+    "devUrl": "http://localhost:1432",
     "beforeBuildCommand": "npm run build",
     "frontendDist": "../dist"
   },
@@ -22,7 +22,8 @@
       "assetProtocol": {
         "enable": true,
         "scope": [
-          "$VIDEO/**"
+          "$VIDEO/**",
+      "$APPDATA/generated/**"
         ]
       }
     }

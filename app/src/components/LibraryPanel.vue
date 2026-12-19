@@ -21,7 +21,7 @@ const emit = defineEmits<{
   (event: "discover"): void;
   (event: "add-spec"): void;
   (event: "discover-bili"): void;
-  (event: "analyze-group", paperIds: string[], name: string): void;
+  (event: "analyze-group", paperIds: string[], name: string, groupId?: string): void;
 }>();
 
 const store = useCoursesStore();
@@ -159,7 +159,7 @@ async function assignGroup(course: Course, event: Event) {
 function analyzeGroup(group: PaperGroup) {
   const ids = groupMembers(group).map((paper) => paper.id);
   if (ids.length < 2) return;
-  emit("analyze-group", ids, group.name);
+  emit("analyze-group", ids, group.name, group.id);
 }
 
 function isCollapsed(id: string): boolean {
@@ -427,7 +427,7 @@ defineExpose({
               @click="toggleSection(section.group.id)"
             >
               <span class="caret">{{ isCollapsed(section.group.id) ? "▸" : "▾" }}</span>
-              <span class="paper-group-title">{{ section.name }}</span>
+              <span class="paper-group-title">{{ section.group?.emoji }}{{ section.group?.emoji ? " " : "" }}{{ section.name }}</span>
               <span class="paper-group-count">{{ paperCount(section.group) }} 篇</span>
             </button>
             <button

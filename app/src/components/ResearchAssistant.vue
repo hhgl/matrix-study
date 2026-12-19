@@ -11,7 +11,7 @@ import { renderMarkdown } from "../lib/renderMarkdown";
 import ModelPicker from "./ModelPicker.vue";
 import SkillPicker from "./SkillPicker.vue";
 
-const props = defineProps<{ courses: Course[]; paperGroups?: { id: string; name: string; paperIds: string[] }[] }>();
+const props = defineProps<{ courses: Course[]; paperGroups?: { id: string; name: string; paperIds: string[]; emoji?: string }[] }>();
 const emit = defineEmits<{
   "open-source": [id: string, page?: number, section?: string];
   "open-topic": [notebookId: string];
@@ -553,7 +553,7 @@ function sendPrompt(prompt: { text: string; mode: ResearchMode }) {
       <p class="panel-title">来源</p>
       <select v-model="activeGroupId" class="library-select" aria-label="选择文献库" data-role="library-select">
         <option value="">全部文献</option>
-        <option v-for="group in paperGroups" :key="group.id" :value="group.id">{{ group.name }}</option>
+        <option v-for="group in paperGroups" :key="group.id" :value="group.id">{{ group.emoji ? `${group.emoji} ` : "" }}{{ group.name }}</option>
       </select>
       <div class="sources-actions">
         <button type="button" data-action="add-source" :disabled="busy"
@@ -582,7 +582,8 @@ function sendPrompt(prompt: { text: string; mode: ResearchMode }) {
     <section class="research-content">
       <header class="top">
         <div class="chat-switch">
-          <select :value="selected ?? ''" aria-label="历史对话" data-role="conversation-select"
+          <label class="switch-label" for="conversation-history" data-role="history-label">历史对话</label>
+          <select id="conversation-history" :value="selected ?? ''" aria-label="历史对话" data-role="conversation-select"
             :disabled="busy" @change="pickConversation(($event.target as HTMLSelectElement).value)">
             <option value="">＋ 新对话</option>
             <option v-for="item in visibleHistory" :key="item.id" :value="item.id">{{ item.title }}</option>
@@ -840,8 +841,9 @@ function sendPrompt(prompt: { text: string; mode: ResearchMode }) {
 .history nav [aria-current], .new { background: var(--accent-soft); border-color: var(--line); font-weight: 600; }
 .research-content { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .top { display: flex; justify-content: space-between; align-items: center; padding: 12px 22px; border-bottom: 1px solid var(--line); gap: 12px; }
-.chat-switch { min-width: 0; flex: 1; max-width: 320px; }
-.chat-switch select { width: 100%; text-overflow: ellipsis; }
+.chat-switch { min-width: 0; flex: 1; max-width: 360px; display: flex; align-items: center; gap: 6px; }
+.chat-switch .switch-label { font-size: 12px; color: var(--fg-dim); white-space: nowrap; flex: none; }
+.chat-switch select { min-width: 0; flex: 1; text-overflow: ellipsis; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .top-actions { display: flex; align-items: center; gap: 8px; }
 .memory-panel { padding: 12px 22px; border-bottom: 1px solid var(--line); max-height: 240px; overflow: auto; }

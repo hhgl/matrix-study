@@ -296,7 +296,7 @@ describe("LibraryPanel", () => {
     expect(w.find('[data-group-analyze="g-1"]').attributes("disabled")).toBeUndefined();
     expect(w.find('[data-group-id="g-1"] [data-course-id="paper-mistral"]').exists()).toBe(true);
     await w.find('[data-group-analyze="g-1"]').trigger("click");
-    expect(w.emitted("analyze-group")).toEqual([[["paper-attn", "paper-mistral"], "必读"]]);
+    expect(w.emitted("analyze-group")).toEqual([[["paper-attn", "paper-mistral"], "必读", "g-1"]]);
   });
 
   it("renames and deletes a paper group", async () => {
