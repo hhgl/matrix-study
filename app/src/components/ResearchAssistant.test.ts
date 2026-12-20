@@ -92,9 +92,12 @@ vi.mock("../api", async (importOriginal) => {
   };
 });
 
-function mountAssistant(paperGroups?: { id: string; name: string; paperIds: string[] }[]) {
+function mountAssistant(
+  paperGroups?: { id: string; name: string; paperIds: string[] }[],
+  courses: Course[] = [PAPER],
+) {
   return mount(ResearchAssistant, {
-    props: { courses: [PAPER], paperGroups },
+    props: { courses, paperGroups },
     attachTo: document.body,
   });
 }
@@ -256,6 +259,51 @@ describe("ResearchAssistant skills", () => {
     await w.find('[data-role="source-all"] input').setValue(false);
     const sent2ask = askMock.mock.calls.length;
     expect(sent2ask).toBe(1);
+    w.unmount();
+  });
+
+  it("scopes sources to the selected library only, never all papers", async () => {
+    const paperTwo: Course = { ...PAPER, id: "paper-two", title: "另一篇论文", path: "/papers/two", dataDir: "/papers/two/data" };
+    const w = mountAssistant(
+      [
+        { id: "g1", name: "库 A", paperIds: ["paper-demo"] },
+        { id: "g2", name: "库 B", paperIds: ["paper-two"] },
+      ],
+      [PAPER, paperTwo],
+    );
+    await flushPromises();
+    const select = w.get('[data-role="library-select"]');
+    // no "全部文献" catch-all: research always works inside one open library
+    const values = select.findAll("option").map((o) => (o.element as HTMLOptionElement).value);
+    expect(values).not.toContain("");
+    // defaults to the first library instead of mixing everything
+    expect((select.element as HTMLSelectElement).value).toBe("g1");
+    // the add-source picker offers only the open library's documents
+    await w.get('[data-action="add-source"]').trigger("click");
+    expect(w.text()).toContain("Mistral 7B");
+    expect(w.text()).not.toContain("另一篇论文");
+    w.unmount();
+  });
+
+  it("opens the owning library when research is launched from a paper", async () => {
+    const paperTwo: Course = { ...PAPER, id: "paper-two", title: "另一篇论文", path: "/papers/two", dataDir: "/papers/two/data" };
+    const w = mountAssistant(
+      [
+        { id: "g1", name: "库 A", paperIds: ["paper-demo"] },
+        { id: "g2", name: "库 B", paperIds: ["paper-two"] },
+      ],
+      [PAPER, paperTwo],
+    );
+    await flushPromises();
+    const assistant = w.getComponent(ResearchAssistant).vm as unknown as {
+      setSources: (ids: string[], topicId?: string) => void;
+    };
+    assistant.setSources(["paper-two"]);
+    await flushPromises();
+    expect((w.get('[data-role="library-select"]').element as HTMLSelectElement).value).toBe("g2");
+    await w.get('[data-action="add-source"]').trigger("click");
+    expect(w.text()).toContain("另一篇论文");
+    expect(w.text()).not.toContain("Mistral 7B");
     w.unmount();
   });
 

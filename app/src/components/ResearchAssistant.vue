@@ -136,6 +136,11 @@ const liveSteps = ref<AgentStep[]>([]);
 const running = ref<ResearchRequest>();
 let unlistenProgress: (() => void) | undefined;
 const activeGroupId = ref("");
+watch(() => props.paperGroups, (groups) => {
+  if (groups?.length && !groups.some(({ id }) => id === activeGroupId.value)) {
+    activeGroupId.value = groups[0].id;
+  }
+}, { immediate: true });
 watch(activeGroupId, (groupId) => {
   const conversation = history.value.find(({ id }) => id === selected.value);
   if (conversation && conversation.groupId && conversation.groupId !== groupId) {
@@ -335,7 +340,8 @@ const libraryDocs = computed(() => {
   const ids = new Set(group.paperIds);
   return documents.value.filter(({ id }) => ids.has(id));
 });
-const matching = computed(() => documents.value.filter(({ title }) =>
+/// 只在当前打开的文献库里挑来源：其他库的论文不同步进来，避免混淆。
+const matching = computed(() => libraryDocs.value.filter(({ title }) =>
   title.toLowerCase().includes(sourceSearch.value.trim().toLowerCase())));
 const active = computed(() => history.value.find(({ id }) => id === selected.value));
 
@@ -403,6 +409,8 @@ function setSources(ids: string[], topicId?: string, initialQuestion?: string, i
   switchTo();
   notebookId.value = topicId ?? null;
   restoreBinding();
+  const owner = props.paperGroups?.find(group => ids.every(id => group.paperIds.includes(id)));
+  if (owner) activeGroupId.value = owner.id;
   sourceIds.value = [...new Set(ids)];
   if (initialMode) mode.value = initialMode;
   if (initialQuestion?.trim()) {
@@ -663,7 +671,6 @@ function sendSuggestion(questionText: string) {
       </button>
       <template v-if="sourcesPanelOpen">
       <select v-model="activeGroupId" class="library-select" aria-label="选择文献库" data-role="library-select">
-        <option value="">全部文献</option>
         <option v-for="group in paperGroups" :key="group.id" :value="group.id">{{ group.emoji ? `${group.emoji} ` : "" }}{{ group.name }}</option>
       </select>
       <div class="sources-actions">
