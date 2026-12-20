@@ -66,8 +66,9 @@ export function subtitleRowShare(row: number, stageH: number): number {
 
 // ---- user-resizable row ---------------------------------------------------
 
-/** Drag handle bounds: never thinner than 3 lines, never more than 3/4 stage. */
-export const SUBTITLE_ROW_MIN_PX = 56;
+/** Drag handle bounds: never thinner than one line (the 15px current line
+ *  plus the panel's own padding), never more than 3/4 stage. */
+export const SUBTITLE_ROW_MIN_PX = 46;
 export const SUBTITLE_ROW_MAX_SHARE = 0.75;
 
 /** Clamp a user-dragged row height into the allowed range for this stage. */
