@@ -653,7 +653,7 @@ function sendSuggestion(questionText: string) {
 </script>
 
 <template>
-  <main class="research-page" aria-labelledby="research-title">
+  <main class="research-page" :class="{ 'sources-folded': !sourcesPanelOpen, 'studio-folded': !studioPanelOpen }" aria-labelledby="research-title">
     <aside class="history sources-panel" aria-label="来源与对话">
       <button type="button" class="panel-head" :aria-expanded="sourcesPanelOpen"
         data-role="sources-collapse" @click="toggleSourcesPanel">
@@ -951,7 +951,16 @@ function sendSuggestion(questionText: string) {
 </template>
 
 <style scoped>
-.research-page { display: grid; grid-template-columns: minmax(200px, 250px) minmax(0, 1fr) minmax(215px, 265px); flex: 1; min-width: 0; min-height: 0; background: var(--panel); color: var(--fg); }
+.research-page { display: grid; grid-template-columns: minmax(200px, 250px) minmax(0, 1fr) minmax(215px, 265px); flex: 1; min-width: 0; min-height: 0; background: var(--panel); color: var(--fg); transition: grid-template-columns 0.18s ease; }
+/* 折叠侧栏时收起整列，把空间让给中间对话区：只剩一条 44px 窄轨放展开箭头。 */
+.research-page.sources-folded { grid-template-columns: 44px minmax(0, 1fr) minmax(215px, 265px); }
+.research-page.studio-folded { grid-template-columns: minmax(200px, 250px) minmax(0, 1fr) 44px; }
+.research-page.sources-folded.studio-folded { grid-template-columns: 44px minmax(0, 1fr) 44px; }
+.sources-folded .history, .studio-folded .studio { padding: 12px 4px; }
+.sources-folded .panel-head .panel-title, .sources-folded .panel-head .panel-hint,
+.studio-folded .panel-head .panel-title, .studio-folded .panel-head .panel-hint { display: none; }
+.sources-folded .panel-head, .studio-folded .panel-head { justify-content: center; }
+.sources-folded .fold-chevron, .studio-folded .fold-chevron { margin-left: 0; }
 .history { padding: 18px 12px; overflow: auto; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; }
 .panel-title { font-size: 12px; font-weight: 600; color: var(--fg-dim); margin: 4px 0 8px; text-transform: none; }
 .panel-head { display: flex; align-items: center; gap: 6px; width: 100%; background: none; border: none; padding: 4px 0; margin: 0 0 4px; cursor: pointer; text-align: left; color: inherit; }
