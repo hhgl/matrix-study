@@ -240,13 +240,35 @@ async fn suggest_questions(
         &endpoint,
         "你是文献阅读助手的提问生成器：只输出要求格式的推荐问题，不解释、不加前缀。",
         &prompt,
-        400,
+        512,
     )
     .await
     else {
         return Vec::new();
     };
     parse_suggestions(&raw)
+}
+
+/// True for lines that read like a question or a follow-up request: ends with
+/// ？/?, carries an interrogative keyword, or opens with an imperative
+/// follow-up verb (对比一下…/展开讲讲…). Filters model preambles ("以下是个
+/// 推荐问题：" / "好的，以下是我的推荐。") so they don't consume one of the
+/// three slots.
+fn looks_like_question(line: &str) -> bool {
+    if line.ends_with(['？', '?']) {
+        return true;
+    }
+    const KEYS: [&str; 12] = [
+        "什么", "怎么", "怎样", "如何", "为什么", "是否", "哪些", "哪个", "何时", "何以", "what", "why",
+    ];
+    let lower = line.to_lowercase();
+    if KEYS.iter().any(|k| lower.contains(k)) {
+        return true;
+    }
+    const IMPERATIVES: [&str; 10] = [
+        "对比", "比较", "展开", "举例", "分析", "解释", "评估", "总结", "梳理", "谈谈",
+    ];
+    IMPERATIVES.iter().any(|k| line.starts_with(k))
 }
 
 /// Parses the `- 问题` / `1. 问题` line list; keeps plausible questions only.
@@ -262,7 +284,7 @@ fn parse_suggestions(raw: &str) -> Vec<String> {
             }
         }
         let chars = line.chars().count();
-        if chars < 6 || chars > 80 {
+        if chars < 6 || chars > 80 || !looks_like_question(line) {
             continue;
         }
         if !out.iter().any(|seen| seen == line) {
@@ -674,6 +696,33 @@ mod tests {
                 "为什么选择X而不是Y方案？".to_string(),
                 "Z 算法的复杂度是多少？".to_string(),
                 "这个方法的局限性在哪里？".to_string(),
+            ]
+        );
+    }
+
+    /// A model preamble ("以下是三个推荐问题：") must not consume one of the
+    /// three slots — otherwise the user sees 2 questions instead of 3.
+    #[test]
+    fn parse_suggestions_skips_preamble_lines() {
+        let raw = "以下是三个推荐问题：\n- 展开讲讲世界模型中的双重不确定性？\n\
+                   E-ARC 智能体架构是怎么运作的?\n好的，以下是我的推荐。\n\
+                   离线强化学习在移动性鲁棒优化中的应用价值如何？";
+        let out = parse_suggestions(raw);
+        assert_eq!(out.len(), 3, "preamble lines must not eat question slots: {out:?}");
+        assert!(out[0].contains("双重不确定性"));
+    }
+
+    /// Non-interrogative filler ("推荐问题（3 个）", a bare statement) is
+    /// dropped even when long enough, but imperative follow-ups survive.
+    #[test]
+    fn parse_suggestions_requires_interrogative_shape() {
+        let raw = "- 推荐问题（3 个）\n- 这个方法的局限性在哪里？\n- 对比一下A和B两种方案的差异";
+        let out = parse_suggestions(raw);
+        assert_eq!(
+            out,
+            vec![
+                "这个方法的局限性在哪里？".to_string(),
+                "对比一下A和B两种方案的差异".to_string(),
             ]
         );
     }
