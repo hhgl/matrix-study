@@ -484,6 +484,33 @@ describe("DiscoverView", () => {
     expect(w.find('[data-action="import-bili"]').text()).toContain("已导入");
   });
 
+  it("probes a pasted BV link instead of searching it as a keyword", async () => {
+    const w = mount(DiscoverView, { props: { visible: true, source: "bilibili" }, attachTo: document.body });
+    await flushPromises();
+    searchBilibili.mockClear();
+    probeBilibili.mockReset().mockResolvedValue({
+      ...BILI_PREVIEW,
+      title: "数学物理方法PowerPack",
+      episodes: Array.from({ length: 20 }, (_, i) => ({
+        index: i + 1,
+        title: `数学物理方法PowerPack-${i + 1}`,
+        durationSec: 600,
+      })),
+      series: true,
+    });
+    await w
+      .find('[data-role="bili-text"]')
+      .setValue("https://www.bilibili.com/video/BV1FiKQ6wEjy/?spm_id_from=333&vd_source=abc");
+    await w.find('[data-action="bili-search"]').trigger("submit");
+    await flushPromises();
+    // the URL is not a keyword: no search call, a direct probe of the video
+    expect(searchBilibili).not.toHaveBeenCalled();
+    expect(probeBilibili).toHaveBeenCalledWith("https://www.bilibili.com/video/BV1FiKQ6wEjy");
+    // the preview (with the whole 合集) lands in the pane
+    expect(w.find('[data-role="bili-title"]').text()).toContain("数学物理方法PowerPack");
+    w.unmount();
+  });
+
   it("shows a B 站 search failure in the pane", async () => {
     searchBilibili.mockRejectedValueOnce(new Error("B 站搜索失败：请求错误"));
     const w = mount(DiscoverView, { props: { visible: true, source: "bilibili" }, attachTo: document.body });

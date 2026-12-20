@@ -476,6 +476,27 @@ async function loadBili(reset = true) {
     biliError.value = "输入课程关键词，例如 线性代数 宋浩";
     return;
   }
+  // A pasted B 站 link is not a keyword: the search API cannot find videos
+  // that the site's own index never surfaced, so probe the video (and its
+  // 合集) directly instead.
+  const bvid = keyword.match(/BV[0-9A-Za-z]{10}/)?.[0];
+  if (bvid) {
+    const hit: BilibiliHit = {
+      bvid,
+      title: keyword,
+      author: "",
+      durationSec: 0,
+      play: 0,
+      pic: "",
+      pubdate: 0,
+      description: "",
+    };
+    biliHits.value = [hit];
+    biliLoaded.value = true;
+    biliError.value = "";
+    await pickBili(hit);
+    return;
+  }
   if (biliLoading.value) return;
   biliLoading.value = true;
   biliError.value = "";
