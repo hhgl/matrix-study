@@ -994,11 +994,11 @@ function sendSuggestion(questionText: string) {
 .memory-panel p { margin: 4px 0 0; white-space: pre-wrap; }
 h1 { margin: 0; font-size: 18px; }
 .conversation { flex: 1; min-height: 0; overflow: auto; padding: 20px clamp(14px, 5vw, 60px) 32px; }
-.conversation > * { width: min(100%, 760px); margin-inline: auto; box-sizing: border-box; }
+.conversation > * { width: min(100%, 1040px); margin-inline: auto; box-sizing: border-box; }
 .intro { padding-top: clamp(22px, 10vh, 85px); margin-bottom: 24px; }
 h2 { font-size: clamp(26px, 4vw, 40px); margin: 0 0 10px; }
 .intro p, .notice { color: var(--fg-dim); }
-.composer { border: 1px solid var(--line); border-radius: 24px; padding: 6px 10px; }
+.composer { border: 1px solid var(--line); border-radius: 24px; padding: 6px 10px; width: min(100%, 1040px); margin-inline: auto; box-sizing: border-box; }
 .composer-pill { display: flex; align-items: flex-end; gap: 8px; }
 .composer-pill textarea { flex: 1; min-height: 36px; max-height: 160px; padding: 8px 4px; resize: none; border: 0; background: transparent; }
 .tune { border: 0; background: transparent; font-size: 16px; padding: 6px; color: var(--fg-dim); }
@@ -1025,7 +1025,7 @@ button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px
 .source-picker label { display: block; margin-top: 8px; }
 article { margin-bottom: 24px; overflow-wrap: anywhere; }
 .turn-time { text-align: center; color: var(--fg-dim); font-size: 12px; margin: 18px 0 10px; }
-.question { padding: 12px 14px; background: var(--accent-soft); border-radius: 14px; white-space: pre-wrap; }
+.question { padding: 12px 16px; background: var(--accent-soft); border-radius: 14px; white-space: pre-wrap; font-size: 15px; line-height: 1.7; }
 .answer-actions { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
 .answer-actions button { border: 0; background: transparent; padding: 4px 6px; color: var(--fg-dim); font-size: 13px; }
 .answer-actions button:hover { color: var(--fg); }
@@ -1041,33 +1041,34 @@ article { margin-bottom: 24px; overflow-wrap: anywhere; }
 .save-note label { display: grid; gap: 4px; }
 .save-note textarea { border: 1px solid var(--line); }
 /* Answer typography: editorial layout tuned for long research answers. */
-.answer { font-size: 14px; line-height: 1.75; overflow: auto; overflow-wrap: break-word; }
+/* 阅读排版：正文 15.5px/1.85，1040px 行宽约 65 个汉字，长文不累眼。 */
+.answer { font-size: 15.5px; line-height: 1.85; overflow: auto; overflow-wrap: break-word; }
 .answer :deep(:first-child) { margin-top: 0; }
-.answer :deep(p) { margin: 0 0 12px; }
-.answer :deep(h1), .answer :deep(h2), .answer :deep(h3), .answer :deep(h4) { line-height: 1.4; margin: 24px 0 10px; font-weight: 650; }
-.answer :deep(h1) { font-size: 19px; }
-.answer :deep(h2) { font-size: 16.5px; padding-left: 10px; border-left: 3px solid var(--accent); }
-.answer :deep(h3) { font-size: 14.5px; }
-.answer :deep(h4) { font-size: 14px; color: var(--fg-dim); }
-.answer :deep(ul), .answer :deep(ol) { margin: 0 0 12px; padding-left: 1.5em; }
-.answer :deep(li) { margin: 5px 0; }
+.answer :deep(p) { margin: 0 0 14px; }
+.answer :deep(h1), .answer :deep(h2), .answer :deep(h3), .answer :deep(h4) { line-height: 1.4; margin: 26px 0 12px; font-weight: 650; }
+.answer :deep(h1) { font-size: 20px; }
+.answer :deep(h2) { font-size: 17px; padding-left: 10px; border-left: 3px solid var(--accent); }
+.answer :deep(h3) { font-size: 15.5px; }
+.answer :deep(h4) { font-size: 14.5px; color: var(--fg-dim); }
+.answer :deep(ul), .answer :deep(ol) { margin: 0 0 14px; padding-left: 1.6em; }
+.answer :deep(li) { margin: 6px 0; }
 .answer :deep(li::marker) { color: var(--fg-dim); }
 .answer :deep(ul ul), .answer :deep(ol ol), .answer :deep(ul ol), .answer :deep(ol ul) { margin: 4px 0; }
 .answer :deep(strong) { font-weight: 650; color: var(--md-strong-color, #1a6fd4); }
 .answer :deep(a) { color: var(--accent); }
-.answer :deep(blockquote) { margin: 0 0 14px; padding: 8px 14px; border-left: 3px solid var(--line); background: var(--bg-elev); border-radius: 0 8px 8px 0; color: var(--fg-dim); }
+.answer :deep(blockquote) { margin: 0 0 16px; padding: 10px 16px; border-left: 3px solid var(--line); background: var(--bg-elev); border-radius: 0 8px 8px 0; color: var(--fg-dim); }
 .answer :deep(blockquote p:last-child) { margin-bottom: 0; }
 .answer :deep(code) { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace; font-size: 0.92em; background: var(--bg-elev); border: 1px solid var(--line); padding: 1px 5px; border-radius: 5px; }
 .answer :deep(pre) { background: var(--bg-elev); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; overflow-x: auto; margin: 0 0 14px; line-height: 1.6; }
-.answer :deep(pre code) { background: transparent; border: 0; padding: 0; font-size: 12.5px; }
+.answer :deep(pre code) { background: transparent; border: 0; padding: 0; font-size: 13px; }
 .answer :deep(hr) { border: 0; border-top: 1px solid var(--line); margin: 20px 0; }
-.answer :deep(table) { border-collapse: collapse; width: 100%; margin: 0 0 14px; font-size: 13px; }
-.answer :deep(th), .answer :deep(td) { border: 1px solid var(--line); padding: 7px 10px; text-align: left; vertical-align: top; }
+.answer :deep(table) { border-collapse: collapse; width: 100%; margin: 0 0 16px; font-size: 13.5px; }
+.answer :deep(th), .answer :deep(td) { border: 1px solid var(--line); padding: 8px 11px; text-align: left; vertical-align: top; line-height: 1.6; }
 .answer :deep(th) { background: var(--bg-elev); font-weight: 600; }
 .answer :deep(tr:nth-child(even) td) { background: color-mix(in srgb, var(--bg-elev) 45%, transparent); }
 .answer :deep(.katex) { font-size: 0.98em; }
 .answer :deep(.katex-display) { margin: 10px 0 14px; overflow-x: auto; overflow-y: hidden; }
-.answer :deep(sup.cite) { display: inline-block; vertical-align: super; max-width: 240px; overflow: hidden; text-overflow: ellipsis; font-size: 11px; line-height: 1.6; color: var(--accent); background: var(--accent-soft); border-radius: 999px; padding: 1px 7px; margin: 0 3px; font-weight: 600; cursor: pointer; user-select: none; white-space: nowrap; }
+.answer :deep(sup.cite) { display: inline-block; vertical-align: super; max-width: 240px; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; line-height: 1.6; color: var(--accent); background: var(--accent-soft); border-radius: 999px; padding: 1px 7px; margin: 0 3px; font-weight: 600; cursor: pointer; user-select: none; white-space: nowrap; }
 .answer :deep(sup.cite + sup.cite) { margin-left: 4px; }
 .answer :deep(sup.cite:hover) { text-decoration: underline; }
 /* Generated images print at natural width (2K renders are 2000px+); scale to
