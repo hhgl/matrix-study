@@ -2122,8 +2122,12 @@ fn auto_chapters_in_background(app: &AppHandle, course_id: String) {
 }
 
 /// What the import produced: videos on disk, transcripts, textbook, chapters.
+///
+/// `async` + `spawn_blocking`: the status probe parses the textbook PDF with
+/// lopdf; as a sync command that ran on the UI-process main thread and froze
+/// the whole app for ~2s on every library open.
 #[tauri::command]
-pub fn course_status(
+pub async fn course_status(
     state: State<'_, AppState>,
     course_id: Option<String>,
 ) -> Result<crate::courses::CourseStatus, String> {
@@ -2131,23 +2135,33 @@ pub fn course_status(
         Some(id) => state.course_by_id(&id)?,
         None => state.course(),
     };
-    crate::courses::course_status(&course)
+    tauri::async_runtime::spawn_blocking(move || crate::courses::course_status(&course))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 /// Status for every course in the library, used by the course switcher badges.
+///
+/// `async` + `spawn_blocking`: see [`course_status`] — this one parses up to
+/// ~98 textbook PDFs per call and must never run on the main thread.
 #[tauri::command]
-pub fn course_statuses(
+pub async fn course_statuses(
     state: State<'_, AppState>,
 ) -> Result<Vec<crate::courses::CourseStatusRow>, String> {
-    let mut rows = Vec::new();
-    for course in state.library()?.courses {
-        let status = crate::courses::course_status(&course)?;
-        rows.push(crate::courses::CourseStatusRow {
-            course_id: course.id,
-            status,
-        });
-    }
-    Ok(rows)
+    let courses = state.library()?.courses;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut rows = Vec::with_capacity(courses.len());
+        for course in &courses {
+            let status = crate::courses::course_status(course)?;
+            rows.push(crate::courses::CourseStatusRow {
+                course_id: course.id.clone(),
+                status,
+            });
+        }
+        Ok(rows)
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]

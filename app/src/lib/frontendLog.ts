@@ -26,6 +26,7 @@ export function trace(message: string) {
   }).catch(() => {});
 }
 
+
 let installed = false;
 
 /** Installs global window error + unhandledrejection handlers. Idempotent. */

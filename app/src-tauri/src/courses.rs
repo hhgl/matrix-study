@@ -602,9 +602,65 @@ pub fn is_placeholder(index: &crate::models::Index) -> bool {
     index.chapters.len() == 1 && matches!(index.chapters[0].title.as_str(), "全部视频" | "教材")
 }
 
-/// Pages in a PDF, or `None` when the file is unreadable.
+/// Page counts per PDF path, keyed by (mtime, len). `course_statuses` parses
+/// every textbook PDF on each panel open; without this cache that is ~2s of
+/// lopdf work per click on the main thread (whole-app freeze).
+struct PdfPagesCache {
+    hits: std::sync::atomic::AtomicUsize,
+    misses: std::sync::atomic::AtomicUsize,
+    entries: std::sync::Mutex<
+        std::collections::HashMap<
+            PathBuf,
+            (Option<std::time::SystemTime>, u64, Option<usize>),
+        >,
+    >,
+}
+
+fn pdf_cache() -> &'static PdfPagesCache {
+    use std::sync::atomic::AtomicUsize;
+    static CACHE: std::sync::OnceLock<PdfPagesCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| PdfPagesCache {
+        hits: AtomicUsize::new(0),
+        misses: AtomicUsize::new(0),
+        entries: std::sync::Mutex::new(std::collections::HashMap::new()),
+    })
+}
+
+/// Test/observability hooks for the PDF page cache.
+pub fn pdf_cache_hits() -> usize {
+    use std::sync::atomic::Ordering;
+    pdf_cache().hits.load(Ordering::Relaxed)
+}
+
+pub fn pdf_cache_misses() -> usize {
+    use std::sync::atomic::Ordering;
+    pdf_cache().misses.load(Ordering::Relaxed)
+}
+
+/// Pages in a PDF, or `None` when the file is unreadable. Cached per
+/// (mtime, size): a rewritten file re-parses.
 pub fn pdf_pages(path: &Path) -> Option<usize> {
-    lopdf::Document::load(path).ok().map(|doc| doc.get_pages().len())
+    use std::sync::atomic::Ordering;
+    let meta = std::fs::metadata(path).ok();
+    let stamp: (Option<std::time::SystemTime>, u64) = match &meta {
+        Some(meta) => (meta.modified().ok(), meta.len()),
+        None => (None, u64::MAX),
+    };
+    let cache = pdf_cache();
+    if let Ok(entries) = cache.entries.lock() {
+        if let Some((mtime, len, pages)) = entries.get(path) {
+            if *mtime == stamp.0 && *len == stamp.1 {
+                cache.hits.fetch_add(1, Ordering::Relaxed);
+                return *pages;
+            }
+        }
+    }
+    cache.misses.fetch_add(1, Ordering::Relaxed);
+    let pages = lopdf::Document::load(path).ok().map(|doc| doc.get_pages().len());
+    if let Ok(mut entries) = cache.entries.lock() {
+        entries.insert(path.to_path_buf(), (stamp.0, stamp.1, pages));
+    }
+    pages
 }
 
 /// Number of `transcripts/*_result.json` files.
@@ -1244,6 +1300,25 @@ pub(crate) mod tests {
         assert!(!status.has_index);
         assert_eq!(status.episodes, 0);
         assert_eq!(status.textbook, None);
+    }
+
+    #[test]
+    fn pdf_pages_caches_by_mtime_and_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.pdf");
+        write_pdf_with_outline(&path, &[]);
+        let first = pdf_pages(&path).unwrap();
+        assert_eq!(first, 1);
+        let hits = crate::courses::pdf_cache_hits();
+        let misses = crate::courses::pdf_cache_misses();
+        assert_eq!(pdf_pages(&path).unwrap(), 1);
+        assert_eq!(crate::courses::pdf_cache_hits(), hits + 1);
+        assert_eq!(crate::courses::pdf_cache_misses(), misses);
+        // A rewritten file (same path, new mtime/size) must re-parse.
+        write_pdf_with_outline(&path, &[("a", 0)]);
+        let misses = crate::courses::pdf_cache_misses();
+        assert_eq!(pdf_pages(&path).unwrap(), 1);
+        assert_eq!(crate::courses::pdf_cache_misses(), misses + 1);
     }
 
     #[test]
