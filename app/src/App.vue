@@ -2973,7 +2973,14 @@ body,
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
-  align-items: center;
+  /* stretch, not center: centering leaves the player's height auto, so
+     video{height:100%} falls back to the intrinsic aspect size and the
+     element overflows the frame onto the subtitle row (covering the current
+     line, while past rows with opacity<1 composite above the video and the
+     native controls swallow the play clicks). object-fit:contain already
+     centers the picture inside the element, so stretching the box is safe. */
+  align-items: stretch;
+  overflow: hidden;
   justify-content: center;
   background: #000;
 }
