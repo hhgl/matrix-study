@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { renderMarkdown, renderMathText , hideImageMarkers, stripCitationMarkers } from "./renderMarkdown";
+import {
+  renderMarkdown,
+  renderMathText,
+  extractMath,
+  hideImageMarkers,
+  stripCitationMarkers,
+} from "./renderMarkdown";
 
 // Markdown rendering shared by the chat panel. The chat panel renders only
 // (a) the user's question — always shown verbatim — and (b) the assistant's
@@ -94,6 +100,87 @@ describe("renderMarkdown", () => {
     // The only place \boldsymbol may appear is inside the hidden annotation;
     // there must be no raw paragraph text starting with the command.
     expect(html).not.toMatch(/<p>\\boldsymbol/);
+  });
+
+  it("keeps $-math with pipes intact inside table cells (|h_k| norm bars)", () => {
+    // THE reported bug: the table tokenizer splits cells on `|` before the
+    // math plugin runs, so `\mathcal{E}\{|h_k|^2\}` shredded the whole ROW
+    // into unpaired `$` fragments. Math must be extracted before markdown.
+    // Fixture reproduces the user's actual 课程问答 table (bare pipes in math).
+    const src = [
+      "| 机制 | 尺度 | 线性域模型 | dB 域表现 |",
+      "| --- | --- | --- | --- |",
+      "| path-loss | 大尺度、确定性 | $\\Lambda_0 = K(R/R_0)^\\eta$ | $L_0 = 10\\lg(\\bar{\\Lambda}_0)$ |",
+      "| shadowing | 大尺度、随机 | $S$，$S$ 对数正态 | $S_{dB} = 10\\lg S \\sim N(\\xi_{dB}, \\sigma_{dB}^2)$ |",
+      "| fading | 小尺度 | $h_k$，$\\mathcal{E}\\{|h_k|^2\\}$ | $|h_k| \\le 1$ |",
+    ].join("\n");
+    const html = renderMarkdown(src);
+    // Three body rows × four cells — no pipe-split spill-over anywhere.
+    expect((html.match(/<td>/g) ?? []).length).toBe(12);
+    expect((html.match(/class="katex"/g) ?? []).length).toBe(8);
+    // No raw unpaired dollar fragment may survive.
+    expect(html).not.toMatch(/\$\\(mathcal|Lambda|lg)/);
+    expect(html).not.toContain("%%MATH"); // placeholders are internal
+  });
+
+  it("keeps math operators safe from markdown emphasis inside cells", () => {
+    const src = "| a | b |\n| --- | --- | | --- |\n| $x$ | $a*b*c + i_1$ |".replace("| --- | --- | | --- |", "| --- | --- |");
+    const html = renderMarkdown(src);
+    expect((html.match(/<td>/g) ?? []).length).toBe(2);
+    expect(html).not.toContain("<em>"); // `*` inside math is not emphasis
+    expect(html).toContain("katex");
+  });
+
+  it("renders a $$ block on its own line without a wrapping paragraph", () => {
+    const html = renderMarkdown("前文\n\n$$\ny = h^{\\mathsf{T}}x + n\n$$\n\n后文");
+    expect(html).toContain("katex-display");
+    expect(html).not.toMatch(/<p>\s*<span class="katex-display/);
+    expect(html).toContain("前文");
+    expect(html).toContain("后文");
+  });
+
+  it("never pairs currency dollars across prose", () => {
+    const html = renderMarkdown("一部卖 $100，另一部卖 $200。");
+    expect(html).not.toContain("katex");
+    expect(html).toContain("$100");
+  });
+
+  it("treats \\$ as a literal dollar and never pairs across it", () => {
+    const html = renderMarkdown("成本 \\$5，运费 \\$2。");
+    expect(html).not.toContain("katex");
+    expect(html).toContain("$5");
+  });
+});
+
+describe("extractMath (pairing rules, unit level)", () => {
+  it("extracts inline and display spans with placeholders in the text", () => {
+    const { text, spans } = extractMath("前 $a_1+b$ 中\n\n$$\ny=hx\n$$\n后");
+    expect(spans).toEqual([
+      { display: false, tex: "a_1+b" },
+      { display: true, tex: "\ny=hx\n" },
+    ]);
+    expect(text).toContain("%%MATH0%%");
+    expect(text).toContain("%%MATH1%%");
+    expect(text).not.toContain("$a_1");
+  });
+
+  it("skips a closer followed by a digit (currency stays prose)", () => {
+    // Without the digit rule, "$100元，运费 $200元" would pair the two dollars
+    // and typeset "100元，运费" as math.
+    const { spans, text } = extractMath("价格 $100元，运费 $200元");
+    expect(spans).toEqual([]);
+    expect(text).toContain("$100元，运费 $200元");
+  });
+
+  it("lets \$ live inside math (escaped dollar command)", () => {
+    const { spans } = extractMath("$p(\\$x)$");
+    expect(spans.map((s) => s.tex)).toEqual(["p(\\$x)"]);
+  });
+
+  it("keeps unclosed $$ verbatim for streaming", () => {
+    const { text, spans } = extractMath("推导 $$\ny = A");
+    expect(spans).toEqual([]);
+    expect(text).toContain("$$");
   });
 });
 
