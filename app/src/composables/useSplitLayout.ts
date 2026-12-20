@@ -11,6 +11,7 @@
 // Every pane (including the center PDF) can collapse to zero and be reopened.
 
 import { ref, computed } from "vue";
+import type { InjectionKey, Ref } from "vue";
 
 const DIVIDER_WIDTH = 6;
 /** Two vertical dividers sit between left/center and center/right. */
@@ -21,6 +22,11 @@ const HORIZONTAL_DIVIDER = DIVIDER_WIDTH;
 const TOP_MIN = 120;
 
 export type PaneName = "left" | "center" | "right" | "bottom";
+
+/** Provide/inject seam for the shared pane-drag flag. Components that resize
+ *  with the panes (the PDF viewer) inject this to hold their re-renders while
+ *  a divider is being dragged, instead of flashing on every pointer move. */
+export const PANE_DRAGGING_KEY: InjectionKey<Ref<boolean>> = Symbol("paneDragging");
 
 const DEFAULTS: Record<"left" | "right" | "bottom", number> = {
   left: 280,
@@ -37,6 +43,11 @@ export function useSplitLayout() {
   // row (height, used to bound the bottom chat pane).
   const containerWidth = ref(2000);
   const containerHeight = ref(600);
+
+  /** True while any divider handle is under an active pointer drag. Resize
+   *  consumers (the PDF viewer re-fit) watch this to coalesce a whole drag
+   *  into one trailing re-render instead of flashing on every move. */
+  const paneDragging = ref(false);
 
   /** Widths the user asked for (drag / collapse / restore). They survive the
    *  window being too narrow to show them, so growing the window gives the
@@ -199,6 +210,7 @@ export function useSplitLayout() {
   return {
     containerWidth,
     containerHeight,
+    paneDragging,
     leftWidth,
     centerWidth,
     rightWidth,

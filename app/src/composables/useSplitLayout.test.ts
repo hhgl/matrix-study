@@ -9,6 +9,7 @@ const DIVIDERS = 12;
 describe("useSplitLayout", () => {
   it("starts with sensible default sizes and nothing collapsed", () => {
     const s = useSplitLayout();
+    expect(s.paneDragging.value).toBe(false);
     s.setContainerSize(W, 600);
     expect(s.leftWidth.value).toBe(280);
     expect(s.rightWidth.value).toBe(480);

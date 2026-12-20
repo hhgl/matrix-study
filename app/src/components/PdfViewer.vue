@@ -9,10 +9,12 @@
 // `selectCancel`). The actual canvas-pixel cropping + PNG encoding is done by
 // the parent so PdfViewer stays free of canvas-data concerns.
 
-import { ref, watch, onMounted, onBeforeUnmount, computed, nextTick } from "vue";
+import { ref, watch, onMounted, onBeforeUnmount, computed, nextTick, inject } from "vue";
+import type { Ref } from "vue";
 import * as pdfjsLib from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { reportError, trace } from "../lib/frontendLog";
+import { PANE_DRAGGING_KEY } from "../composables/useSplitLayout";
 import { createBoxSelectState } from "./PdfViewer.select";
 import type { Rect } from "../lib/pdfCoords";
 import type { Section } from "../lib/segmentQuery";
@@ -434,6 +436,12 @@ const PANE_MIN = 300;
 const SOURCE_MIN = 64;
 const paneWidth = ref<number | null>(null);
 const paneDragging = ref(false);
+/** Shared flag raised by Divider while any pane divider is under drag. When
+ *  injected (App provides it) the re-fit holds off for the whole drag so the
+ *  canvas + text layer are not rebuilt on every pointer move — that rebuild
+ *  is what flashes as if the page text got selected. Standalone renders
+ *  (tests) fall back to a local false. */
+const paneDragActive = inject<Ref<boolean>>(PANE_DRAGGING_KEY, ref(false));
 const sourceCollapsed = ref(false);
 const sourceHidden = computed(() => translated.value && sourceCollapsed.value);
 let cancelPaneDrag: (() => void) | null = null;
@@ -453,6 +461,12 @@ function startPaneDrag(e: PointerEvent) {
   if (!body || e.button !== 0 || paneDragging.value) return;
   e.preventDefault();
   paneDragging.value = true;
+  // Same selection suppression the outer dividers use: sweeping the pointer
+  // across the source text layer must not flash a text selection. Class + 
+  // !important is the only form WebKit honours (plain inline user-select on
+  // <body> keeps selecting across panes — verified in the WebKit harness).
+  document.documentElement.classList.add("pane-dragging");
+  document.body.style.cursor = "col-resize";
   const initialWidth = paneWidth.value;
   const initiallyCollapsed = sourceCollapsed.value;
   const bodyLeft = body.getBoundingClientRect().left;
@@ -469,6 +483,8 @@ function startPaneDrag(e: PointerEvent) {
   };
   const finish = async () => {
     paneDragging.value = false;
+    document.documentElement.classList.remove("pane-dragging");
+    document.body.style.cursor = "";
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);
     window.removeEventListener("pointercancel", onCancel);
@@ -506,7 +522,7 @@ function resetPaneWidth() {
 /** Re-fit the page when the wrap width changed by ≥ 8px; observer and drag-end
  * share this so resize bursts collapse into one trailing re-render. */
 function queueRefit() {
-  if (paneDragging.value || sourceHidden.value || props.scale !== undefined || !naturalSize.value.width || !numPages.value || wrapSize.value.width < MIN_BOX_WIDTH) return;
+  if (paneDragging.value || paneDragActive.value || sourceHidden.value || props.scale !== undefined || !naturalSize.value.width || !numPages.value || wrapSize.value.width < MIN_BOX_WIDTH) return;
   const next = fitScale(wrapSize.value, naturalSize.value, props.fit ?? "width");
   if (Math.abs(next - lastBaseScale) * naturalSize.value.width >= 8 && !refitQueued) {
     refitQueued = true;
@@ -1316,6 +1332,18 @@ onMounted(() => {
   if (bodyRef.value) wrapObserver.observe(bodyRef.value);
   measureWrap();
   measurePage();
+});
+
+// When a divider drag ends the wrap width has usually changed a lot, but no
+// ResizeObserver event fires on pointerup (the size settled mid-drag while
+// re-fits were held off). One trailing refit here repaints the page at the
+// new column width exactly once.
+watch(paneDragActive, (now, was) => {
+  if (was && !now) {
+    measureWrap();
+    measurePage();
+    queueRefit();
+  }
 });
 watch(
   () => [props.src, props.page] as const,

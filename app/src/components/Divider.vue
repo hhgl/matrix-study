@@ -48,7 +48,10 @@ function onPointerDown(e: PointerEvent) {
   startX = e.clientX;
   startY = e.clientY;
   (e.target as HTMLElement).setPointerCapture(e.pointerId);
-  document.body.style.userSelect = "none";
+  // Shared via the layout so resize consumers (PDF re-fit) can hold off
+  // during the whole drag instead of re-rendering on every move.
+  props.layout.paneDragging.value = true;
+  document.documentElement.classList.add("pane-dragging");
   document.body.style.cursor = vertical.value ? "col-resize" : "row-resize";
 }
 
@@ -70,7 +73,8 @@ function endDrag(e: PointerEvent) {
   } catch {
     /* already released */
   }
-  document.body.style.userSelect = "";
+  props.layout.paneDragging.value = false;
+  document.documentElement.classList.remove("pane-dragging");
   document.body.style.cursor = "";
 }
 

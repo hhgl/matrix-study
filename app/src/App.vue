@@ -2,7 +2,7 @@
 // Root layout: left index tree, middle PDF viewer, right video player. The
 // chat pane is a placeholder for the next iteration (streaming + screenshots).
 
-import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from "vue";
+import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick, provide } from "vue";
 import { useIndexStore } from "./stores/index";
 import { useLinkageStore } from "./stores/linkage";
 import { useChatStore } from "./stores/chat";
@@ -10,7 +10,7 @@ import { useCoursesStore } from "./stores/courses";
 import { useDerivationsStore } from "./stores/derivations";
 import { useHighlightsStore } from "./stores/highlights";
 import { useFormulasStore } from "./stores/formulas";
-import { useSplitLayout } from "./composables/useSplitLayout";
+import { useSplitLayout, PANE_DRAGGING_KEY } from "./composables/useSplitLayout";
 import IndexTree from "./components/IndexTree.vue";
 import PdfViewer from "./components/PdfViewer.vue";
 import TextbookNotes from "./components/TextbookNotes.vue";
@@ -68,6 +68,10 @@ const derivations = useDerivationsStore();
 const highlights = useHighlightsStore();
 const formulas = useFormulasStore();
 const layout = useSplitLayout();
+// Expose the shared pane-drag flag so the PDF viewer can hold its re-fit
+// while a divider is dragged (one trailing re-render instead of a flash
+// on every pointer move).
+provide(PANE_DRAGGING_KEY, layout.paneDragging);
 
 // Background chapter generation for courses added without chapter data; the
 // backend pushes progress through the `auto-chapters` event.
@@ -2618,6 +2622,17 @@ async function reloadLlm() {
   --danger: #ffabb2;
 }
 body { accent-color: var(--accent); }
+
+/* While a pane divider is under drag the pointer sweeps across the PDF text
+ * layer and the video toolbar — without this rule WebKit paints a live text
+ * selection over everything the pointer passes ("like text got selected").
+ * The class+!important form is the only one WebKit honours: a plain inline
+ * user-select:none on <body> was measured still selecting across panes. */
+html.pane-dragging,
+html.pane-dragging * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
 
 * {
   box-sizing: border-box;
