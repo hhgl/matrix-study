@@ -25,6 +25,8 @@ export interface ChatMessage {
   truncated?: boolean;
   /** Course passages quoted for this answer (rendered as jump chips). */
   citations?: Citation[];
+  /** Screenshots attached to this user turn (in-session only; the DB keeps just media types). */
+  images?: ChatImage[];
 }
 
 interface PlaybackSnapshot {
@@ -185,9 +187,18 @@ export const useChatStore = defineStore("chat", {
       if (!q || this.streaming) return;
       this.error = "";
 
+      // Snapshot and clear pending images so the same attachment isn't reused;
+      // the snapshot rides on the local user bubble and the backend request.
+      const images = this.pendingImages.slice();
+      this.pendingImages = [];
+
       // Show the user's turn and an empty assistant bubble immediately so the
       // UI feels responsive while we resolve transcript context.
-      this.messages.push({ role: "user", text: q });
+      this.messages.push({
+        role: "user",
+        text: q,
+        images: images.length ? images : undefined,
+      });
       this.messages.push({ role: "assistant", text: "" });
       this.streaming = true;
 
@@ -209,10 +220,6 @@ export const useChatStore = defineStore("chat", {
           }`;
         }
       }
-
-      // Snapshot and clear pending images so the same attachment isn't reused.
-      const images = this.pendingImages.slice();
-      this.pendingImages = [];
 
       try {
         await this.backend.chat({

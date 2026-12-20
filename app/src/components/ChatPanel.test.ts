@@ -158,6 +158,28 @@ describe("ChatPanel", () => {
     wrapper.unmount();
   });
 
+  it("shows attached screenshots inside the user bubble", async () => {
+    const wrapper = mountPanel();
+    // let mount-time session restore settle so it cannot wipe the pushes below
+    await flushPromises();
+    const store = useChatStore();
+    store.messages.push({
+      role: "user",
+      text: "解释这个公式的物理意义",
+      images: [{ mediaType: "image/png", dataBase64: "aGVsbG8=" }],
+    });
+    await wrapper.vm.$nextTick();
+    const sent = wrapper.find('[data-role="sent-images"]');
+    expect(sent.exists()).toBe(true);
+    expect(sent.find("img").attributes("src")).toBe("data:image/png;base64,aGVsbG8=");
+    // a text-only message must not render an empty attachments strip
+    store.messages.push({ role: "user", text: "没有图" });
+    await wrapper.vm.$nextTick();
+    const strips = wrapper.findAll('[data-role="sent-images"]');
+    expect(strips.length).toBe(1);
+    wrapper.unmount();
+  });
+
   it("can expand the input textarea and keeps the draft", async () => {
     const wrapper = mountPanel();
     const toggle = () => wrapper.find('[data-action="toggle-input-expand"]');

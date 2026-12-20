@@ -330,6 +330,20 @@ watch(followups, async () => {
           @click="onMdClick"
           v-html="htmlFor(displayText(m), m)"
         ></div>
+        <!-- Screenshots the user attached to this turn: shown under the
+             bubble text so the sender can see what was actually sent. -->
+        <div
+          v-if="m.role === 'user' && m.images?.length"
+          class="sent-images"
+          data-role="sent-images"
+        >
+          <img
+            v-for="(img, si) in m.images"
+            :key="si"
+            :src="`data:${img.mediaType};base64,${img.dataBase64}`"
+            :alt="`附件 ${si + 1}`"
+          />
+        </div>
         <div
           v-if="m.role === 'assistant' && m.citations?.length"
           class="citations"
@@ -766,6 +780,19 @@ watch(followups, async () => {
   gap: 8px;
   padding: 8px 12px;
   border-top: 1px solid var(--border);
+}
+.sent-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.sent-images img {
+  max-width: 220px;
+  max-height: 140px;
+  display: block;
+  border-radius: 6px;
+  border: 1px solid var(--border);
 }
 textarea {
   flex: 1;
