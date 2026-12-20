@@ -129,6 +129,7 @@ pub fn run() {
             commands::add_course,
             commands::switch_course,
             commands::remove_course,
+            commands::set_course_group,
             commands::list_skills,
             commands::preview_skill,
             commands::set_skill_enabled,

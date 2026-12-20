@@ -33,6 +33,9 @@ pub struct Course {
     /// "" / "course" for lecture courses, "paper" for a single paper.
     #[serde(default)]
     pub kind: String,
+    /// Sidebar group name; `None` courses render under 未分组.
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 impl Course {
@@ -46,6 +49,7 @@ impl Course {
             transcript_dir: None,
             page_offset: 0,
             kind: String::new(),
+            group: None,
         }
     }
 
@@ -782,6 +786,31 @@ pub(crate) mod tests {
     fn load_returns_none_when_missing() {
         let dir = tmp();
         assert!(Library::load(&dir.path().join(LIBRARY_FILE)).unwrap().is_none());
+    }
+
+    #[test]
+    fn course_group_roundtrips_through_disk() {
+        let dir = tmp();
+        let path = dir.path().join(LIBRARY_FILE);
+        let mut lib = Library::with_default_course(
+            "matrix",
+            "工程矩阵理论",
+            dir.path().join("media"),
+            dir.path().join("data"),
+        );
+        lib.courses[0].group = Some("数学".to_string());
+        lib.save(&path).unwrap();
+        let back = Library::load(&path).unwrap().expect("exists");
+        assert_eq!(back.courses[0].group.as_deref(), Some("数学"));
+
+        // a library written before the field existed still loads (serde default)
+        let legacy = format!(
+            r#"{{"activeCourseId":"matrix","courses":[{{"id":"matrix","title":"工程矩阵理论","instructor":"","path":"{}"}}]}}"#,
+            dir.path().join("media").to_string_lossy().replace('\\', "\\\\")
+        );
+        std::fs::write(&path, legacy).unwrap();
+        let back = Library::load(&path).unwrap().expect("exists");
+        assert_eq!(back.courses[0].group, None);
     }
 
     #[test]

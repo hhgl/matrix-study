@@ -55,6 +55,8 @@ export interface Course {
   dataDir?: string | null;
   transcriptDir?: string | null;
   pageOffset: number;
+  /** Sidebar group name; missing/empty renders under 未分组. */
+  group?: string | null;
 }
 
 /** A named group of papers in the library. A paper belongs to at most one. */
@@ -90,6 +92,11 @@ export function listCourses(): Promise<CourseLibrary> {
 
 export function scanCourse(path: string): Promise<CourseScan> {
   return invoke<CourseScan>("scan_course", { path });
+}
+
+/** Moves a course into a sidebar group; `null` returns it to 未分组. */
+export function setCourseGroup(courseId: string, group: string | null): Promise<Course> {
+  return invoke<Course>("set_course_group", { courseId, group });
 }
 
 export function addCourse(

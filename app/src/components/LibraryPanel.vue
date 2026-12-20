@@ -37,6 +37,83 @@ const groupBusy = ref(false);
 /** Tree state: a collapsed section id hides its papers; searching always shows matches. */
 const collapsedSections = ref<Record<string, boolean>>({});
 const papersCollapsed = ref(false);
+// ---- 课程分组 ----
+const GROUP_COLLAPSE_KEY = "matrixstudy-course-groups-collapsed";
+function readCollapsedGroups(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(GROUP_COLLAPSE_KEY) ?? "[]");
+    return Array.isArray(raw) ? raw.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+const collapsedGroups = ref<string[]>(readCollapsedGroups());
+function toggleCourseGroup(name: string) {
+  const i = collapsedGroups.value.indexOf(name);
+  if (i === -1) collapsedGroups.value.push(name);
+  else collapsedGroups.value.splice(i, 1);
+  localStorage.setItem(GROUP_COLLAPSE_KEY, JSON.stringify(collapsedGroups.value));
+}
+const isCourseGroupCollapsed = (name: string) => collapsedGroups.value.includes(name);
+const allGroupNames = computed(() => {
+  const names: string[] = [];
+  for (const c of store.courses.filter(isOther)) {
+    const g = c.group?.trim();
+    if (g && !names.includes(g)) names.push(g);
+  }
+  return names;
+});
+interface CourseBucket {
+  name: string | null;
+  courses: Course[];
+}
+const courseBuckets = computed(() => {
+  const order: (string | null)[] = [];
+  const map = new Map<string | null, Course[]>();
+  for (const c of courses.value) {
+    const name = c.group?.trim() || null;
+    if (!map.has(name)) {
+      map.set(name, []);
+      order.push(name);
+    }
+    map.get(name)!.push(c);
+  }
+  const named = order
+    .filter((n): n is string => n !== null)
+    .map((n) => ({ name: n, courses: map.get(n)! }));
+  const loose: CourseBucket[] = order.includes(null)
+    ? [{ name: null, courses: map.get(null)! }]
+    : [];
+  // named groups keep first-seen order; 未分组 always last
+  return { buckets: [...named, ...loose], hasGroups: named.length > 0 };
+});
+const courseGroupEditId = ref("");
+const courseGroupEditName = ref("");
+async function assignCourseGroup(courseId: string, value: string) {
+  if (value === "__new__") {
+    courseGroupEditId.value = courseId;
+    courseGroupEditName.value = "";
+    return;
+  }
+  courseGroupEditId.value = "";
+  try {
+    await store.setGroup(courseId, value.trim() || null);
+  } catch {
+    // store.error carries the message; the row stays as it was
+  }
+}
+function onCourseGroupChange(courseId: string, e: Event) {
+  void assignCourseGroup(courseId, (e.target as HTMLSelectElement).value);
+}
+async function confirmCourseNewGroup() {
+  const name = courseGroupEditName.value.trim();
+  if (!name || !courseGroupEditId.value) return;
+  await assignCourseGroup(courseGroupEditId.value, name);
+}
+function cancelCourseNewGroup() {
+  courseGroupEditId.value = "";
+  courseGroupEditName.value = "";
+}
 const searchActive = computed(() => !!query.value.trim());
 const papersHidden = computed(() => !searchActive.value && papersCollapsed.value);
 
@@ -259,6 +336,17 @@ defineExpose({
   papersHidden,
   isCollapsed,
   toggleSection,
+  courseBuckets,
+  collapsedGroups,
+  allGroupNames,
+  toggleCourseGroup,
+  isCourseGroupCollapsed,
+  assignCourseGroup,
+  onCourseGroupChange,
+  confirmCourseNewGroup,
+  cancelCourseNewGroup,
+  courseGroupEditId,
+  courseGroupEditName,
 });
 </script>
 
@@ -324,16 +412,32 @@ defineExpose({
     <nav class="list" data-role="library-list">
       <template v-if="focus === 'course'">
       <p class="group">课程</p>
+      <template v-for="bucket in courseBuckets.buckets" :key="bucket.name ?? '__ungrouped__'">
       <button
-        v-for="course in courses"
-        :key="course.id"
+        v-if="courseBuckets.hasGroups"
         type="button"
+        class="item course-group-head"
+        :data-course-group-head="bucket.name ?? '未分组'"
+        :aria-expanded="!isCourseGroupCollapsed(bucket.name ?? '未分组')"
+        @click="toggleCourseGroup(bucket.name ?? '未分组')"
+      >
+        <span class="glyph caret">{{ isCourseGroupCollapsed(bucket.name ?? '未分组') ? "▸" : "▾" }}</span>
+        <span class="text"><span class="title">{{ bucket.name ?? "未分组" }}</span></span>
+        <span class="now">{{ bucket.courses.length }}</span>
+      </button>
+      <template v-if="!courseBuckets.hasGroups || !isCourseGroupCollapsed(bucket.name ?? '未分组')">
+      <div
+        v-for="course in bucket.courses"
+        :key="course.id"
+        role="button"
+        tabindex="0"
         class="item"
         :class="{ active: course.id === store.activeCourseId, busy: busyId === course.id }"
         :data-course-id="course.id"
         data-kind="course"
         :aria-current="course.id === store.activeCourseId ? 'page' : undefined"
         @click="pick(course)"
+        @keydown.enter.prevent="pick(course)"
       >
         <span class="glyph">🎬</span>
         <span class="text">
@@ -341,6 +445,19 @@ defineExpose({
           <span v-if="course.instructor" class="sub">{{ course.instructor }}</span>
           <span v-if="statusLine(course.id)" class="sub status">{{ statusLine(course.id) }}</span>
         </span>
+        <select
+          class="course-group-select"
+          :data-course-group-select="course.id"
+          :aria-label="`移动 ${course.title} 到分组`"
+          :value="course.group ?? ''"
+          title="移动到分组"
+          @click.stop
+          @change.stop="onCourseGroupChange(course.id, $event)"
+        >
+          <option value="">未分组</option>
+          <option v-for="g in allGroupNames" :key="g" :value="g">{{ g }}</option>
+          <option value="__new__">＋ 新建分组…</option>
+        </select>
         <span
           v-if="course.id !== store.activeCourseId"
           class="x"
@@ -351,8 +468,26 @@ defineExpose({
           @click.stop="remove(course)"
         >×</span>
         <span v-else class="now">当前</span>
-      </button>
-
+        <div
+          v-if="courseGroupEditId === course.id"
+          class="course-group-edit"
+          @click.stop
+        >
+          <input
+            v-model="courseGroupEditName"
+            type="text"
+            maxlength="30"
+            class="group-input"
+            placeholder="分组名称"
+            :data-course-group-new-input="course.id"
+            @keydown.enter.prevent="confirmCourseNewGroup"
+          />
+          <button type="button" class="group-btn" data-action="course-group-confirm" :disabled="!courseGroupEditName.trim()" @click="confirmCourseNewGroup">确定</button>
+          <button type="button" class="group-btn" data-action="course-group-cancel" @click="cancelCourseNewGroup">取消</button>
+        </div>
+      </div>
+      </template>
+      </template>
       </template>
       <template v-else-if="isSpecFocus">
       <p class="group">协议</p>
@@ -630,6 +765,37 @@ defineExpose({
 }
 .item.active {
   background: var(--accent-soft);
+}
+.item.course-group-head {
+  padding-top: 6px;
+  padding-bottom: 6px;
+  opacity: 0.85;
+}
+.item.course-group-head .caret {
+  font-size: 10px;
+  color: var(--fg-dim);
+}
+.course-group-select {
+  margin-left: auto;
+  max-width: 96px;
+  font-size: 11px;
+  padding: 1px 2px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-dim);
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.item:hover .course-group-select,
+.course-group-select:focus {
+  opacity: 1;
+}
+.course-group-edit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-basis: 100%;
 }
 .item.busy {
   opacity: 0.6;

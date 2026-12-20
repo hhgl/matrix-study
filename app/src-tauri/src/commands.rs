@@ -2523,6 +2523,15 @@ pub fn remove_course(state: State<'_, AppState>, id: String) -> Result<(), Strin
 }
 
 #[tauri::command]
+pub fn set_course_group(
+    state: State<'_, AppState>,
+    course_id: String,
+    group: Option<String>,
+) -> Result<crate::courses::Course, String> {
+    state.set_course_group(&course_id, group.as_deref())
+}
+
+#[tauri::command]
 pub fn list_skills(state: State<'_, AppState>) -> crate::skills::SkillCatalog {
     state.skills_catalog()
 }

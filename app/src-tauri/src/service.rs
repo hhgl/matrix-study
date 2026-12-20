@@ -1182,6 +1182,27 @@ impl AppState {
         self.persist_library(&library)
     }
 
+    /// Moves a course into a sidebar group (`None` = 未分组) and persists it.
+    pub fn set_course_group(
+        &self,
+        course_id: &str,
+        group: Option<&str>,
+    ) -> Result<Course, String> {
+        let mut library = self.library()?;
+        let course = library
+            .courses
+            .iter_mut()
+            .find(|c| c.id == course_id)
+            .ok_or_else(|| format!("课程不存在：{course_id}"))?;
+        course.group = group
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+            .map(str::to_string);
+        let course = course.clone();
+        self.persist_library(&library)?;
+        Ok(course)
+    }
+
     /// Creates a 分组 as a topic notebook (shared id, emoji assigned here).
     pub fn create_paper_group(&self, name: &str) -> Result<crate::courses::PaperGroup, String> {
         let mut store = self.open_store()?;

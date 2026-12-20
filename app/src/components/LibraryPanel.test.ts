@@ -37,6 +37,7 @@ let backend: {
   renamePaperGroup: ReturnType<typeof vi.fn>;
   deletePaperGroup: ReturnType<typeof vi.fn>;
   setPaperGroup: ReturnType<typeof vi.fn>;
+  setCourseGroup: ReturnType<typeof vi.fn>;
 };
 
 const ALL_COURSES = [...COURSES, ...PAPERS, ...SPECS];
@@ -64,6 +65,10 @@ describe("LibraryPanel", () => {
       renamePaperGroup: vi.fn(async () => undefined),
       deletePaperGroup: vi.fn(async () => undefined),
       setPaperGroup: vi.fn(async () => undefined),
+      setCourseGroup: vi.fn(async (courseId: string, group: string | null) => ({
+        ...ALL_COURSES.find((c) => c.id === courseId)!,
+        group,
+      })),
     };
     store.bindBackend(fake);
     backend = {
@@ -74,10 +79,78 @@ describe("LibraryPanel", () => {
       renamePaperGroup: fake.renamePaperGroup as never,
       deletePaperGroup: fake.deletePaperGroup as never,
       setPaperGroup: fake.setPaperGroup as never,
+      setCourseGroup: fake.setCourseGroup as never,
     };
     courseStatuses.mockReset().mockResolvedValue(
       Object.entries(STATUSES).map(([courseId, status]) => ({ courseId, status })),
     );
+  });
+
+  it("groups the course list and can collapse a group", async () => {
+    const store = useCoursesStore();
+    await store.load();
+    store.courses = store.courses.map((c) => ({ ...c }));
+    store.courses[0].group = "数学";
+    store.courses[1].group = "通信";
+    store.courses.push({
+      id: "ee261", title: "斯坦福 EE261 · 傅里叶方法", instructor: "", path: "/x",
+      dataDir: null, transcriptDir: null, pageOffset: 0,
+    });
+    const w = mountPanel();
+    await flushPromises();
+    // named groups keep first-seen order; ungrouped courses fall into 未分组
+    const heads = w.findAll("[data-course-group-head]");
+    expect(heads.map((h) => h.attributes("data-course-group-head"))).toEqual(["数学", "通信", "未分组"]);
+    expect(w.find('[data-course-id="matrix"]').exists()).toBe(true);
+    expect(w.find('[data-course-id="ee261"]').exists()).toBe(true);
+
+    // collapsing 数学 hides only that group's rows
+    await heads[0].trigger("click");
+    expect(w.find('[data-course-id="matrix"]').exists()).toBe(false);
+    expect(w.find('[data-course-id="ocw"]').exists()).toBe(true);
+    // the collapse survives a remount (localStorage)
+    expect(JSON.parse(localStorage.getItem("matrixstudy-course-groups-collapsed") ?? "[]")).toContain("数学");
+    w.unmount();
+    const w2 = mountPanel();
+    await flushPromises();
+    expect(w2.find('[data-course-id="matrix"]').exists()).toBe(false);
+    w2.unmount();
+  });
+
+  it("moves a course into a group via the group select", async () => {
+    const store = useCoursesStore();
+    await store.load();
+    store.courses = store.courses.map((c) => ({ ...c }));
+    const w = mountPanel();
+    await flushPromises();
+    // no groups yet → flat list, no headers
+    expect(w.find("[data-course-group-head]").exists()).toBe(false);
+    // ＋ 新建分组… swaps the select for an inline input
+    await w.find('[data-course-group-select="ocw"]').setValue("__new__");
+    const input = w.find('[data-course-group-new-input="ocw"]');
+    expect(input.exists()).toBe(true);
+    await input.setValue("数学");
+    await w.find('[data-action="course-group-confirm"]').trigger("click");
+    await flushPromises();
+    expect(backend.setCourseGroup).toHaveBeenCalledWith("ocw", "数学");
+    expect(store.courses.find((c) => c.id === "ocw")?.group).toBe("数学");
+    const head = w.find('[data-course-group-head="数学"]');
+    expect(head.exists()).toBe(true);
+    expect(head.text()).toContain("1");
+
+    // once the group exists, another course can select it directly
+    await w.find('[data-course-group-select="matrix"]').setValue("数学");
+    await flushPromises();
+    expect(backend.setCourseGroup).toHaveBeenCalledWith("matrix", "数学");
+    expect(store.courses.find((c) => c.id === "matrix")?.group).toBe("数学");
+    expect(w.find('[data-course-group-head="数学"]').text()).toContain("2");
+
+    // moving back to 未分组 clears the group
+    await w.find('[data-course-group-select="matrix"]').setValue("");
+    await flushPromises();
+    expect(backend.setCourseGroup).toHaveBeenCalledWith("matrix", null);
+    expect(store.courses.find((c) => c.id === "matrix")?.group ?? null).toBeNull();
+    w.unmount();
   });
 
   it("the courses column lists courses only and marks the active one", async () => {

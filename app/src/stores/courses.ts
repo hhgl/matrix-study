@@ -9,6 +9,7 @@ import {
   addCourse as apiAddCourse,
   switchCourse as apiSwitchCourse,
   removeCourse as apiRemoveCourse,
+  setCourseGroup as apiSetCourseGroup,
   createPaperGroup as apiCreatePaperGroup,
   renamePaperGroup as apiRenamePaperGroup,
   deletePaperGroup as apiDeletePaperGroup,
@@ -29,6 +30,7 @@ export interface CoursesBackend {
   ) => Promise<Course>;
   switchCourse: (id: string) => Promise<Course>;
   removeCourse: (id: string) => Promise<void>;
+  setCourseGroup: (courseId: string, group: string | null) => Promise<Course>;
   createPaperGroup: (name: string) => Promise<PaperGroup>;
   renamePaperGroup: (id: string, name: string) => Promise<void>;
   deletePaperGroup: (id: string) => Promise<void>;
@@ -42,6 +44,7 @@ function defaultBackend(): CoursesBackend {
     addCourse: apiAddCourse,
     switchCourse: apiSwitchCourse,
     removeCourse: apiRemoveCourse,
+    setCourseGroup: apiSetCourseGroup,
     createPaperGroup: apiCreatePaperGroup,
     renamePaperGroup: apiRenamePaperGroup,
     deletePaperGroup: apiDeletePaperGroup,
@@ -97,6 +100,14 @@ export const useCoursesStore = defineStore("courses", {
       } finally {
         this.loading = false;
       }
+    },
+
+    /** Moves a course into a sidebar group (null = 未分组). */
+    async setGroup(courseId: string, group: string | null): Promise<Course> {
+      const course = await this.backend.setCourseGroup(courseId, group);
+      const index = this.courses.findIndex((entry) => entry.id === course.id);
+      if (index !== -1) this.courses[index] = course;
+      return course;
     },
 
     /** Switches the active course; the caller reloads course content. */
