@@ -44,7 +44,12 @@ let startY = 0;
 
 function onPointerDown(e: PointerEvent) {
   if (collapsed.value) return;
+  // Canceling pointerdown suppresses the compatibility mousedown, which is
+  // what starts a native drag-selection in WebKit — without it a drag on the
+  // handle paints a selection across the neighbouring pane (the blue wash).
+  e.preventDefault();
   dragging.value = true;
+  window.getSelection()?.removeAllRanges();
   startX = e.clientX;
   startY = e.clientY;
   (e.target as HTMLElement).setPointerCapture(e.pointerId);
@@ -57,6 +62,10 @@ function onPointerDown(e: PointerEvent) {
 
 function onPointerMove(e: PointerEvent) {
   if (!dragging.value) return;
+  // WebKit can still form a selection range mid-drag even with user-select
+  // disabled (the range just contributes no text). Kill it every frame so
+  // the ::selection background never gets painted onto the PDF page.
+  window.getSelection()?.removeAllRanges();
   const delta = vertical.value ? e.clientX - startX : e.clientY - startY;
   props.layout.applyDelta(props.pane, delta, props.containerSize);
   // Re-anchor so the next move is relative to the current position; this keeps

@@ -461,6 +461,7 @@ function startPaneDrag(e: PointerEvent) {
   if (!body || e.button !== 0 || paneDragging.value) return;
   e.preventDefault();
   paneDragging.value = true;
+  window.getSelection()?.removeAllRanges();
   // Same selection suppression the outer dividers use: sweeping the pointer
   // across the source text layer must not flash a text selection. Class + 
   // !important is the only form WebKit honours (plain inline user-select on
@@ -475,6 +476,8 @@ function startPaneDrag(e: PointerEvent) {
   const minPane = Math.min(PANE_MIN, bodyWidth * 0.65);
   const move = (ev: PointerEvent) => {
     if (ev.pointerId !== e.pointerId) return;
+    // Kill any selection WebKit forms mid-drag (see the outer divider).
+    window.getSelection()?.removeAllRanges();
     const sourceWidth = ev.clientX - bodyLeft;
     sourceCollapsed.value = sourceWidth <= SOURCE_MIN;
     if (!sourceCollapsed.value) {
@@ -967,7 +970,12 @@ watch(dockedRef, (el) => {
   noteObserver?.disconnect();
   noteObserver = null;
   if (!el) return;
-  noteObserver = new ResizeObserver(() => (noteHeight.value = el.offsetHeight));
+  noteObserver = new ResizeObserver(() => {
+    // Same drag ping-pong as the wrap observer: the rail resizes every frame
+    // while a divider is dragged; the drag-end refit re-measures once.
+    if (paneDragging.value || paneDragActive.value) return;
+    noteHeight.value = el.offsetHeight;
+  });
   noteObserver.observe(el);
   noteHeight.value = el.offsetHeight;
 });
@@ -1318,6 +1326,12 @@ onMounted(() => {
     // ignore
   }
   wrapObserver = new ResizeObserver(() => {
+    // During a divider drag every pointermove resizes this box; re-measuring
+    // here writes layout refs → inline styles → another layout → another
+    // notification: a per-frame ping-pong that shakes the page (measured:
+    // thousands of "ResizeObserver loop" errors in one drag). The drag-end
+    // watch below does one trailing measurement + refit instead.
+    if (paneDragging.value || paneDragActive.value) return;
     measureWrap();
     measurePage();
     // Keep the page fitted while the window changes (sidebar opening, column
