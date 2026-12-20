@@ -145,6 +145,19 @@ describe("ChatPanel", () => {
     expect(wrapper.find("[data-action='send']").exists()).toBe(true);
   });
 
+  it("typesets math in user bubbles too", async () => {
+    const wrapper = mountPanel();
+    const store = useChatStore();
+    store.messages.push({ role: "user", text: "什么是 $x^2$？还有 $\\frac{1}{2}$。" });
+    await wrapper.vm.$nextTick();
+    const bubble = wrapper.find('[data-role="user-text"]');
+    expect(bubble.find(".katex").exists()).toBe(true);
+    // KaTeX keeps the raw source in hidden MathML/annotation nodes; the
+    // visible rendering must not leak TeX commands like \frac.
+    expect(bubble.find(".katex .katex-html").text()).not.toContain("\\frac");
+    wrapper.unmount();
+  });
+
   it("can expand the input textarea and keeps the draft", async () => {
     const wrapper = mountPanel();
     const toggle = () => wrapper.find('[data-action="toggle-input-expand"]');

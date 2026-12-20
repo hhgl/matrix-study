@@ -321,7 +321,8 @@ watch(followups, async () => {
           v-if="m.role === 'user'"
           class="text"
           data-role="user-text"
-        >{{ m.text }}</span>
+          v-html="renderMathText(m.text)"
+        ></span>
         <div
           v-else
           class="text md"
