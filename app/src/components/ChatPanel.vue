@@ -40,6 +40,8 @@ const draft = computed({
 });
 const listRef = ref<HTMLElement | null>(null);
 const inputRef = ref<HTMLTextAreaElement | null>(null);
+/** Enlarged composer (a taller textarea for long multi-line questions). */
+const inputExpanded = ref(false);
 
 // Prefilled questions (from a derivation card) should land ready to type in.
 watch(
@@ -427,10 +429,19 @@ watch(followups, async () => {
       <textarea
         ref="inputRef"
         v-model="draft"
+        :class="{ expanded: inputExpanded }"
         rows="2"
         placeholder="向助教提问…(Enter 发送,Shift+Enter 换行)"
         @keydown="onKeydown"
       />
+      <button
+        type="button"
+        class="expand"
+        data-action="toggle-input-expand"
+        :title="inputExpanded ? '还原输入框' : '放大输入框'"
+        :aria-label="inputExpanded ? '还原输入框' : '放大输入框'"
+        @click="inputExpanded = !inputExpanded"
+      >{{ inputExpanded ? "⤡" : "⤢" }}</button>
       <button
         data-action="send"
         :disabled="!canSend"
@@ -769,6 +780,23 @@ textarea {
 }
 textarea:focus {
   outline: none;
+  border-color: var(--accent);
+}
+.chat-input textarea.expanded {
+  height: 40vh;
+  min-height: 240px;
+}
+.chat-input button.expand {
+  align-self: stretch;
+  background: var(--panel);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0 10px;
+  font-size: 14px;
+}
+.chat-input button.expand:hover {
+  color: var(--text);
   border-color: var(--accent);
 }
 .chat-input button {

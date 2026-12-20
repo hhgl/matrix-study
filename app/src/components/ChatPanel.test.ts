@@ -145,6 +145,23 @@ describe("ChatPanel", () => {
     expect(wrapper.find("[data-action='send']").exists()).toBe(true);
   });
 
+  it("can expand the input textarea and keeps the draft", async () => {
+    const wrapper = mountPanel();
+    const toggle = () => wrapper.find('[data-action="toggle-input-expand"]');
+    const ta = () => wrapper.find("textarea");
+    expect(toggle().exists()).toBe(true);
+    // collapsed by default
+    expect(ta().classes()).not.toContain("expanded");
+    await ta().setValue("多行草稿");
+    await toggle().trigger("click");
+    expect(ta().classes()).toContain("expanded");
+    // enlarging must not lose what was typed
+    expect((ta().element as HTMLTextAreaElement).value).toBe("多行草稿");
+    await toggle().trigger("click");
+    expect(ta().classes()).not.toContain("expanded");
+    wrapper.unmount();
+  });
+
   it("send is disabled while empty or streaming", async () => {
     const wrapper = mountPanel();
     const send = () =>
