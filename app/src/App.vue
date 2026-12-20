@@ -45,7 +45,13 @@ import SettingsPanel from "./components/SettingsPanel.vue";
 import { applyColorTheme, readColorTheme } from "./lib/colorTheme";
 import SubtitlePanel from "./components/SubtitlePanel.vue";
 import { loadTranscriptLines, type SubtitleLine } from "./api";
-import { subtitleRowHeight } from "./lib/subtitles";
+import {
+  subtitleRowHeight,
+  clampRowPx,
+  rowPxAfterDrag,
+  rowRatioForStorage,
+  rowPxFromRatio,
+} from "./lib/subtitles";
 import { askPrompt } from "./lib/paperPrompts";
 import { DEFAULT_HIGHLIGHT_COLOR, isHighlightColor, type HighlightColor } from "./lib/highlightColors";
 import { withWatchdog, READING_WATCHDOG_MS } from "./lib/watchdog";
@@ -345,24 +351,93 @@ const videoAspect = ref(16 / 9);
 const subtitleRowPx = ref(0);
 let stageObserver: ResizeObserver | null = null;
 
-/** Size the subtitle row from the real video area: it may use the letterbox
- *  space under a width-bound picture, capped so it never eats the video. */
+/** Size the subtitle row: a user-dragged ratio wins; otherwise it adapts to
+ *  the real video area (letterbox space, or a ~3-line slice when the picture
+ *  is height-bound). */
 function refreshSubtitleRow() {
   const stage = videoStageRef.value;
   if (!stage || !subtitlesOn.value || !subtitleLines.value.length) {
     subtitleRowPx.value = 0;
     return;
   }
-  subtitleRowPx.value = subtitleRowHeight(
-    stage.clientWidth,
-    stage.clientHeight,
-    videoAspect.value,
-  );
+  const h = stage.clientHeight;
+  const overridden = subtitleRowRatio.value != null
+    ? rowPxFromRatio(subtitleRowRatio.value, h)
+    : null;
+  subtitleRowPx.value =
+    overridden ??
+    subtitleRowHeight(stage.clientWidth, h, videoAspect.value);
 }
 
+// When an explicit height is set it must also pin max-height: the panel's
+// CSS `max-height: 45%` backstop (for auto mode) would otherwise silently cap
+// a user-dragged row below the height the state thinks it has.
 const subtitleRowStyle = computed(() =>
-  subtitleRowPx.value > 0 ? { height: `${subtitleRowPx.value}px` } : {},
+  subtitleRowPx.value > 0
+    ? { height: `${subtitleRowPx.value}px`, maxHeight: `${subtitleRowPx.value}px` }
+    : {},
 );
+
+// ---- subtitle row resize (drag the handle between video and panel) --------
+// A user-dragged size is stored as a stage-height ratio (scales with window
+// resizes) and overrides the adaptive default until double-click reset.
+
+const SUBTITLE_ROW_RATIO_KEY = "matrixstudy.subtitleRowRatio";
+const subtitleRowRatio = ref<number | null>(
+  typeof localStorage !== "undefined"
+    ? Number(localStorage.getItem(SUBTITLE_ROW_RATIO_KEY)) || null
+    : null,
+);
+let subtitleDrag: { startY: number; startPx: number } | null = null;
+
+function persistSubtitleRatio() {
+  try {
+    if (subtitleRowRatio.value == null) localStorage.removeItem(SUBTITLE_ROW_RATIO_KEY);
+    else localStorage.setItem(SUBTITLE_ROW_RATIO_KEY, String(subtitleRowRatio.value));
+  } catch {
+    // storage may be unavailable; the drag still works for this session
+  }
+}
+
+function startSubtitleResize(e: PointerEvent) {
+  const stage = videoStageRef.value;
+  if (!stage) return;
+  subtitleDrag = { startY: e.clientY, startPx: subtitleRowPx.value || 96 };
+  (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  e.preventDefault();
+}
+
+function moveSubtitleResize(e: PointerEvent) {
+  const drag = subtitleDrag;
+  const stage = videoStageRef.value;
+  if (!drag || !stage) return;
+  const px = rowPxAfterDrag(drag.startPx, drag.startY, e.clientY, stage.clientHeight);
+  subtitleRowRatio.value = rowRatioForStorage(px, stage.clientHeight);
+  subtitleRowPx.value = px;
+}
+
+function endSubtitleResize() {
+  if (!subtitleDrag) return;
+  subtitleDrag = null;
+  persistSubtitleRatio();
+}
+
+function resetSubtitleRow() {
+  subtitleRowRatio.value = null;
+  persistSubtitleRatio();
+  refreshSubtitleRow();
+}
+
+function resizeSubtitleWithKey(e: KeyboardEvent) {
+  const stage = videoStageRef.value;
+  if (!stage || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+  e.preventDefault();
+  const base = subtitleRowPx.value || 96;
+  const px = clampRowPx(base + (e.key === "ArrowUp" ? 16 : -16), stage.clientHeight);
+  subtitleRowRatio.value = rowRatioForStorage(px, stage.clientHeight);
+  subtitleRowPx.value = px;
+  persistSubtitleRatio();
+}
 
 function toggleSubtitles() {
   subtitlesOn.value = !subtitlesOn.value;
@@ -2464,6 +2539,22 @@ async function reloadLlm() {
                 <span class="crop-hint">拖动框选黑板/投影区域，松手即识别</span>
               </div>
             </div>
+            <div
+              v-if="subtitlesOn"
+              class="subtitle-resize-handle"
+              role="separator"
+              aria-label="调整字幕区高度"
+              aria-orientation="horizontal"
+              :aria-valuenow="subtitleRowPx"
+              tabindex="0"
+              title="拖动调整字幕区高度；双击恢复自动"
+              data-role="subtitle-resize-handle"
+              @pointerdown="startSubtitleResize"
+              @pointermove="moveSubtitleResize"
+              @lostpointercapture="endSubtitleResize"
+              @dblclick="resetSubtitleRow"
+              @keydown="resizeSubtitleWithKey"
+            />
             <SubtitlePanel
               :style="subtitleRowStyle"
               :lines="subtitleLines"
@@ -2991,6 +3082,28 @@ body,
 .subtitle-toggle.on {
   border-color: #2563eb;
   color: var(--accent);
+}
+.subtitle-resize-handle {
+  flex: 0 0 auto;
+  height: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--panel);
+  cursor: row-resize;
+  touch-action: none;
+  user-select: none;
+}
+.subtitle-resize-handle::after {
+  content: "";
+  width: 44px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--border);
+}
+.subtitle-resize-handle:hover::after,
+.subtitle-resize-handle:focus-visible::after {
+  background: var(--accent);
 }
 .video-toolbar {
   flex-wrap: wrap;

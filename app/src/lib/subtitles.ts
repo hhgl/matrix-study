@@ -63,3 +63,40 @@ export function subtitleRowShare(row: number, stageH: number): number {
   if (!(stageH > 0)) return 0;
   return Math.min(1, Math.max(0, row / stageH));
 }
+
+// ---- user-resizable row ---------------------------------------------------
+
+/** Drag handle bounds: never thinner than 3 lines, never more than 3/4 stage. */
+export const SUBTITLE_ROW_MIN_PX = 56;
+export const SUBTITLE_ROW_MAX_SHARE = 0.75;
+
+/** Clamp a user-dragged row height into the allowed range for this stage. */
+export function clampRowPx(px: number, stageH: number): number {
+  const min = SUBTITLE_ROW_MIN_PX;
+  const max = stageH > 0
+    ? Math.max(min, Math.floor(stageH * SUBTITLE_ROW_MAX_SHARE))
+    : min;
+  return Math.round(Math.min(Math.max(px, min), max));
+}
+
+/** Dragging up (y decreasing) grows the row; down shrinks it. */
+export function rowPxAfterDrag(
+  startRowPx: number,
+  startY: number,
+  y: number,
+  stageH: number,
+): number {
+  return clampRowPx(startRowPx + (startY - y), stageH);
+}
+
+/** Store the override as a stage-height ratio so window resizes scale it. */
+export function rowRatioForStorage(px: number, stageH: number): number | null {
+  if (!(stageH > 0) || !(px > 0)) return null;
+  return Math.round((px / stageH) * 1000) / 1000;
+}
+
+/** Restore a stored ratio to pixels for the current stage (null = unusable). */
+export function rowPxFromRatio(ratio: number, stageH: number): number | null {
+  if (!(ratio > 0) || !(stageH > 0)) return null;
+  return clampRowPx(ratio * stageH, stageH);
+}

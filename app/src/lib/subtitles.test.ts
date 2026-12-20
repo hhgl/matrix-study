@@ -4,6 +4,11 @@ import {
   LINGER_SECONDS,
   subtitleRowHeight,
   subtitleRowShare,
+  clampRowPx,
+  rowPxAfterDrag,
+  rowRatioForStorage,
+  rowPxFromRatio,
+  SUBTITLE_ROW_MIN_PX,
   type SubtitleLine,
 } from "./subtitles";
 
@@ -72,5 +77,27 @@ describe("subtitleRowShare", () => {
   it("reports the fraction of the stage", () => {
     expect(subtitleRowShare(150, 600)).toBeCloseTo(0.25);
     expect(subtitleRowShare(150, 0)).toBe(0);
+  });
+});
+
+describe("user-resizable row", () => {
+  it("clamps the dragged height into range", () => {
+    expect(clampRowPx(200, 400)).toBe(200);
+    expect(clampRowPx(10, 400)).toBe(SUBTITLE_ROW_MIN_PX);
+    expect(clampRowPx(5000, 400)).toBe(300); // 0.75 * 400
+    expect(clampRowPx(200, 0)).toBe(SUBTITLE_ROW_MIN_PX);
+  });
+
+  it("grows when dragged up and shrinks when dragged down", () => {
+    expect(rowPxAfterDrag(96, 500, 440, 800)).toBe(156);
+    expect(rowPxAfterDrag(96, 500, 560, 800)).toBe(SUBTITLE_ROW_MIN_PX); // clamped
+  });
+
+  it("stores a ratio and restores it against a resized stage", () => {
+    const ratio = rowRatioForStorage(160, 800);
+    expect(ratio).toBe(0.2);
+    expect(rowPxFromRatio(ratio!, 600)).toBe(120);
+    expect(rowPxFromRatio(0, 600)).toBeNull();
+    expect(rowRatioForStorage(0, 600)).toBeNull();
   });
 });
