@@ -95,7 +95,7 @@ function reviewLabel(ep: Episode): string {
             {{ props.plainNumbers ? "" : soloSection(ch)!.number }}
           </span>
           <span class="section-title">{{ ch.title }}</span>
-          <span class="section-page">p.{{ soloSection(ch)!.bookPage }}</span>
+          <span v-if="soloSection(ch)!.bookPage > 0" class="section-page">p.{{ soloSection(ch)!.bookPage }}</span>
         </li>
       </ul>
       <ul v-else class="section-list">
@@ -112,7 +112,7 @@ function reviewLabel(ep: Episode): string {
         >
           <span class="section-number">{{ s.number }}</span>
           <span class="section-title">{{ s.title }}</span>
-          <span class="section-page">p.{{ s.bookPage }}</span>
+          <span v-if="s.bookPage > 0" class="section-page">p.{{ s.bookPage }}</span>
         </li>
       </ul>
     </section>

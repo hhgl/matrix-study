@@ -92,6 +92,29 @@ describe("IndexTree", () => {
     expect(active.text()).toContain("1.4");
   });
 
+  it("hides the page chip for sections without book pages (no-textbook courses)", () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useIndexStore();
+    store.index = {
+      ...SAMPLE,
+      chapters: [{
+        number: "1",
+        title: "介绍",
+        sections: [
+          { number: "1.1", title: "有教材页", bookPage: 19, pdfPage: 27 },
+          { number: "1.2", title: "无教材页", bookPage: 0, pdfPage: 0 },
+        ],
+      }],
+    };
+    store.loaded = true;
+    const wrapper = mount(IndexTree, { global: { plugins: [pinia] } });
+    const noPage = wrapper.find('[data-section="1.2"]');
+    expect(noPage.find(".section-page").exists()).toBe(false);
+    expect(wrapper.find('[data-section="1.1"] .section-page').text()).toBe("p.19");
+    wrapper.unmount();
+  });
+
   it("uses the title to distinguish spec entries that share a clause number", async () => {
     const pinia = createPinia();
     setActivePinia(pinia);
