@@ -4,6 +4,7 @@ import { setActivePinia, createPinia } from "pinia";
 import ChatPanel from "./ChatPanel.vue";
 import { useChatStore } from "../stores/chat";
 import { useIndexStore } from "../stores/index";
+import { loadLatestSession } from "../api";
 
 // Mock the api module so the store's default backend doesn't hit Tauri.
 vi.mock("../api", () => ({
@@ -177,6 +178,39 @@ describe("ChatPanel", () => {
     await wrapper.vm.$nextTick();
     const strips = wrapper.findAll('[data-role="sent-images"]');
     expect(strips.length).toBe(1);
+    wrapper.unmount();
+  });
+
+  it("restores saved attachments with asset URLs and opens them in the lightbox", async () => {
+    vi.mocked(loadLatestSession).mockResolvedValueOnce({
+      sessionId: "s-1",
+      title: "会话",
+      messages: [
+        {
+          seq: 1,
+          role: "user",
+          content: "解释这个公式的物理意义",
+          images: [
+            {
+              mediaType: "image/png",
+              path: "/data/attachments/s-1/shot-1.png",
+              assetUrl: "asset://localhost/%2Fdata%2Fattachments%2Fs-1%2Fshot-1.png",
+            },
+          ],
+        },
+      ],
+    });
+    const wrapper = mountPanel();
+    await flushPromises();
+    const sent = wrapper.find('[data-role="sent-images"]');
+    expect(sent.exists()).toBe(true);
+    const img = sent.find("img");
+    expect(img.attributes("src")).toBe(
+      "asset://localhost/%2Fdata%2Fattachments%2Fs-1%2Fshot-1.png",
+    );
+    // clicking the restored attachment opens the lightbox for full size + save
+    await img.trigger("click");
+    expect(wrapper.find('[data-role="img-lightbox"]').exists()).toBe(true);
     wrapper.unmount();
   });
 

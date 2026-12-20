@@ -317,11 +317,19 @@ export interface ModelSelection {
   model: string;
 }
 
+/** One persisted chat attachment; `path` lives under $APPDATA/attachments. */
+export interface SessionAttachment {
+  mediaType: string;
+  path?: string | null;
+  assetUrl?: string | null;
+}
+
 /** One persisted message, as restored from the SQLite conversation store. */
 export interface SessionMessage {
   seq: number;
   role: "user" | "assistant";
   content: string;
+  images?: SessionAttachment[];
 }
 
 /** What `load_latest_session` returns; `sessionId: null` means "nothing stored". */

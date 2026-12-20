@@ -1401,6 +1401,12 @@ impl AppState {
         self.app_data_dir.join("generated")
     }
 
+    /// Directory for user chat attachments, created lazily by the caller.
+    /// The asset protocol scope covers `$APPDATA/attachments/**` too.
+    pub fn attachments_dir(&self) -> PathBuf {
+        self.app_data_dir.join("attachments")
+    }
+
     /// Every model the app can talk to: ccSwitch providers + active env +
     /// manual override + failover chain.
     fn catalog(&self) -> Vec<crate::catalog::CatalogEntry> {

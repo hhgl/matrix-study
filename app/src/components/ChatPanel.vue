@@ -192,6 +192,21 @@ function onMdClick(e: MouseEvent) {
   }
 }
 
+/** In-session attachments carry base64; restored ones carry a path/asset URL. */
+function sentImageSrc(img: { mediaType: string; dataBase64?: string; assetUrl?: string }): string {
+  if (img.dataBase64) return `data:${img.mediaType};base64,${img.dataBase64}`;
+  return img.assetUrl ?? "";
+}
+
+function openSentImage(img: { dataBase64?: string; path?: string; assetUrl?: string }) {
+  if (!img.path) return; // in-session base64 thumbnails stay static
+  lightbox.value = {
+    src: img.assetUrl ?? `asset://localhost/${img.path}`,
+    path: img.path,
+  };
+  imageTip.value = "";
+}
+
 function closeLightbox() {
   lightbox.value = null;
   imageTip.value = "";
@@ -340,8 +355,10 @@ watch(followups, async () => {
           <img
             v-for="(img, si) in m.images"
             :key="si"
-            :src="`data:${img.mediaType};base64,${img.dataBase64}`"
+            :src="sentImageSrc(img)"
             :alt="`附件 ${si + 1}`"
+            :class="{ clickable: !!img.path }"
+            @click="openSentImage(img)"
           />
         </div>
         <div
@@ -793,6 +810,9 @@ watch(followups, async () => {
   display: block;
   border-radius: 6px;
   border: 1px solid var(--border);
+}
+.sent-images img.clickable {
+  cursor: pointer;
 }
 textarea {
   flex: 1;

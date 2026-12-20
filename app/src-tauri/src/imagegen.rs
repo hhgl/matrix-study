@@ -260,7 +260,8 @@ pub fn extract_markers(text: &str) -> Vec<(String, String)> {
 /// is `asset://localhost/<percent-encoded absolute path>` (same shape
 /// `convertFileSrc` produces, encoded here so the persisted text renders
 /// identically after a restart).
-pub fn local_image_markdown(path: &std::path::Path, alt: &str) -> String {
+/// Percent-encodes an absolute path for the `asset://` custom scheme.
+pub fn asset_url(path: &std::path::Path) -> String {
     let encoded = path
         .to_string_lossy()
         .bytes()
@@ -272,7 +273,11 @@ pub fn local_image_markdown(path: &std::path::Path, alt: &str) -> String {
             }
         })
         .collect::<String>();
-    format!("![{alt}](asset://localhost/{encoded})")
+    format!("asset://localhost/{encoded}")
+}
+
+pub fn local_image_markdown(path: &std::path::Path, alt: &str) -> String {
+    format!("![{alt}]({})", asset_url(path))
 }
 
 /// Degraded placeholder shown when no image API key is configured.

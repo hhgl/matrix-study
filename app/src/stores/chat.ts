@@ -18,6 +18,14 @@ import {
   type SessionView,
 } from "../api";
 
+/** An image on a chat turn: in-session base64 or a restored file path. */
+export interface ChatAttachment {
+  mediaType: string;
+  dataBase64?: string;
+  path?: string;
+  assetUrl?: string;
+}
+
 export interface ChatMessage {
   role: "user" | "assistant";
   text: string;
@@ -25,8 +33,8 @@ export interface ChatMessage {
   truncated?: boolean;
   /** Course passages quoted for this answer (rendered as jump chips). */
   citations?: Citation[];
-  /** Screenshots attached to this user turn (in-session only; the DB keeps just media types). */
-  images?: ChatImage[];
+  /** Screenshots attached to this user turn (base64 in-session, file paths restored). */
+  images?: ChatAttachment[];
 }
 
 interface PlaybackSnapshot {
@@ -141,7 +149,20 @@ export const useChatStore = defineStore("chat", {
         this.sessionId = view.sessionId;
         this.messages = view.messages
           .filter((m) => m.role === "user" || m.role === "assistant")
-          .map((m) => ({ role: m.role, text: m.content }));
+          .map((m) => {
+            const images = (m.images ?? [])
+              .filter((img) => img.path || img.assetUrl)
+              .map((img) => ({
+                mediaType: img.mediaType,
+                path: img.path ?? undefined,
+                assetUrl: img.assetUrl ?? undefined,
+              }));
+            return {
+              role: m.role,
+              text: m.content,
+              images: images.length ? images : undefined,
+            };
+          });
       } catch (e) {
         // Restoring is best-effort: a broken store must not block asking.
         this.error = `历史对话恢复失败: ${e instanceof Error ? e.message : String(e)}`;

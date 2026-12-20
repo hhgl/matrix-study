@@ -346,6 +346,116 @@ pub struct MessageView {
     pub seq: i64,
     pub role: String,
     pub content: String,
+    /// Screenshots attached to a user turn, restored from `images_json`.
+    #[serde(default)]
+    pub images: Vec<AttachmentView>,
+}
+
+/// One restored attachment: where the file lives and how the webview may
+/// reference it (`asset://` URL, pre-encoded).
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentView {
+    pub media_type: String,
+    pub path: Option<String>,
+    pub asset_url: Option<String>,
+}
+
+/// What gets persisted in `images_json` after the bytes are saved to disk.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredAttachment {
+    pub media_type: String,
+    pub path: String,
+}
+
+/// Decodes a frontend image payload (`data:` URL prefix optional) and writes
+/// it under `$APPDATA/attachments/<session>/`, returning the `images_json`
+/// blob for `append_message`. Best-effort: `None` means "record nothing"
+/// rather than failing the turn.
+fn save_attachments(
+    state: &AppState,
+    session_id: &str,
+    images: &[ImageInput],
+) -> Option<String> {
+    use base64::Engine as _;
+    if images.is_empty() {
+        return None;
+    }
+    let dir = state.attachments_dir().join(session_id);
+    std::fs::create_dir_all(&dir).ok()?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let engine = base64::engine::general_purpose::STANDARD;
+    let mut stored = Vec::new();
+    for (i, img) in images.iter().enumerate() {
+        let raw = img.data_base64.trim();
+        let payload = raw.split_once(",").map(|(_, rest)| rest).unwrap_or(raw);
+        let bytes = engine.decode(payload).ok()?;
+        let ext = if img.media_type.contains("jpeg") {
+            "jpg"
+        } else if img.media_type.contains("gif") {
+            "gif"
+        } else if img.media_type.contains("webp") {
+            "webp"
+        } else {
+            "png"
+        };
+        let path = dir.join(format!("shot-{stamp}-{i}.{ext}"));
+        std::fs::write(&path, bytes).ok()?;
+        stored.push(StoredAttachment {
+            media_type: img.media_type.clone(),
+            path: path.to_string_lossy().into_owned(),
+        });
+    }
+    serde_json::to_string(&stored).ok()
+}
+
+/// Parses `images_json` for restore. Two shapes exist on disk: the current
+/// `[{"mediaType":…,"path":…}]` and the legacy names-only `["image/png"]`.
+fn parse_attachments(images_json: Option<&str>) -> Vec<AttachmentView> {
+    let Some(raw) = images_json else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| match item {
+                    serde_json::Value::String(media) => AttachmentView {
+                        media_type: media.clone(),
+                        path: None,
+                        asset_url: None,
+                    },
+                    other => AttachmentView {
+                        media_type: other
+                            .get("mediaType")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("image/png")
+                            .to_string(),
+                        path: other
+                            .get("path")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string),
+                        asset_url: None,
+                    },
+                })
+                .map(|mut view| {
+                    if let Some(path) = view.path.as_deref() {
+                        view.asset_url =
+                            Some(crate::imagegen::asset_url(std::path::Path::new(path)));
+                    }
+                    view
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Loads the conversation to restore: `session_id` when given (and known),
@@ -370,6 +480,7 @@ fn load_session_view(state: &AppState, session_id: Option<&str>) -> Result<Sessi
             seq: m.seq,
             role: m.role,
             content: m.content,
+            images: parse_attachments(m.images_json.as_deref()),
         })
         .collect();
     Ok(SessionView {
@@ -549,12 +660,8 @@ fn prepare_turn(state: &AppState, request: ChatRequest) -> Result<(String, ChatI
     let summary = latest.map(|c| c.summary);
     let rows = store.messages_after(&session_id, after)?;
     let history = crate::history::trim(&rows, HISTORY_BUDGET_CHARS, HISTORY_MAX_TURNS);
-    let images_json = if request.images.is_empty() {
-        None
-    } else {
-        let names: Vec<_> = request.images.iter().map(|i| i.media_type.clone()).collect();
-        Some(serde_json::to_string(&names).unwrap_or_default())
-    };
+    // Persist the screenshots next to the session so restores can show them.
+    let images_json = save_attachments(state, &session_id, &request.images);
     store.append_message(&session_id, "user", &request.question, images_json.as_deref(), None)?;
     // Cross-session recall: earlier exchanges that share terms with the question.
     let recall_terms = crate::retrieval::query_terms(&request.question);
@@ -943,6 +1050,76 @@ mod tests {
         let (session_id, input) = prepare_turn(&state, request("hi", Some("ghost"))).unwrap();
         assert_ne!(session_id, "ghost");
         assert!(input.history.is_empty());
+    }
+
+    #[test]
+    fn prepare_turn_saves_attachments_and_records_paths() {
+        let (_dir, state) = state_with_temp_store();
+        let mut req = request("解释这个公式的物理意义", None);
+        req.images.push(ImageInput {
+            media_type: "image/png".into(),
+            data_base64: "aGVsbG8=".into(), // "hello"
+        });
+        let (session_id, _) = prepare_turn(&state, req).unwrap();
+        let store = state.open_store().unwrap();
+        let rows = store.load_messages(&session_id).unwrap();
+        let images_json = rows[0]
+            .images_json
+            .as_deref()
+            .expect("user message records its attachments");
+        let saved: serde_json::Value = serde_json::from_str(images_json).unwrap();
+        let first = &saved[0];
+        assert_eq!(first["mediaType"], "image/png");
+        let path = first["path"].as_str().expect("records a file path");
+        let p = std::path::Path::new(path);
+        assert!(p.is_file(), "attachment saved under {path}");
+        assert!(path.contains("attachments"), "under the attachments dir");
+        // the bytes round-trip: base64 "aGVsbG8=" decodes to "hello"
+        let bytes = std::fs::read(p).unwrap();
+        assert_eq!(bytes, b"hello");
+    }
+
+    #[test]
+    fn load_session_view_returns_saved_attachments_with_asset_urls() {
+        let (_dir, state) = state_with_temp_store();
+        let mut req = request("看图", None);
+        req.images.push(ImageInput {
+            media_type: "image/png".into(),
+            data_base64: "aGVsbG8=".into(),
+        });
+        let (session_id, _) = prepare_turn(&state, req).unwrap();
+        let view = load_session_view(&state, Some(&session_id)).unwrap();
+        let m = &view.messages[0];
+        assert_eq!(m.images.len(), 1);
+        assert_eq!(m.images[0].media_type, "image/png");
+        let path = m.images[0].path.as_deref().expect("path survives restore");
+        assert!(std::path::Path::new(path).is_file());
+        let url = m.images[0]
+            .asset_url
+            .as_deref()
+            .expect("asset url for the <img>");
+        assert!(url.starts_with("asset://localhost/"), "got: {url}");
+    }
+
+    #[test]
+    fn load_session_view_maps_legacy_media_type_lists() {
+        // Rows written before persistence stored `["image/png"]` names only.
+        let (_dir, state) = state_with_temp_store();
+        let (session_id, _) = prepare_turn(&state, request("q", None)).unwrap();
+        let mut store = state.open_store().unwrap();
+        store
+            .append_message(&session_id, "user", "旧消息", Some(r#"["image/png"]"#), None)
+            .unwrap();
+        let view = load_session_view(&state, Some(&session_id)).unwrap();
+        let m = view
+            .messages
+            .iter()
+            .find(|m| m.content == "旧消息")
+            .expect("legacy row restored");
+        assert_eq!(m.images.len(), 1);
+        assert_eq!(m.images[0].media_type, "image/png");
+        assert!(m.images[0].path.is_none());
+        assert!(m.images[0].asset_url.is_none());
     }
 
     #[test]

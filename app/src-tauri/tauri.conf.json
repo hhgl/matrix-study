@@ -23,7 +23,8 @@
         "enable": true,
         "scope": [
           "$VIDEO/**",
-      "$APPDATA/generated/**"
+      "$APPDATA/generated/**",
+          "$APPDATA/attachments/**"
         ]
       }
     }
