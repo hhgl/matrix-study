@@ -653,6 +653,9 @@ pub struct SeasonEpisode {
     pub bvid: String,
     pub title: String,
     pub duration_sec: u64,
+    /// Upload time. The 合集 API lists episodes in the UP's panel order,
+    /// which is not the content order — sorting by this recovers it.
+    pub pubdate: i64,
 }
 
 /// A 合集 the video belongs to. Its episode list is the download plan.
@@ -712,16 +715,25 @@ fn parse_season(data: &serde_json::Value) -> Option<SeasonInfo> {
                 .or_else(|| ep.get("duration"))
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0);
+            let pubdate = ep
+                .pointer("/arc/pubdate")
+                .or_else(|| ep.get("pubdate"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(i64::MAX);
             episodes.push(SeasonEpisode {
                 bvid: bvid.to_string(),
                 title,
                 duration_sec,
+                pubdate,
             });
         }
     }
     if episodes.is_empty() {
         return None;
     }
+    // The panel order is not the content order (e.g. 数学物理方法PowerPack
+    // lists 2,1,0,3,…): upload time is the reliable content sequence.
+    episodes.sort_by_key(|ep| ep.pubdate);
     Some(SeasonInfo {
         id: season.get("id").and_then(|v| v.as_u64()).unwrap_or(0),
         title: season
@@ -1042,9 +1054,9 @@ mod tests {
                     "sections": [
                         {"episodes": [
                             {"bvid": "BV1CtKQ6qE1G", "title": "1-复数入门",
-                             "arc": {"duration": 731}},
+                             "arc": {"duration": 731, "pubdate": 1782728127}},
                             {"bvid": "BV1QyMt6sEzV", "title": "3-傅立叶级数",
-                             "duration": 1024}
+                             "duration": 1024, "pubdate": 1783399531}
                         ]},
                         {"episodes": [
                             {"title": "no bvid here"}
@@ -1062,6 +1074,57 @@ mod tests {
         assert_eq!(season.episodes[0].duration_sec, 731);
         // duration may sit directly on the episode, not only in arc
         assert_eq!(season.episodes[1].duration_sec, 1024);
+    }
+
+    #[test]
+    fn season_episodes_sort_by_pubdate_not_panel_order() {
+        // Regression: 数学物理方法PowerPack's panel lists 2,1,0,3,4,… — the
+        // content order is the upload order.
+        let view = parse_view(&json!({
+            "code": 0,
+            "data": {
+                "aid": 11, "desc": "d", "pages": [{"page": 1, "part": "p"}],
+                "ugc_season": {
+                    "id": 1, "title": "课程",
+                    "sections": [
+                        {"episodes": [
+                            {"bvid": "BV2", "title": "2-希尔伯特空间", "arc": {"pubdate": 1782811242}},
+                            {"bvid": "BV1", "title": "1-复数入门", "arc": {"pubdate": 1782728127}},
+                            {"bvid": "BV0", "title": "0-介绍", "arc": {"pubdate": 1782726752}},
+                            {"bvid": "BV3", "title": "3-傅立叶级数", "arc": {"pubdate": 1783399531}}
+                        ]}
+                    ]
+                }
+            }
+        }).to_string()).expect("parses");
+        let season = view.season.expect("season");
+        let order: Vec<&str> = season
+            .episodes
+            .iter()
+            .map(|ep| ep.bvid.as_str())
+            .collect();
+        assert_eq!(order, ["BV0", "BV1", "BV2", "BV3"]);
+        // episodes without a pubdate sort last, never panic the plan
+        let view = parse_view(&json!({
+            "code": 0,
+            "data": {
+                "aid": 11, "desc": "d", "pages": [{"page": 1, "part": "p"}],
+                "ugc_season": {
+                    "id": 1, "title": "课程",
+                    "sections": [{"episodes": [
+                        {"bvid": "BVA", "title": "a"},
+                        {"bvid": "BVB", "title": "b", "arc": {"pubdate": 100}}
+                    ]}]
+                }
+            }
+        }).to_string()).expect("parses");
+        let season = view.season.expect("season");
+        let order: Vec<&str> = season
+            .episodes
+            .iter()
+            .map(|ep| ep.bvid.as_str())
+            .collect();
+        assert_eq!(order, ["BVB", "BVA"]);
     }
 
     #[test]
