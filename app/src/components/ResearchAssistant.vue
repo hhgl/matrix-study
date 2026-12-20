@@ -146,6 +146,13 @@ watch(activeGroupId, (groupId) => {
   if (conversation && conversation.groupId && conversation.groupId !== groupId) {
     switchTo();
   }
+  // Scope the checklist to the open library: selections belonging to other
+  // libraries must not linger invisibly (NotebookLM-style per-notebook scope).
+  const group = props.paperGroups?.find(({ id }) => id === groupId);
+  if (group) {
+    const ids = new Set(group.paperIds);
+    sourceIds.value = sourceIds.value.filter(id => ids.has(id));
+  }
 });
 const notebooks = ref<PaperNotebook[]>([]);
 const studioOpen = ref(true);
@@ -679,7 +686,7 @@ function sendSuggestion(questionText: string) {
         <label class="source-all" data-role="source-all">
           <input type="checkbox" :checked="sourceIds.length > 0
             && libraryDocs.every(item => sourceIds.includes(item.id))"
-            :disabled="busy || sourceIds.length >= 8 && libraryDocs.some(item => !sourceIds.includes(item.id))"
+            :disabled="busy"
             @change="toggleAllSources" /> 全选
         </label>
       </div>
@@ -688,7 +695,7 @@ function sendSuggestion(questionText: string) {
           <label :title="item.title">
             <input type="checkbox" :checked="sourceIds.includes(item.id)"
               :data-source-check="item.id"
-              :disabled="busy || sourceIds.length >= 8 && !sourceIds.includes(item.id)"
+              :disabled="busy"
               @change="toggleSource(item.id)" />
             <span class="source-glyph" aria-hidden="true">{{ item.kind === "spec" ? "📘" : "📄" }}</span>
             <span class="source-name">{{ item.title }}</span>
@@ -904,7 +911,6 @@ function sendSuggestion(questionText: string) {
             <p v-if="!matching.length">没有匹配的已导入文献。</p>
             <label v-for="item in matching" :key="item.id">
               <input type="checkbox" :checked="sourceIds.includes(item.id)"
-                :disabled="sourceIds.length >= 8 && !sourceIds.includes(item.id)"
                 @change="selectSource(item.id)" /> {{ item.title }}
             </label>
           </section>

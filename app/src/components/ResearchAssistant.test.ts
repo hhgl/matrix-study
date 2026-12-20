@@ -307,6 +307,60 @@ describe("ResearchAssistant skills", () => {
     w.unmount();
   });
 
+  it("drops foreign selections when the open library changes", async () => {
+    const many = Array.from({ length: 10 }, (_, i) => ({
+      ...PAPER,
+      id: `a${i}`,
+      title: `甲库文献${i}`,
+      path: `/p/a${i}`,
+      dataDir: `/p/a${i}/data`,
+    }));
+    const g2Docs = [
+      { ...PAPER, id: "x", title: "共用文献", path: "/p/x", dataDir: "/p/x/data" },
+      { ...PAPER, id: "y", title: "乙库文献", path: "/p/y", dataDir: "/p/y/data" },
+    ];
+    const w = mountAssistant(
+      [
+        { id: "g1", name: "甲库", paperIds: many.map(({ id }) => id).concat("x") },
+        { id: "g2", name: "乙库", paperIds: ["x", "y"] },
+      ],
+      [...many, ...g2Docs],
+    );
+    await flushPromises();
+    // fill the scope from 甲库 (10 selected ≥ the old 8-cap)
+    for (const { id } of many) await w.find(`[data-source-check="${id}"]`).setValue(true);
+    // switch to 乙库: foreign ids must leave the scope, nothing stays disabled
+    await w.get('[data-role="library-select"]').setValue("g2");
+    await flushPromises();
+    const x = w.get('[data-source-check="x"]');
+    expect((x.element as HTMLInputElement).disabled).toBe(false);
+    // the shared paper keeps its selection, 甲库-only ones are gone
+    expect((x.element as HTMLInputElement).checked).toBe(false);
+    await w.find('[data-source-check="y"]').setValue(true);
+    expect((w.get('[data-source-check="y"]').element as HTMLInputElement).checked).toBe(true);
+    w.unmount();
+  });
+
+  it("does not cap source selection at eight", async () => {
+    const nine = Array.from({ length: 9 }, (_, i) => ({
+      ...PAPER,
+      id: `n${i}`,
+      title: `文献${i}`,
+      path: `/p/n${i}`,
+      dataDir: `/p/n${i}/data`,
+    }));
+    const w = mountAssistant([{ id: "g1", name: "库", paperIds: nine.map(({ id }) => id) }], nine);
+    await flushPromises();
+    for (const { id } of nine) await w.find(`[data-source-check="${id}"]`).setValue(true);
+    // unchecking one must not lock it against re-checking (old 8-cap did)
+    await w.find('[data-source-check="n3"]').setValue(false);
+    const box = w.get('[data-source-check="n3"]');
+    expect((box.element as HTMLInputElement).disabled).toBe(false);
+    await box.setValue(true);
+    expect((box.element as HTMLInputElement).checked).toBe(true);
+    w.unmount();
+  });
+
   it("sends model-suggested questions under the answer immediately", async () => {
     loadHistoryMock.mockResolvedValue([CONVERSATION]);
     const w = mountAssistant();
