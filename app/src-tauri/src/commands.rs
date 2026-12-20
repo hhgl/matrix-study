@@ -1401,6 +1401,25 @@ pub async fn probe_bilibili(url: String) -> Result<crate::bilibili::Preview, Str
                 .await
                 .unwrap_or_default();
             crate::bilibili::merge_web_info(&mut preview, &view, &comments);
+            // A 合集 dwarfs the single video: preview (and later import) is
+            // really about the whole season, not the one BV pasted.
+            if let Some(season) = view.season.filter(|s| s.episodes.len() > 1) {
+                if !season.title.is_empty() {
+                    preview.title = season.title.clone();
+                }
+                preview.episodes = season
+                    .episodes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, ep)| crate::bilibili::PreviewEpisode {
+                        index: i + 1,
+                        title: ep.title.clone(),
+                        duration_sec: ep.duration_sec as f64,
+                    })
+                    .collect();
+                preview.series = true;
+                preview.season = Some(season);
+            }
         }
     }
     Ok(preview)
@@ -1445,9 +1464,24 @@ pub async fn import_bilibili(
         .await
         .map_err(|e| format!("解析任务失败：{e}"))??;
 
+    // A 合集 download plan overrides the single-video preview.
+    let season = match crate::bilibili::bvid_of(&url) {
+        Some(bvid) => crate::bilibili::fetch_view(&bvid)
+            .await
+            .ok()
+            .and_then(|view| view.season)
+            .filter(|s| s.episodes.len() > 1),
+        None => None,
+    };
     let target_title = title
         .filter(|t| !t.trim().is_empty())
-        .unwrap_or_else(|| preview.title.clone());
+        .unwrap_or_else(|| {
+            season
+                .as_ref()
+                .map(|s| s.title.clone())
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| preview.title.clone())
+        });
     let base = base_dir
         .filter(|d| !d.trim().is_empty())
         .map(std::path::PathBuf::from);
@@ -1459,17 +1493,49 @@ pub async fn import_bilibili(
     let download_app = app.clone();
     let download_url = url.clone();
     let download_dir = dir.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::bilibili::download(&download_url, &download_dir, playlist, &cancel, |percent| {
-            let _ = download_app.emit(
-                "bilibili-progress",
-                BilibiliProgress {
-                    stage: "download".to_string(),
-                    percent,
-                    detail: String::new(),
-                },
-            );
-        })
+    let download_season = season.clone();
+    tauri::async_runtime::spawn_blocking(move || match download_season {
+        // 合集: episodes are separate BVs — download them one by one with
+        // zero-padded names so the scanned course keeps the season's order.
+        Some(season) => {
+            let total = season.episodes.len();
+            for (i, ep) in season.episodes.iter().enumerate() {
+                let episode_url = format!("https://www.bilibili.com/video/{}", ep.bvid);
+                crate::bilibili::download_indexed(
+                    &episode_url,
+                    &download_dir,
+                    i + 1,
+                    &cancel,
+                    |percent| {
+                        let _ = download_app.emit(
+                            "bilibili-progress",
+                            BilibiliProgress {
+                                stage: "download".to_string(),
+                                percent: (i as f64 + percent / 100.0) / total as f64 * 100.0,
+                                detail: format!("第 {}/{} 集：{}", i + 1, total, ep.title),
+                            },
+                        );
+                    },
+                )?;
+            }
+            Ok::<(), String>(())
+        }
+        None => crate::bilibili::download(
+            &download_url,
+            &download_dir,
+            playlist,
+            &cancel,
+            |percent| {
+                let _ = download_app.emit(
+                    "bilibili-progress",
+                    BilibiliProgress {
+                        stage: "download".to_string(),
+                        percent,
+                        detail: String::new(),
+                    },
+                );
+            },
+        ),
     })
     .await
     .map_err(|e| format!("下载任务失败：{e}"))??;

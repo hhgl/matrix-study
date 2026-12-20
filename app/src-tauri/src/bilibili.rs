@@ -42,6 +42,10 @@ pub struct Preview {
     /// True when the link points at a multi-part series.
     #[serde(default)]
     pub series: bool,
+    /// Set when the video belongs to a 合集 with more than one episode:
+    /// importing it downloads every episode of the season.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season: Option<SeasonInfo>,
 }
 
 /// Parses `yt-dlp -J` output. A single video has no `entries`; a multi-part
@@ -103,7 +107,9 @@ pub fn parse_preview(json: &str) -> Result<Preview, String> {
         comments_scanned: 0,
         series: series_flag,
         description,
-    })
+   
+            season: None,
+        })
 }
 
 /// Picks the description lines that name a textbook / lecture notes.
@@ -567,6 +573,55 @@ pub async fn fetch_thumb_data_url(client: &reqwest::Client, url: &str) -> Result
 ///
 /// `--no-playlist` must only be used for single videos: keeping it on a
 /// multi-part series makes yt-dlp stop after the first part.
+/// yt-dlp arguments for one episode of a 合集: the zero-padded index keeps
+/// `courses::scan`'s filename sort in episode order.
+pub fn indexed_args(dir: &Path, index: usize) -> Vec<String> {
+    let mut args = download_args(dir, false);
+    let at = args.iter().position(|a| a == "-o").expect("output flag");
+    args[at + 1] = format!("{}/p{index:02} - %(title)s.%(ext)s", dir.display());
+    args
+}
+
+/// The actual yt-dlp run, shared by whole-video and per-episode downloads.
+fn run_download(
+    args: Vec<String>,
+    url: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+    mut on_progress: impl FnMut(f64),
+) -> Result<(), String> {
+    let mut child = Command::new(YTDLP)
+        .args(args)
+        .arg(url)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("需要先安装 yt-dlp（brew install yt-dlp）：{e}"))?;
+
+    if let Some(stdout) = child.stdout.take() {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines().map_while(Result::ok) {
+            if let Some(percent) = parse_progress(&line) {
+                on_progress(percent);
+            }
+            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                let _ = child.kill();
+                return Err("已取消".to_string());
+            }
+        }
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("等待 yt-dlp 失败：{e}"))?;
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "下载失败：{}",
+            err.trim().chars().take(400).collect::<String>()
+        ));
+    }
+    Ok(())
+}
+
 pub fn download_args(dir: &Path, playlist: bool) -> Vec<String> {
     let mut args: Vec<String> = vec![
         "-f".into(),
@@ -590,13 +645,34 @@ pub fn download_args(dir: &Path, playlist: bool) -> Vec<String> {
     args
 }
 
+/// One episode of a 合集 (`ugc_season`): a separate BV the importer must
+/// download on its own — the season is not a multi-P playlist.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeasonEpisode {
+    pub bvid: String,
+    pub title: String,
+    pub duration_sec: u64,
+}
+
+/// A 合集 the video belongs to. Its episode list is the download plan.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeasonInfo {
+    pub id: u64,
+    pub title: String,
+    pub episodes: Vec<SeasonEpisode>,
+}
+
 /// What the Bilibili web API tells us about a video: its numeric id (needed for
 /// the comment endpoint), the full description and the parts of a multi-P video.
+/// `season` is set when the video belongs to a 合集.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VideoView {
     pub aid: u64,
     pub description: String,
     pub pages: Vec<PreviewEpisode>,
+    pub season: Option<SeasonInfo>,
 }
 
 /// Extracts the `BV…` id from any Bilibili URL.
@@ -607,6 +683,55 @@ pub fn bvid_of(url: &str) -> Option<String> {
         .take_while(|c| c.is_ascii_alphanumeric())
         .collect();
     (id.len() >= 12).then_some(id)
+}
+
+/// Reads `data.ugc_season` (the 合集 a video belongs to) into the download
+/// plan. `None` when the video has no season or the season lists no BVs.
+fn parse_season(data: &serde_json::Value) -> Option<SeasonInfo> {
+    let season = data.get("ugc_season")?;
+    let mut episodes = Vec::new();
+    for section in season
+        .get("sections")
+        .and_then(|v| v.as_array())
+        .map(|v| v.as_slice())
+        .unwrap_or_default()
+    {
+        for ep in section
+            .get("episodes")
+            .and_then(|v| v.as_array())
+            .map(|v| v.as_slice())
+            .unwrap_or_default()
+        {
+            let bvid = ep.get("bvid").and_then(|v| v.as_str()).unwrap_or("");
+            if bvid.is_empty() {
+                continue;
+            }
+            let title = plain_title(ep.get("title").and_then(|v| v.as_str()).unwrap_or(""));
+            let duration_sec = ep
+                .pointer("/arc/duration")
+                .or_else(|| ep.get("duration"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            episodes.push(SeasonEpisode {
+                bvid: bvid.to_string(),
+                title,
+                duration_sec,
+            });
+        }
+    }
+    if episodes.is_empty() {
+        return None;
+    }
+    Some(SeasonInfo {
+        id: season.get("id").and_then(|v| v.as_u64()).unwrap_or(0),
+        title: season
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string(),
+        episodes,
+    })
 }
 
 /// Parses `x/web-interface/view` into the parts the importer needs.
@@ -622,6 +747,7 @@ pub fn parse_view(json: &str) -> Result<VideoView, String> {
     }
     let data = value.get("data").ok_or("B 站接口没有返回视频信息")?;
     let aid = data.get("aid").and_then(|v| v.as_u64()).unwrap_or(0);
+    let season = parse_season(data);
     let description = data
         .get("desc")
         .and_then(|v| v.as_str())
@@ -659,6 +785,7 @@ pub fn parse_view(json: &str) -> Result<VideoView, String> {
         aid,
         description,
         pages,
+        season,
     })
 }
 
@@ -790,43 +917,28 @@ pub fn download(
     dir: &Path,
     playlist: bool,
     cancel: &std::sync::atomic::AtomicBool,
-    mut on_progress: impl FnMut(f64),
+    on_progress: impl FnMut(f64),
 ) -> Result<(), String> {
     if cancel.load(std::sync::atomic::Ordering::SeqCst) {
         return Err("已取消".to_string());
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("无法创建目录 {}：{e}", dir.display()))?;
-    let mut child = Command::new(YTDLP)
-        .args(download_args(dir, playlist))
-        .arg(url)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("需要先安装 yt-dlp（brew install yt-dlp）：{e}"))?;
+    run_download(download_args(dir, playlist), url, cancel, on_progress)
+}
 
-    if let Some(stdout) = child.stdout.take() {
-        let reader = BufReader::new(stdout);
-        for line in reader.lines().map_while(Result::ok) {
-            if let Some(percent) = parse_progress(&line) {
-                on_progress(percent);
-            }
-            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
-                let _ = child.kill();
-                return Err("已取消".to_string());
-            }
-        }
+/// Downloads one episode of a 合集 into `dir` as `pNN - title.ext`.
+pub fn download_indexed(
+    url: &str,
+    dir: &Path,
+    index: usize,
+    cancel: &std::sync::atomic::AtomicBool,
+    on_progress: impl FnMut(f64),
+) -> Result<(), String> {
+    if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err("已取消".to_string());
     }
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("等待 yt-dlp 失败：{e}"))?;
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "下载失败：{}",
-            err.trim().chars().take(400).collect::<String>()
-        ));
-    }
-    Ok(())
+    std::fs::create_dir_all(dir).map_err(|e| format!("无法创建目录 {}：{e}", dir.display()))?;
+    run_download(indexed_args(dir, index), url, cancel, on_progress)
 }
 
 /// Chooses the download folder: `<base>/<sanitized title>`.
@@ -915,6 +1027,58 @@ mod tests {
     fn search_titles_lose_the_keyword_marks() {
         assert_eq!(plain_title("《<em class=\"keyword\">线性代数</em>》4小时速成课"), "《线性代数》4小时速成课");
         assert_eq!(plain_title("a <b>x</b>   b"), "a x b");
+    }
+
+    #[test]
+    fn parse_view_reads_ugc_season_episodes() {
+        // 合集 videos are separate BVs under one season; the view API carries
+        // them in data.ugc_season.sections[].episodes[].
+        let view = parse_view(&json!({
+            "code": 0,
+            "data": {
+                "aid": 11, "desc": "合集介绍", "pages": [{"page": 1, "part": "p", "duration": 60}],
+                "ugc_season": {
+                    "id": 8493166, "title": "数学物理方法PowerPack",
+                    "sections": [
+                        {"episodes": [
+                            {"bvid": "BV1CtKQ6qE1G", "title": "1-复数入门",
+                             "arc": {"duration": 731}},
+                            {"bvid": "BV1QyMt6sEzV", "title": "3-傅立叶级数",
+                             "duration": 1024}
+                        ]},
+                        {"episodes": [
+                            {"title": "no bvid here"}
+                        ]}
+                    ]
+                }
+            }
+        }).to_string()).expect("parses");
+        let season = view.season.expect("season detected");
+        assert_eq!(season.id, 8493166);
+        assert_eq!(season.title, "数学物理方法PowerPack");
+        assert_eq!(season.episodes.len(), 2);
+        assert_eq!(season.episodes[0].bvid, "BV1CtKQ6qE1G");
+        assert_eq!(season.episodes[0].title, "1-复数入门");
+        assert_eq!(season.episodes[0].duration_sec, 731);
+        // duration may sit directly on the episode, not only in arc
+        assert_eq!(season.episodes[1].duration_sec, 1024);
+    }
+
+    #[test]
+    fn parse_view_without_season_has_none() {
+        let view = parse_view(&json!({
+            "code": 0,
+            "data": {"aid": 1, "desc": "d", "pages": [{"page": 1, "part": "p"}]}
+        }).to_string()).expect("parses");
+        assert!(view.season.is_none());
+    }
+
+    #[test]
+    fn indexed_download_args_name_files_in_episode_order() {
+        let dir = Path::new("/tmp/course");
+        let args = indexed_args(dir, 3);
+        let at = args.iter().position(|a| a == "-o").expect("output flag");
+        assert_eq!(args[at + 1], "/tmp/course/p03 - %(title)s.%(ext)s");
     }
 
     #[test]
@@ -1138,10 +1302,13 @@ mod tests {
             access_codes: Vec::new(),
             comments_scanned: 0,
             series: false,
+       
+            season: None,
         };
         let view = VideoView {
             aid: 1,
             description: "课程简介".to_string(),
+            season: None,
             pages: (1..=10)
                 .map(|n| PreviewEpisode { index: n, title: format!("part {n}"), duration_sec: 3600.0 })
                 .collect(),

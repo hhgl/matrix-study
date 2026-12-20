@@ -150,6 +150,12 @@ export interface BilibiliPreview {
   commentsScanned: number;
   /** True when the link points at a multi-part series. */
   series: boolean;
+  /** 合集 the video belongs to; importing brings in every episode. */
+  season?: {
+    id: number;
+    title: string;
+    episodes: { bvid: string; title: string; durationSec: number }[];
+  } | null;
 }
 
 /** One row of a B 站 keyword search (the 「探索」page's Bilibili tab). */
