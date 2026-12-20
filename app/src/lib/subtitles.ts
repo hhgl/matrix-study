@@ -41,8 +41,8 @@ export function lineAt(lines: SubtitleLine[], time: number): SubtitleLine | null
  * The video is `object-fit: contain`, so with a stage of stageW x stageH it
  * renders at `min(stageH, stageW / aspect)`. Whatever vertical space is left
  * over is letterbox — the subtitle row may use that without shrinking the
- * picture. When there is no letterbox it takes a modest slice instead, and the
- * video gives up that height (still never overlapped).
+ * picture. When there is no letterbox the picture is height-bound, so every
+ * row pixel costs video: the row stays a small ~3-line slice instead.
  */
 export function subtitleRowHeight(
   stageW: number,
@@ -55,7 +55,7 @@ export function subtitleRowHeight(
   const minRow = 96;
   const maxRow = Math.min(340, stageH * 0.45);
   if (letterbox >= minRow) return Math.round(Math.min(letterbox, maxRow));
-  return Math.round(Math.min(150, maxRow));
+  return Math.round(Math.min(minRow, maxRow));
 }
 
 /** Fraction of the stage the subtitles may occupy (used by the panel layout). */

@@ -46,9 +46,12 @@ describe("subtitleRowHeight", () => {
     expect(subtitleRowHeight(800, 600, 16 / 9)).toBe(150);
   });
 
-  it("takes only a slice when the picture already fills the height", () => {
-    // 800x400 stage, 16:9 video -> width-bound 450 > 400, so picture fills
-    expect(subtitleRowHeight(800, 400, 16 / 9)).toBe(150);
+  it("takes only a ~3-line slice when the picture is height-bound", () => {
+    // 800x400 stage, 16:9 video -> width-bound 450 > 400, so every row pixel
+    // costs video; keep the slice small (~3 lines) so the picture stays big.
+    expect(subtitleRowHeight(800, 400, 16 / 9)).toBe(96);
+    // Tiny stage: the slice still yields to the 45% cap.
+    expect(subtitleRowHeight(300, 200, 16 / 9)).toBe(90);
   });
 
   it("never exceeds the cap on very tall stages", () => {
