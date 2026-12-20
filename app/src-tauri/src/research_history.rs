@@ -59,6 +59,10 @@ pub(crate) struct Turn {
     /// Wall-clock creation time in milliseconds (0 for legacy turns).
     #[serde(default)]
     pub(crate) created_at: u64,
+    /// Post-answer follow-up questions (best-effort model guess at what the
+    /// reader wants next); empty on failure/interrupt or when generation errs.
+    #[serde(default)]
+    pub(crate) suggested_questions: Vec<String>,
     #[serde(flatten)]
     pub(crate) answer: ResearchAnswer,
 }
@@ -213,6 +217,64 @@ fn empty_answer() -> ResearchAnswer {
     }
 }
 
+/// NotebookLM 式推荐问题：回答完成后基于问题+回答节选推测 3 个后续问题。
+/// 一次小模型调用（400 tokens 上限），任何错误都返回空列表——推荐问题
+/// 永不阻塞或拖垮本轮回答本身。
+async fn suggest_questions(
+    state: &AppState,
+    request: &ResearchRequest,
+    answer_text: &str,
+) -> Vec<String> {
+    let Ok(endpoint) = state.chat_endpoint() else {
+        return Vec::new();
+    };
+    let excerpt: String = answer_text.chars().take(1500).collect();
+    let prompt = format!(
+        "用户刚在文献问答里得到如下回答。\n用户的问题：{}\n回答（节选）：\n{}\n\n\
+请推测读者接下来最想深入的 3 个问题。每行一个、以「- 」开头；\
+问题要具体、能直接追问本轮文献的内容，不要重复用户已问过的问题，不要提「文献之外/资料之外」。\
+只输出这 3 行。",
+        request.question, excerpt
+    );
+    let Ok(raw) = crate::llm::complete(
+        &endpoint,
+        "你是文献阅读助手的提问生成器：只输出要求格式的推荐问题，不解释、不加前缀。",
+        &prompt,
+        400,
+    )
+    .await
+    else {
+        return Vec::new();
+    };
+    parse_suggestions(&raw)
+}
+
+/// Parses the `- 问题` / `1. 问题` line list; keeps plausible questions only.
+fn parse_suggestions(raw: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let mut line = line.trim().trim_start_matches(['-', '*', '•']).trim();
+        // Strip a leading "1." / "2、" / "3)" numbering when present.
+        let digits = line.chars().take_while(|c| c.is_ascii_digit()).count();
+        if digits > 0 {
+            if let Some(stripped) = line[digits..].strip_prefix(['.', '、', ')']) {
+                line = stripped.trim();
+            }
+        }
+        let chars = line.chars().count();
+        if chars < 6 || chars > 80 {
+            continue;
+        }
+        if !out.iter().any(|seen| seen == line) {
+            out.push(line.to_string());
+        }
+        if out.len() == 3 {
+            break;
+        }
+    }
+    out
+}
+
 /// The placeholder persisted before any model call, so a crash mid-run leaves
 /// a visible `running` turn (demoted to `interrupted` on next load).
 fn running_turn(request: &ResearchRequest) -> Turn {
@@ -227,6 +289,7 @@ fn running_turn(request: &ResearchRequest) -> Turn {
         status: STATUS_RUNNING.into(),
         error: String::new(),
         created_at: now_millis(),
+        suggested_questions: Vec::new(),
         answer: empty_answer(),
     }
 }
@@ -474,7 +537,7 @@ pub(crate) async fn run_turn(
             .map_err(|message| (message, context_steps.clone()))
         };
 
-    let (status, error, answer, steps) = match result {
+    let (status, error, answer, steps, suggested_questions) = match result {
         Ok((mut answer, mut steps)) => {
             let mut all = context_steps.clone();
             all.append(&mut steps);
@@ -501,16 +564,19 @@ pub(crate) async fn run_turn(
                     all.push(step);
                 }
             }
-            (STATUS_COMPLETED, String::new(), answer, all)
+            // NotebookLM 式推荐问题：回答完成后基于问答推测 3 个后续问题。
+            // 纯 best-effort，生成失败不影响本轮回答。
+            let suggested = suggest_questions(state, request, &answer.text).await;
+            (STATUS_COMPLETED, String::new(), answer, all, suggested)
         }
         Err((message, failure_steps)) => {
             let mut all = context_steps.clone();
             all.extend(failure_steps);
             if message.trim() == CANCELLED_MESSAGE || message.trim().starts_with(CANCELLED_MESSAGE)
             {
-                (STATUS_INTERRUPTED, CANCELLED_MESSAGE.into(), empty_answer(), all)
+                (STATUS_INTERRUPTED, CANCELLED_MESSAGE.into(), empty_answer(), all, Vec::new())
             } else {
-                (STATUS_FAILED, message, empty_answer(), all)
+                (STATUS_FAILED, message, empty_answer(), all, Vec::new())
             }
         }
     };
@@ -527,6 +593,7 @@ pub(crate) async fn run_turn(
         error,
         // 0 = inherit the placeholder's creation time (the moment the user asked).
         created_at: 0,
+        suggested_questions,
         answer,
     };
     upsert_turn(state.open_store()?.conn_mut(), request, turn)
@@ -596,6 +663,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn parse_suggestions_strips_markers_numbers_and_dedupes() {
+        let raw = "- 为什么选择X而不是Y方案？\n1. Z 算法的复杂度是多少？\n\
+                   2、这个方法的局限性在哪里？\n- 为什么选择X而不是Y方案？\n太短";
+        let out = parse_suggestions(raw);
+        assert_eq!(
+            out,
+            vec![
+                "为什么选择X而不是Y方案？".to_string(),
+                "Z 算法的复杂度是多少？".to_string(),
+                "这个方法的局限性在哪里？".to_string(),
+            ]
+        );
+    }
+
     fn answer(text: &str) -> ResearchAnswer {
         ResearchAnswer {
             text: text.into(),
@@ -646,6 +728,7 @@ mod tests {
                     status: STATUS_COMPLETED.into(),
                     error: String::new(),
                     created_at: 1_700_000_000_000,
+                    suggested_questions: Vec::new(),
                     answer: answer(text),
                 },
             )
@@ -708,6 +791,7 @@ mod tests {
                 status: STATUS_COMPLETED.into(),
                 error: String::new(),
                 created_at: 0, // 模拟 run_turn 的最终轮次：继承占位时间
+                suggested_questions: Vec::new(),
                 answer: answer("完成"),
             },
         )
@@ -762,6 +846,7 @@ mod tests {
                 status: STATUS_FAILED.into(),
                 error: "模型未返回内容，请重试。".into(),
                 created_at: 1_700_000_000_000,
+                suggested_questions: Vec::new(),
                 answer: empty_answer(),
             },
         )
@@ -780,6 +865,7 @@ mod tests {
                 status: STATUS_COMPLETED.into(),
                 error: String::new(),
                 created_at: 1_700_000_000_000,
+                suggested_questions: Vec::new(),
                 answer: answer("重跑成功"),
             },
         )

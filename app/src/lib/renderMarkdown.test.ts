@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { renderMarkdown, renderMathText , hideImageMarkers } from "./renderMarkdown";
+import { renderMarkdown, renderMathText , hideImageMarkers, stripCitationMarkers } from "./renderMarkdown";
 
 // Markdown rendering shared by the chat panel. The chat panel renders only
 // (a) the user's question — always shown verbatim — and (b) the assistant's
@@ -127,5 +127,18 @@ describe("hideImageMarkers (paper chat image protocol)", () => {
 
   it("keeps normal text untouched", () => {
     expect(hideImageMarkers("纯文本 $x^2$")).toBe("纯文本 $x^2$");
+  });
+});
+
+describe("stripCitationMarkers", () => {
+  it("strips single and list markers with surrounding whitespace", () => {
+    expect(stripCitationMarkers("结论如下 [S1]。")).toBe("结论如下。");
+    expect(stripCitationMarkers("结果 [S1][S2] 双标")).toBe("结果 双标");
+    expect(stripCitationMarkers("对比 [S1, S2] 与 [S3、S4]")).toBe("对比 与");
+    expect(stripCitationMarkers("依据 [S2 §V-C p.6] 和 [S1 §4.2 p.10]。")).toBe("依据 和。");
+  });
+  it("keeps math delimiters and plain brackets intact", () => {
+    expect(stripCitationMarkers("块公式 \\[E=mc^2\\] 结束")).toBe("块公式 \\[E=mc^2\\] 结束");
+    expect(stripCitationMarkers("普通 [笔记] 保留")).toBe("普通 [笔记] 保留");
   });
 });

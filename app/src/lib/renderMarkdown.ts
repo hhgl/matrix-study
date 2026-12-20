@@ -96,3 +96,13 @@ function escapeHtml(text: string): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 }
+
+/**
+ * 研究助手展示层剥掉 [S1] / [S1, S2] / [S2 §V-C p.6] 式来源标注：引用折叠卡已从回答下方
+ * 移除，这些标记没有可见锚点，只剩阅读噪音。仅在渲染/复制前使用——
+ * 持久化的 turn.text 保留原标注，溯源能力不受影响。
+ * 数学定界符 \[...\] 以反斜杠开头，不会被此匹配误伤。
+ */
+export function stripCitationMarkers(src: string): string {
+  return src.replace(/\s*\[S\d+[^\[\]]*\]/g, "");
+}

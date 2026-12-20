@@ -62,6 +62,7 @@ const CONVERSATION: ResearchConversation = {
         { kind: "tool", name: "read_section", input: "S1 §2", summary: "已读第 2 节" },
       ],
       text: "论文采用滑动窗口注意力 [S1]。",
+      suggestedQuestions: ["滑动窗口相比全局注意力省了多少显存？", "这个方法在长文档任务上效果如何？", "还有哪些模型用了同样的机制？"],
       citations: [
         { label: "S1", sourceId: "paper-demo", title: "Mistral 7B", page: 2, section: "2", excerpt: "Sliding window attention." },
       ],
@@ -224,7 +225,7 @@ describe("ResearchAssistant skills", () => {
     await openConversation(w);
     expect(w.get(".turn-time").text()).toContain("今天 ·");
     await w.get('[data-action="copy-answer"]').trigger("click");
-    expect(writeText).toHaveBeenCalledWith("论文采用滑动窗口注意力 [S1]。");
+    expect(writeText).toHaveBeenCalledWith("论文采用滑动窗口注意力。");
     expect(w.get('[data-action="copy-answer"]').text()).toBe("已复制");
     const up = w.get('[data-action="feedback-up"]');
     await up.trigger("click");
@@ -258,22 +259,36 @@ describe("ResearchAssistant skills", () => {
     w.unmount();
   });
 
-  it("sends follow-up chips and studio cards immediately", async () => {
+  it("sends model-suggested questions under the answer immediately", async () => {
     loadHistoryMock.mockResolvedValue([CONVERSATION]);
     const w = mountAssistant();
     await flushPromises();
     await openConversation(w);
-    const chips = w.findAll('[data-role="follow-up"]');
-    expect(chips.length).toBe(2);
+    const chips = w.findAll('[data-role="suggestion"]');
+    expect(chips.length).toBe(3);
     await chips[0].trigger("click");
     await flushPromises();
     const sent = askMock.mock.calls[0][0] as ResearchRequest;
-    expect(sent.question).toContain("这项研究解决了什么问题");
+    expect(sent.question).toBe("滑动窗口相比全局注意力省了多少显存？");
     expect(sent.mode).toBe("closeReading");
     const card = w.get('[data-role="studio-card"]');
     await card.trigger("click");
     const sent2 = askMock.mock.calls[1][0] as ResearchRequest;
     expect(sent2.question).toContain("结构化研究报告");
+    w.unmount();
+  });
+
+  it("turns [S#] markers into chips showing the article title, clickable to the source", async () => {
+    loadHistoryMock.mockResolvedValue([CONVERSATION]);
+    const w = mountAssistant();
+    await flushPromises();
+    await openConversation(w);
+    const chip = w.find('sup[data-source="paper-demo"]');
+    expect(chip.exists()).toBe(true);
+    expect(chip.text()).toBe("Mistral 7B");
+    expect(chip.attributes("title")).toContain("S1");
+    await chip.trigger("click");
+    expect(w.emitted("open-source")?.[0]?.[0]).toBe("paper-demo");
     w.unmount();
   });
 
@@ -365,5 +380,48 @@ describe("ResearchAssistant memory", () => {
     expect(deleteMindMock).toHaveBeenCalledWith("mem-1");
     expect(w.find('[data-role="memory-item"]').exists()).toBe(false);
     w.unmount();
+  });
+});
+
+describe("ResearchAssistant panel collapse", () => {
+  it("collapses and restores the sources panel, persisted in localStorage", async () => {
+    const w = mountAssistant();
+    await flushPromises();
+    expect(w.find('[data-role="source-list"]').exists()).toBe(true);
+    const toggle = () => w.get('[data-role="sources-collapse"]');
+    expect(toggle().attributes("aria-expanded")).toBe("true");
+    await toggle().trigger("click");
+    expect(w.find('[data-role="source-list"]').exists()).toBe(false);
+    expect(toggle().attributes("aria-expanded")).toBe("false");
+    expect(localStorage.getItem("research.sourcesPanel")).toBe("0");
+    w.unmount();
+    const w2 = mountAssistant();
+    await flushPromises();
+    expect(w2.find('[data-role="source-list"]').exists()).toBe(false);
+    await w2.get('[data-role="sources-collapse"]').trigger("click");
+    expect(w2.find('[data-role="source-list"]').exists()).toBe(true);
+    expect(localStorage.getItem("research.sourcesPanel")).toBe("1");
+    w2.unmount();
+  });
+
+  it("collapses and restores the studio panel body, persisted in localStorage", async () => {
+    const w = mountAssistant();
+    await flushPromises();
+    expect(w.find('[data-role="studio-card"]').exists()).toBe(true);
+    const toggle = () => w.get('[data-role="studio-collapse"]');
+    expect(toggle().attributes("aria-expanded")).toBe("true");
+    await toggle().trigger("click");
+    expect(w.find('[data-role="studio-card"]').exists()).toBe(false);
+    expect(w.find('[data-role="studio-notes"]').exists()).toBe(false);
+    expect(toggle().attributes("aria-expanded")).toBe("false");
+    expect(localStorage.getItem("research.studioPanel")).toBe("0");
+    w.unmount();
+    const w2 = mountAssistant();
+    await flushPromises();
+    expect(w2.find('[data-role="studio-card"]').exists()).toBe(false);
+    await w2.get('[data-role="studio-collapse"]').trigger("click");
+    expect(w2.find('[data-role="studio-card"]').exists()).toBe(true);
+    expect(localStorage.getItem("research.studioPanel")).toBe("1");
+    w2.unmount();
   });
 });

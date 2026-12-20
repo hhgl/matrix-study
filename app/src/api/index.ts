@@ -1357,6 +1357,8 @@ export interface ResearchTurn extends ResearchAnswer {
   error?: string;
   /** Wall-clock creation time in milliseconds (0/absent for legacy turns). */
   createdAt?: number;
+  /** Post-answer follow-up questions suggested by the model (may be absent). */
+  suggestedQuestions?: string[];
 }
 
 export interface ResearchProgress {

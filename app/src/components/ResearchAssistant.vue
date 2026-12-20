@@ -3,11 +3,11 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { feedbackKey, loadFeedback, saveFeedback, toggleFeedback, type FeedbackMap, type FeedbackValue } from "../lib/researchFeedback";
 import {
   askResearch, cancelResearch, deleteAgentMemory, listAgentMemories, listNotebookLmNotebooks, loginNotebookLm, loadPaperNotebooks,
-  loadResearchHistory, onResearchProgress, saveResearchNote,
+  loadResearchHistory, onResearchProgress, saveGeneratedImage, saveResearchNote,
   type AgentMemory, type AgentStep, type Course, type PaperNotebook, type ResearchConversation, type ResearchMode,
   type ResearchProgress, type ResearchRequest, type ResearchTurn,
 } from "../api";
-import { renderMarkdown } from "../lib/renderMarkdown";
+import { renderMarkdown, stripCitationMarkers } from "../lib/renderMarkdown";
 import ModelPicker from "./ModelPicker.vue";
 import SkillPicker from "./SkillPicker.vue";
 
@@ -118,6 +118,10 @@ const noteDraft = ref<{ conversationId: string; turnId: string; notebookId: stri
 const notebookChoices = ref<{ id: string; title: string }[]>([]);
 const noteBusy = ref(false);
 const savedNote = ref("");
+/** 面板折叠标记：缺省展开（只认显式存的 "0"）。 */
+function readPanelFlag(key: string): boolean {
+  try { return localStorage.getItem(key) !== "0"; } catch { return true; }
+}
 let pending: ResearchRequest | undefined;
 const scopeNotice = ref("");
 let draftVersion = 0;
@@ -140,12 +144,101 @@ watch(activeGroupId, (groupId) => {
 });
 const notebooks = ref<PaperNotebook[]>([]);
 const studioOpen = ref(true);
+/// 侧栏「来源」和「Studio」面板可折叠；折叠状态记在 localStorage，重开应用保持。
+const sourcesPanelOpen = ref(readPanelFlag("research.sourcesPanel"));
+const studioPanelOpen = ref(readPanelFlag("research.studioPanel"));
+function toggleSourcesPanel() {
+  sourcesPanelOpen.value = !sourcesPanelOpen.value;
+  try { localStorage.setItem("research.sourcesPanel", sourcesPanelOpen.value ? "1" : "0"); } catch { /* 隐私模式忽略 */ }
+}
+function toggleStudioPanel() {
+  studioPanelOpen.value = !studioPanelOpen.value;
+  try { localStorage.setItem("research.studioPanel", studioPanelOpen.value ? "1" : "0"); } catch { /* 隐私模式忽略 */ }
+}
 const feedback = ref<FeedbackMap>(loadFeedback());
 const copiedId = ref("");
 const optionsOpen = ref(true);
 const showJump = ref(false);
 const conversationEl = ref<HTMLElement>();
 let copyTimer: number | undefined;
+
+// ── Generated-image lightbox (same UX as ChatPanel) ───────────────────────
+// Clicking a generated image in an answer opens the original full size, with
+// a save action that shells to the native save dialog. The asset URL
+// percent-encodes the absolute path; decoding it recovers the local file.
+const lightbox = ref<{ src: string; path: string } | null>(null);
+const savingImage = ref(false);
+const imageTip = ref("");
+
+function escapeAttr(v: unknown): string {
+  return String(v).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+}
+
+/**
+ * 渲染回答正文：markdown 后把 [S2 §V-C p.6] 式来源标记转成来源名角标。
+ * 角标直接显示文章标题（过长省略），悬停显示节/页出处，点击直达原文；
+ * 多个来源（[S1, S2]）拆成相邻的多个角标。持久化文本不变。
+ */
+function renderAnswer(turn: ResearchTurn): string {
+  const lookup = new Map(turn.citations.map(c => [c.label, c]));
+  const escapeText = (v: unknown): string =>
+    String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return renderMarkdown(turn.text).replace(/\[(S\d+)([^\[\]]*)\]/g, (_full, label: string, rest: string) => {
+    const labels = [label, ...Array.from(rest.matchAll(/S\d+/g)).map(m => m[0])];
+    const detail = rest.trim();
+    return [...new Set(labels)].map(l => {
+      const c = lookup.get(l);
+      const tip = c
+        ? `${l} · ${c.section || detail}${c.page ? ` · 第 ${c.page} 页` : ""}`
+        : `${l}${detail ? ` · ${detail}` : ""}`;
+      const name = c?.title || l;
+      return `<sup class="cite" data-source="${escapeAttr(c?.sourceId ?? "")}"` +
+        ` data-page="${escapeAttr(c?.page ?? "")}" data-section="${escapeAttr(c?.section ?? "")}"` +
+        ` title="${escapeAttr(tip)}">${escapeText(name)}</sup>`;
+    }).join("");
+  });
+}
+
+function onAnswerClick(e: MouseEvent) {
+  const sup = (e.target as HTMLElement).closest?.("sup.cite") as HTMLElement | null;
+  if (sup?.dataset.source) {
+    emit("open-source", sup.dataset.source,
+      sup.dataset.page ? Number(sup.dataset.page) : undefined,
+      sup.dataset.section || undefined);
+    return;
+  }
+  const target = e.target as HTMLElement;
+  if (target.tagName !== "IMG") return;
+  const src = target.getAttribute("src") ?? "";
+  const prefix = "asset://localhost/";
+  if (!src.startsWith(prefix)) return;
+  try {
+    lightbox.value = { src, path: decodeURIComponent(src.slice(prefix.length)) };
+    imageTip.value = "";
+  } catch {
+    // Malformed percent-encoding: ignore the click rather than crash.
+  }
+}
+
+function closeLightbox() {
+  lightbox.value = null;
+  imageTip.value = "";
+}
+
+async function saveOriginal() {
+  if (!lightbox.value || savingImage.value) return;
+  savingImage.value = true;
+  imageTip.value = "";
+  try {
+    const dest = await saveGeneratedImage(lightbox.value.path);
+    imageTip.value = `已保存：${dest}`;
+  } catch (err) {
+    const msg = String(err);
+    imageTip.value = msg.includes("已取消") ? "已取消保存" : `保存失败：${msg}`;
+  } finally {
+    savingImage.value = false;
+  }
+}
 
 function feedbackOf(turn: ResearchTurn): FeedbackValue | undefined {
   const conversation = active.value;
@@ -162,7 +255,7 @@ function markFeedback(turn: ResearchTurn, value: FeedbackValue) {
 
 async function copyTurn(turn: ResearchTurn) {
   try {
-    await navigator.clipboard.writeText(turn.text || turn.question);
+    await navigator.clipboard.writeText(stripCitationMarkers(turn.text) || turn.question);
     copiedId.value = turn.id;
     window.clearTimeout(copyTimer);
     copyTimer = window.setTimeout(() => { copiedId.value = ""; }, 1600);
@@ -279,6 +372,12 @@ onUnmounted(() => {
   unlistenProgress?.();
   window.clearTimeout(copyTimer);
 });
+
+function onWindowKeydown(e: KeyboardEvent) {
+  if (e.key === "Escape" && lightbox.value) closeLightbox();
+}
+onMounted(() => window.addEventListener("keydown", onWindowKeydown));
+onUnmounted(() => window.removeEventListener("keydown", onWindowKeydown));
 
 function switchTo(conversation?: ResearchConversation) {
   draftVersion += 1;
@@ -503,7 +602,6 @@ const availablePrompts = computed(() => {
   return prompts;
 });
 
-const followUps = computed(() => availablePrompts.value.slice(0, 2));
 const studioCards = [
   { label: "报告", icon: "📄", mode: "closeReading" as ResearchMode,
     text: "请基于所选文献写一份结构化研究报告：研究问题、方法、关键证据与结论、局限与后续方向，并标注来源编号。" },
@@ -545,12 +643,25 @@ function sendPrompt(prompt: { text: string; mode: ResearchMode }) {
   question.value = prompt.text;
   void send();
 }
+
+/** 点击回答下方的推荐问题：保持当前模式，直接发出追问。 */
+function sendSuggestion(questionText: string) {
+  if (busy.value) return;
+  question.value = questionText;
+  void send();
+}
 </script>
 
 <template>
   <main class="research-page" aria-labelledby="research-title">
     <aside class="history sources-panel" aria-label="来源与对话">
-      <p class="panel-title">来源</p>
+      <button type="button" class="panel-head" :aria-expanded="sourcesPanelOpen"
+        data-role="sources-collapse" @click="toggleSourcesPanel">
+        <span class="panel-title">来源</span>
+        <span v-if="!sourcesPanelOpen" class="panel-hint">{{ libraryDocs.length }} 篇</span>
+        <span class="fold-chevron" :class="{ open: sourcesPanelOpen }" aria-hidden="true">▾</span>
+      </button>
+      <template v-if="sourcesPanelOpen">
       <select v-model="activeGroupId" class="library-select" aria-label="选择文献库" data-role="library-select">
         <option value="">全部文献</option>
         <option v-for="group in paperGroups" :key="group.id" :value="group.id">{{ group.emoji ? `${group.emoji} ` : "" }}{{ group.name }}</option>
@@ -578,6 +689,7 @@ function sendPrompt(prompt: { text: string; mode: ResearchMode }) {
         </li>
       </ul>
       <p v-if="!libraryDocs.length" class="scope">这个库还没有文献。点击「添加来源」或去论文页导入。</p>
+      </template>
     </aside>
     <section class="research-content">
       <header class="top">
@@ -670,7 +782,7 @@ function sendPrompt(prompt: { text: string; mode: ResearchMode }) {
                 </li>
               </ol>
             </details>
-            <div class="answer" v-html="renderMarkdown(turn.text)" />
+            <div class="answer" v-html="renderAnswer(turn)" @click="onAnswerClick" />
             <div class="answer-actions">
               <button type="button" data-action="copy-answer"
                 :aria-label="copiedId === turn.id ? '已复制' : '复制回答'" @click="copyTurn(turn)">
@@ -683,16 +795,16 @@ function sendPrompt(prompt: { text: string; mode: ResearchMode }) {
               <button type="button" :disabled="noteBusy" @click="editNote(active!, turn)">保存到专题</button>
               <span v-if="savedNote === turn.id" role="status">已保存到专题</span>
             </div>
+            <!-- NotebookLM 式推荐问题：回答完成后由模型推测的 3 个后续问题。 -->
+            <div v-if="turn.suggestedQuestions?.length" class="suggestions" data-role="suggestions">
+              <button v-for="q in turn.suggestedQuestions" :key="q" type="button" data-role="suggestion"
+                @click="sendSuggestion(q)">
+                <span class="q">{{ q }}</span>
+                <span class="enter" aria-hidden="true">↵</span>
+              </button>
+            </div>
             <p v-if="turn.unavailable.length" class="notice">无法读取正文：{{ turn.unavailable.join("、") }}</p>
-            <p v-if="turn.evidence?.length" class="notice">
-              回答未标注有效引用。下方是本轮供模型参考的原文摘录。
-            </p>
-            <details v-for="citation in (turn.citations.length ? turn.citations : turn.evidence)" :key="citation.label" class="citation">
-              <summary>{{ citation.label }} · {{ citation.title }}{{ citation.page ? ` · 第 ${citation.page} 页` : citation.section ? ` · ${citation.section}` : "" }}</summary>
-              <blockquote>{{ citation.excerpt }}</blockquote>
-              <button type="button" :disabled="!documents.some(({ id }) => id === citation.sourceId)"
-                @click="emit('open-source', citation.sourceId, citation.page ?? undefined, citation.section ?? undefined)">打开原文</button>
-            </details>
+            <p v-if="turn.evidence?.length" class="notice">回答未标注有效引用，来源仅供参考。</p>
             <button v-if="turn.coverage?.length && !turn.citations.length" type="button" :disabled="busy"
               @click="retryQuestion(turn)">重新提问</button>
             <form v-if="noteDraft?.turnId === turn.id" class="save-note" @submit.prevent="submitNote">
@@ -711,10 +823,6 @@ function sendPrompt(prompt: { text: string; mode: ResearchMode }) {
             </form>
           </article>
         </template>
-        <div v-if="followUps.length && !busy" class="follow-ups" data-role="follow-ups">
-          <button v-for="prompt in followUps" :key="prompt.label" type="button" data-role="follow-up"
-            @click="sendPrompt(prompt)"><span class="enter" aria-hidden="true">↵</span>{{ prompt.label }}</button>
-        </div>
         <div class="jump-row">
           <button v-if="showJump" type="button" class="jump-latest" data-action="jump-latest"
             aria-label="回到最新回答" @click="jumpLatest">↓</button>
@@ -802,7 +910,13 @@ function sendPrompt(prompt: { text: string; mode: ResearchMode }) {
       </div>
     </section>
     <aside v-if="studioOpen" class="studio" data-role="studio" aria-label="Studio 产出">
-      <p class="panel-title">Studio</p>
+      <button type="button" class="panel-head" :aria-expanded="studioPanelOpen"
+        data-role="studio-collapse" @click="toggleStudioPanel">
+        <span class="panel-title">Studio</span>
+        <span v-if="!studioPanelOpen" class="panel-hint">{{ studioNotes.length }} 条笔记</span>
+        <span class="fold-chevron" :class="{ open: studioPanelOpen }" aria-hidden="true">▾</span>
+      </button>
+      <template v-if="studioPanelOpen">
       <div class="studio-cards">
         <button v-for="card in studioCards" :key="card.label" type="button" data-role="studio-card"
           :title="card.text" :disabled="busy" @click="sendPrompt(card)">
@@ -819,7 +933,20 @@ function sendPrompt(prompt: { text: string; mode: ResearchMode }) {
         </li>
       </ul>
       <p v-if="!studioNotes.length" class="scope">还没有笔记。回答下方的「保存到专题」会出现在这里。</p>
+      </template>
     </aside>
+    <!-- Generated-image lightbox: click an answer image to view the original
+         full size and save it anywhere via the native dialog. -->
+    <div v-if="lightbox" class="img-lightbox" data-role="img-lightbox" @click.self="closeLightbox">
+      <img :src="lightbox.src" alt="生成图片原图" />
+      <div class="lightbox-bar">
+        <button type="button" data-action="save-original" :disabled="savingImage" @click="saveOriginal">
+          {{ savingImage ? "保存中…" : "保存原图" }}
+        </button>
+        <button type="button" data-action="close-lightbox" @click="closeLightbox">关闭</button>
+        <span v-if="imageTip" class="save-tip" data-role="save-tip">{{ imageTip }}</span>
+      </div>
+    </div>
   </main>
 </template>
 
@@ -827,6 +954,12 @@ function sendPrompt(prompt: { text: string; mode: ResearchMode }) {
 .research-page { display: grid; grid-template-columns: minmax(200px, 250px) minmax(0, 1fr) minmax(215px, 265px); flex: 1; min-width: 0; min-height: 0; background: var(--panel); color: var(--fg); }
 .history { padding: 18px 12px; overflow: auto; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; }
 .panel-title { font-size: 12px; font-weight: 600; color: var(--fg-dim); margin: 4px 0 8px; text-transform: none; }
+.panel-head { display: flex; align-items: center; gap: 6px; width: 100%; background: none; border: none; padding: 4px 0; margin: 0 0 4px; cursor: pointer; text-align: left; color: inherit; }
+.panel-head .panel-title { margin: 0; }
+.panel-head:hover .panel-title { color: var(--fg); }
+.panel-hint { font-size: 11px; color: var(--fg-dim); opacity: 0.8; }
+.fold-chevron { margin-left: auto; font-size: 10px; color: var(--fg-dim); transition: transform 0.15s ease; transform: rotate(-90deg); }
+.fold-chevron.open { transform: rotate(0deg); }
 .library-select { width: 100%; margin-bottom: 8px; }
 .sources-actions { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .sources-actions button { flex: 1; }
@@ -898,10 +1031,49 @@ article { margin-bottom: 24px; overflow-wrap: anywhere; }
 .save-note { display: grid; gap: 8px; padding: 12px; margin-top: 8px; border: 1px solid var(--line); }
 .save-note label { display: grid; gap: 4px; }
 .save-note textarea { border: 1px solid var(--line); }
-.answer { line-height: 1.65; overflow: auto; }
-.answer :deep(table) { border-collapse: collapse; width: 100%; }
-.answer :deep(th), .answer :deep(td) { border: 1px solid var(--line); padding: 8px 10px; text-align: left; }
-.answer :deep(th) { background: var(--bg-elev); }
+/* Answer typography: editorial layout tuned for long research answers. */
+.answer { font-size: 14px; line-height: 1.75; overflow: auto; overflow-wrap: break-word; }
+.answer :deep(:first-child) { margin-top: 0; }
+.answer :deep(p) { margin: 0 0 12px; }
+.answer :deep(h1), .answer :deep(h2), .answer :deep(h3), .answer :deep(h4) { line-height: 1.4; margin: 24px 0 10px; font-weight: 650; }
+.answer :deep(h1) { font-size: 19px; }
+.answer :deep(h2) { font-size: 16.5px; padding-left: 10px; border-left: 3px solid var(--accent); }
+.answer :deep(h3) { font-size: 14.5px; }
+.answer :deep(h4) { font-size: 14px; color: var(--fg-dim); }
+.answer :deep(ul), .answer :deep(ol) { margin: 0 0 12px; padding-left: 1.5em; }
+.answer :deep(li) { margin: 5px 0; }
+.answer :deep(li::marker) { color: var(--fg-dim); }
+.answer :deep(ul ul), .answer :deep(ol ol), .answer :deep(ul ol), .answer :deep(ol ul) { margin: 4px 0; }
+.answer :deep(strong) { font-weight: 650; color: var(--md-strong-color, #1a6fd4); }
+.answer :deep(a) { color: var(--accent); }
+.answer :deep(blockquote) { margin: 0 0 14px; padding: 8px 14px; border-left: 3px solid var(--line); background: var(--bg-elev); border-radius: 0 8px 8px 0; color: var(--fg-dim); }
+.answer :deep(blockquote p:last-child) { margin-bottom: 0; }
+.answer :deep(code) { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace; font-size: 0.92em; background: var(--bg-elev); border: 1px solid var(--line); padding: 1px 5px; border-radius: 5px; }
+.answer :deep(pre) { background: var(--bg-elev); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; overflow-x: auto; margin: 0 0 14px; line-height: 1.6; }
+.answer :deep(pre code) { background: transparent; border: 0; padding: 0; font-size: 12.5px; }
+.answer :deep(hr) { border: 0; border-top: 1px solid var(--line); margin: 20px 0; }
+.answer :deep(table) { border-collapse: collapse; width: 100%; margin: 0 0 14px; font-size: 13px; }
+.answer :deep(th), .answer :deep(td) { border: 1px solid var(--line); padding: 7px 10px; text-align: left; vertical-align: top; }
+.answer :deep(th) { background: var(--bg-elev); font-weight: 600; }
+.answer :deep(tr:nth-child(even) td) { background: color-mix(in srgb, var(--bg-elev) 45%, transparent); }
+.answer :deep(.katex) { font-size: 0.98em; }
+.answer :deep(.katex-display) { margin: 10px 0 14px; overflow-x: auto; overflow-y: hidden; }
+.answer :deep(sup.cite) { display: inline-block; vertical-align: super; max-width: 240px; overflow: hidden; text-overflow: ellipsis; font-size: 11px; line-height: 1.6; color: var(--accent); background: var(--accent-soft); border-radius: 999px; padding: 1px 7px; margin: 0 3px; font-weight: 600; cursor: pointer; user-select: none; white-space: nowrap; }
+.answer :deep(sup.cite + sup.cite) { margin-left: 4px; }
+.answer :deep(sup.cite:hover) { text-decoration: underline; }
+/* Generated images print at natural width (2K renders are 2000px+); scale to
+   the answer column so the whole diagram stays visible. */
+.answer :deep(img) {
+  display: block;
+  max-width: 100%;
+  max-height: 64vh;
+  width: auto;
+  height: auto;
+  margin: 10px auto;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  object-fit: contain;
+}
 .citation { padding: 7px 10px; margin-top: 6px; border: 1px solid var(--line); border-radius: 7px; }
 .citation summary { cursor: pointer; }
 blockquote { margin: 10px 0; white-space: pre-wrap; }
@@ -934,7 +1106,31 @@ blockquote { margin: 10px 0; white-space: pre-wrap; }
 .studio-notes { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .studio-notes button { display: grid; gap: 2px; text-align: left; width: 100%; padding: 8px 10px; border-radius: 10px; }
 .studio-notes .scope { font-size: 12px; }
-.follow-ups { display: flex; gap: 10px; flex-wrap: wrap; margin: 4px auto 26px; width: min(100%, 760px); }
-.follow-ups button { display: flex; gap: 8px; align-items: center; flex: 1; text-align: left; padding: 12px 14px; border-radius: 14px; background: var(--bg-elev); }
-.follow-ups .enter { color: var(--fg-dim); }
+.suggestions { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin: 8px 0 16px; }
+.suggestions button { display: flex; flex-direction: column; justify-content: space-between; gap: 14px; text-align: left; padding: 14px 16px; border-radius: 16px; background: var(--bg-elev); font-size: 13.5px; line-height: 1.55; color: var(--fg); }
+.suggestions button .q { overflow-wrap: anywhere; }
+.suggestions button .enter { color: var(--fg-dim); font-size: 15px; }
+.suggestions button:hover { border-color: var(--accent); background: var(--accent-soft); }
+/* Generated-image lightbox: full-size view + native save dialog. */
+.img-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  background: rgba(0, 0, 0, 0.72);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+.img-lightbox img {
+  max-width: 92vw;
+  max-height: 80vh;
+  object-fit: contain;
+  background: #fff;
+  border-radius: 8px;
+}
+.lightbox-bar { display: flex; align-items: center; gap: 8px; }
+.lightbox-bar button { padding: 6px 14px; border-radius: 8px; }
+.save-tip { font-size: 12px; color: #d5e8d4; }
 </style>
