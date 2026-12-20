@@ -483,6 +483,16 @@ async function loadBili(reset = true) {
     const hits = await searchBilibili(keyword, biliPage.value, biliOrder.value);
     biliHits.value = reset ? hits : [...biliHits.value, ...hits];
     biliLoaded.value = true;
+    // A new results page invalidates the previous selection: the selected
+    // bvid may no longer exist here, and the preview pane renders against
+    // `biliHits.find(...)` — keeping a stale selection crashed the render.
+    if (reset) {
+      biliSelected.value = null;
+      biliPreview.value = null;
+      biliProbing.value = false;
+      biliPreviewError.value = "";
+      biliImportedId.value = "";
+    }
     void loadThumbs(hits);
   } catch (e) {
     if (reset) biliHits.value = [];
@@ -504,6 +514,11 @@ function changeBiliOrder() {
 function biliUrl(hit: BilibiliHit): string {
   return `https://www.bilibili.com/video/${hit.bvid}`;
 }
+
+/** The currently selected hit, or null when the list no longer contains it. */
+const selectedHit = computed(() =>
+  biliSelected.value ? biliHits.value.find((h) => h.bvid === biliSelected.value) ?? null : null,
+);
 
 async function pickBili(hit: BilibiliHit) {
   if (biliSelected.value === hit.bvid && biliPreview.value) return;
@@ -708,7 +723,7 @@ defineExpose({
             <h2 data-role="bili-title">{{ biliPreview.title }}</h2>
             <p class="preview-tags">
               <span class="tag">{{ biliPreview.series ? `合集 ${biliPreview.episodes.length} P` : "单个视频" }}</span>
-              <a class="link" :href="biliUrl(biliHits.find((h) => h.bvid === biliSelected)!)" target="_blank" rel="noreferrer" data-action="open-bili">B 站 ↗</a>
+              <a v-if="selectedHit" class="link" :href="biliUrl(selectedHit)" target="_blank" rel="noreferrer" data-action="open-bili">B 站 ↗</a>
             </p>
             <p class="preview-status" data-role="bili-status">
               共 {{ clock(biliPreview.episodes.reduce((n, e) => n + e.durationSec, 0)) }}

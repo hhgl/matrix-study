@@ -494,4 +494,28 @@ describe("DiscoverView", () => {
     expect(w.find('[data-role="bili-error"]').text()).toContain("请求错误");
     expect(w.find('[data-role="bili-empty"]').exists()).toBe(false);
   });
+
+  it("clears a stale B 站 selection when a new search replaces the results", async () => {
+    // Regression: the preview pane rendered `biliUrl(biliHits.find(...)!)`,
+    // and after a re-search the selected bvid was no longer in the list, so
+    // the render threw `undefined is not an object (evaluating 'hit.bvid')`
+    // (surfaced as an unhandledrejection banner in App.vue).
+    const w = mount(DiscoverView, { props: { visible: true, source: "bilibili" }, attachTo: document.body });
+    await flushPromises();
+    await w.find('[data-role="bili-text"]').setValue("线性代数 宋浩");
+    await w.find('[data-action="bili-search"]').trigger("submit");
+    await flushPromises();
+    await w.findAll("[data-bvid]")[0].find('[data-action="pick-bili"]').trigger("click");
+    await flushPromises();
+    expect(w.find('[data-role="bili-title"]').exists()).toBe(true);
+
+    // A new search returns different videos; the old selection is gone.
+    searchBilibili.mockResolvedValueOnce([BILI_HITS[1]]);
+    await w.find('[data-role="bili-text"]').setValue("材料物理华科");
+    await w.find('[data-action="bili-search"]').trigger("submit");
+    await flushPromises();
+    // The stale preview must be gone — not re-rendered against a missing hit.
+    expect(w.find('[data-role="bili-title"]').exists()).toBe(false);
+    w.unmount();
+  });
 });
