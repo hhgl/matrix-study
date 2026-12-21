@@ -18,6 +18,7 @@ mod compaction;
 mod history;
 mod imagegen;
 mod commands;
+mod diary;
 #[doc(hidden)]
 pub use commands::{course_id_from, paper_base_dir};
 mod config;
@@ -114,6 +115,10 @@ pub fn run() {
             commands::log_frontend,
             commands::log_frontend_error,
             commands::chat,
+            commands::diary_list_month,
+            commands::diary_read,
+            commands::diary_save,
+            commands::diary_today_draft,
             commands::load_latest_session,
             commands::list_models,
             commands::list_prompts,

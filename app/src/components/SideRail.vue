@@ -14,11 +14,13 @@ const props = defineProps<{
   libraryFocus: LibraryFocus;
   topicLibraryOpen?: boolean;
   researchOpen?: boolean;
+  diaryOpen?: boolean;
 }>();
 const emit = defineEmits<{
   (event: "library", focus: LibraryFocus): void;
   (event: "open-topic-library"): void;
   (event: "open-research"): void;
+  (event: "open-diary"): void;
   (event: "open-settings"): void;
 }>();
 
@@ -31,7 +33,7 @@ type ItemId = LibraryFocus;
 
 /** One rail item counts as active at a time, so the user always knows where they are. */
 const active = computed<ItemId | null>(() => {
-  if (props.topicLibraryOpen || props.researchOpen) return null;
+  if (props.topicLibraryOpen || props.researchOpen || props.diaryOpen) return null;
   if (props.papersPage) return "paper";
   if (props.libraryOpen) return props.libraryFocus;
   return null;
@@ -77,6 +79,12 @@ function click(id: ItemId) {
       data-rail="research" @click="emit('open-research')">
       <span class="glyph" aria-hidden="true">🔎</span>
       <span class="label">研究助手</span>
+    </button>
+    <button type="button" class="item" :class="{ on: diaryOpen }"
+      title="日记" :aria-current="diaryOpen ? 'page' : undefined"
+      data-rail="diary" @click="emit('open-diary')">
+      <span class="glyph" aria-hidden="true">📓</span>
+      <span class="label">日记</span>
     </button>
     <button type="button" class="item rail-settings" title="设置" aria-haspopup="dialog"
       @click="emit('open-settings')">

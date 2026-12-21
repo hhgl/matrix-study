@@ -56,6 +56,17 @@ pub struct StoredMessage {
     pub created_at: i64,
 }
 
+/// What happened since a cutoff — feeds the diary's today-recap draft.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodayActivity {
+    pub user_messages: i64,
+    pub new_sessions: i64,
+    pub session_titles: Vec<String>,
+    pub highlights: i64,
+    pub annotations: i64,
+}
+
 #[derive(Debug)]
 pub struct SessionStore {
     conn: Connection,
@@ -1004,6 +1015,41 @@ impl SessionStore {
         Ok(all.into_iter().filter(|m| m.seq > after_seq).collect())
     }
 
+    /// Activity since `since_ms` (a local-midnight epoch-ms cutoff computed by
+    /// the frontend) — the raw material for the diary's "today recap" draft.
+    pub fn today_activity(&self, since_ms: i64) -> Result<TodayActivity, String> {
+        let one = |sql: &str| -> Result<i64, String> {
+            self.conn
+                .query_row(sql, params![since_ms], |row| row.get(0))
+                .map_err(e)
+        };
+        let mut session_titles = Vec::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT title FROM sessions WHERE created_at >= ?1
+                      ORDER BY created_at ASC LIMIT 5",
+                )
+                .map_err(e)?;
+            let rows = stmt
+                .query_map(params![since_ms], |row| row.get::<_, String>(0))
+                .map_err(e)?;
+            for title in rows {
+                session_titles.push(title.map_err(e)?);
+            }
+        }
+        Ok(TodayActivity {
+            user_messages: one(
+                "SELECT COUNT(*) FROM messages WHERE role = 'user' AND created_at >= ?1",
+            )?,
+            new_sessions: one("SELECT COUNT(*) FROM sessions WHERE created_at >= ?1")?,
+            session_titles,
+            highlights: one("SELECT COUNT(*) FROM highlights WHERE created_at >= ?1")?,
+            annotations: one("SELECT COUNT(*) FROM annotations WHERE created_at >= ?1")?,
+        })
+    }
+
     /// Cross-session recall: past messages that share query terms with the new
     /// question. Deliberately a LIKE scan — at a few thousand messages this is
     /// far cheaper than a second FTS index, and recall is best-effort anyway.
@@ -1946,6 +1992,57 @@ mod tests {
             .search_message_history("matrix-theory", &["范数".into(), "相容".into()], None, 5)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn today_activity_counts_only_since_the_cutoff() {
+        let (_d, mut s) = store();
+        let now = now_millis();
+        let two_days_ago = now - 2 * 24 * 3600 * 1000;
+        let old_id = s.create_session("matrix-theory", "旧会话").unwrap();
+        let today_id = s.create_session("matrix-theory", "今日会话").unwrap();
+        s.conn_mut()
+            .execute(
+                "UPDATE sessions SET created_at = ?1 WHERE id = ?2",
+                params![two_days_ago, old_id],
+            )
+            .unwrap();
+        s.append_message(&old_id, "user", "old q", None, None).unwrap();
+        s.append_message(&today_id, "user", "today q", None, None).unwrap();
+        s.append_message(&today_id, "assistant", "today a", None, None)
+            .unwrap();
+        s.conn_mut()
+            .execute(
+                "UPDATE messages SET created_at = ?1 WHERE content = 'old q'",
+                params![two_days_ago],
+            )
+            .unwrap();
+        s.conn_mut()
+            .execute(
+                "INSERT INTO highlights (id, course_id, pdf_page, text, note, color, rect_x,
+                     rect_y, rect_width, rect_height, created_at)
+                 VALUES ('h1', 'matrix-theory', 1, 't', '', 'yellow', 0, 0, 1, 1, ?1)",
+                params![now],
+            )
+            .unwrap();
+        s.conn_mut()
+            .execute(
+                "INSERT INTO annotations (id, source, translation, explanation, model, created_at)
+                 VALUES ('a1', 'src', 'tr', 'ex', 'm', ?1)",
+                params![now],
+            )
+            .unwrap();
+
+        let act = s.today_activity(now - 3_600_000).unwrap();
+        assert_eq!(act.new_sessions, 1);
+        assert_eq!(act.session_titles, vec!["今日会话"]);
+        assert_eq!(act.user_messages, 1);
+        assert_eq!(act.highlights, 1);
+        assert_eq!(act.annotations, 1);
+        // A cutoff before everything counts it all.
+        let all = s.today_activity(0).unwrap();
+        assert_eq!(all.new_sessions, 2);
+        assert_eq!(all.user_messages, 2);
     }
 
     #[test]

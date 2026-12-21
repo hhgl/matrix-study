@@ -1,0 +1,144 @@
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { mount, flushPromises } from "@vue/test-utils";
+import DiaryView from "./DiaryView.vue";
+import { todayIso, shiftDay } from "../lib/diary";
+import type { DiaryDaySummary, DiaryDocument } from "../api";
+
+vi.mock("../api", () => ({
+  listDiaryMonth: vi.fn(),
+  readDiary: vi.fn(),
+  saveDiary: vi.fn(),
+  todayDiaryDraft: vi.fn(),
+}));
+
+import { listDiaryMonth, readDiary, saveDiary, todayDiaryDraft } from "../api";
+
+const TODAY = todayIso();
+const YESTERDAY = shiftDay(TODAY, -1);
+
+function summary(date: string, title = "有内容"): DiaryDaySummary {
+  return { date, title, mood: null, tags: [], words: 10 };
+}
+
+function doc(date: string, bodyText: string): DiaryDocument {
+  return { date, mood: "好", tags: ["论文"], body: bodyText, mtimeNs: 123 };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(listDiaryMonth).mockResolvedValue([]);
+  vi.mocked(readDiary).mockResolvedValue(null);
+  vi.mocked(saveDiary).mockImplementation(async (input) =>
+    doc(input.date, input.body),
+  );
+  vi.mocked(todayDiaryDraft).mockResolvedValue("");
+});
+
+async function mountView() {
+  const wrapper = mount(DiaryView);
+  await flushPromises();
+  return wrapper;
+}
+
+describe("DiaryView", () => {
+  it("renders the month calendar and marks written days", async () => {
+    vi.mocked(listDiaryMonth).mockImplementation(async (month: string) =>
+      month === TODAY.slice(0, 7) ? [summary(TODAY), summary(YESTERDAY)] : [],
+    );
+    const wrapper = await mountView();
+    expect(wrapper.find("[data-diary-month-label]").text()).toContain(
+      Number(TODAY.slice(0, 4)).toString(),
+    );
+    expect(wrapper.find(`[data-diary-day="${TODAY}"]`).classes()).toContain("filled");
+    expect(wrapper.find(`[data-diary-day="${YESTERDAY}"]`).classes()).toContain(
+      "filled",
+    );
+    // streak: today + yesterday written → 连续 2 天
+    expect(wrapper.find("[data-diary-streak]").text()).toContain("连续 2 天");
+    wrapper.unmount();
+  });
+
+  it("loads an existing entry into the editor", async () => {
+    vi.mocked(readDiary).mockResolvedValue(doc(TODAY, "今天的思考"));
+    const wrapper = await mountView();
+    expect(wrapper.find("[data-diary-editor]").element as HTMLTextAreaElement).toBeTruthy();
+    expect(
+      (wrapper.find("[data-diary-editor]").element as HTMLTextAreaElement).value,
+    ).toBe("今天的思考");
+    expect(wrapper.find("[data-diary-mood]").element as HTMLSelectElement).toBeTruthy();
+    wrapper.unmount();
+  });
+
+  it("saves mood, tags and body through saveDiary", async () => {
+    const wrapper = await mountView();
+    const editor = wrapper.find("[data-diary-editor]");
+    await editor.setValue("写点什么");
+    await wrapper.find("[data-diary-tags]").setValue("V2X, 强化学习");
+    await wrapper.find("[data-diary-mood]").setValue("好");
+    await wrapper.find("[data-diary-save]").trigger("click");
+    await flushPromises();
+    expect(saveDiary).toHaveBeenCalledWith(
+      expect.objectContaining({
+        date: TODAY,
+        mood: "好",
+        tags: ["V2X", "强化学习"],
+        body: "写点什么",
+        baseMtimeNs: null,
+        force: false,
+      }),
+    );
+    wrapper.unmount();
+  });
+
+  it("shows the conflict banner and forces an override", async () => {
+    vi.mocked(readDiary).mockResolvedValue(doc(TODAY, "磁盘版"));
+    const wrapper = await mountView();
+    await wrapper.find("[data-diary-editor]").setValue("我的新版本");
+    vi.mocked(saveDiary).mockRejectedValueOnce(
+      "日记 2026-12-21 在磁盘上已被外部修改……",
+    );
+    await wrapper.find("[data-diary-save]").trigger("click");
+    await flushPromises();
+    expect(wrapper.find("[data-diary-conflict]").exists()).toBe(true);
+    await wrapper.find("[data-diary-force]").trigger("click");
+    await flushPromises();
+    expect(saveDiary).toHaveBeenLastCalledWith(
+      expect.objectContaining({ force: true, body: "我的新版本" }),
+    );
+    expect(wrapper.find("[data-diary-conflict]").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("inserts the today recap draft", async () => {
+    vi.mocked(todayDiaryDraft).mockResolvedValue("> **今日学习回顾**");
+    const wrapper = await mountView();
+    expect(wrapper.find("[data-diary-draft]").exists()).toBe(true);
+    await wrapper.find("[data-diary-draft]").trigger("click");
+    expect(
+      (wrapper.find("[data-diary-editor]").element as HTMLTextAreaElement).value,
+    ).toContain("**今日学习回顾**");
+    wrapper.unmount();
+  });
+
+  it("switches days and autosaves dirty edits", async () => {
+    const other = shiftDay(TODAY, -2);
+    vi.mocked(listDiaryMonth).mockImplementation(async (month: string) =>
+      month === TODAY.slice(0, 7) ? [summary(TODAY), summary(other)] : [],
+    );
+    vi.mocked(readDiary).mockImplementation(async (date: string) =>
+      date === TODAY ? doc(TODAY, "旧文") : null,
+    );
+    const wrapper = await mountView();
+    await wrapper.find("[data-diary-editor]").setValue("未保存的草稿");
+    await wrapper.find(`[data-diary-day="${other}"]`).trigger("click");
+    await flushPromises();
+    // autosave fired with the old day's body, then the new (empty) entry loaded
+    expect(saveDiary).toHaveBeenCalledWith(
+      expect.objectContaining({ date: TODAY, body: "未保存的草稿" }),
+    );
+    expect(
+      (wrapper.find("[data-diary-editor]").element as HTMLTextAreaElement).value,
+    ).toBe("");
+    wrapper.unmount();
+  });
+});

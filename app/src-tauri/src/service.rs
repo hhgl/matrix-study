@@ -1526,6 +1526,12 @@ impl AppState {
         Ok(self.catalog().into_iter().map(|e| e.option).collect())
     }
 
+    /// Diary files live in `<Documents>/MatrixStudy-Diary` — user-visible,
+    /// syncable, and openable by any Markdown tool.
+    pub fn diary(&self) -> crate::diary::Diary {
+        crate::diary::Diary::new(crate::diary::documents_diary_root(&self.home))
+    }
+
     /// Resolves the saved selection into a provider, or None when nothing is
     /// selected or the selected model disappeared from the catalog (DSH keeps
     /// the id but falls back rather than failing to send).

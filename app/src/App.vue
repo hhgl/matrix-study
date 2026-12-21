@@ -35,6 +35,7 @@ import AddCourseDialog from "./components/AddCourseDialog.vue";
 import AddPaperDialog from "./components/AddPaperDialog.vue";
 import AddSpecDialog from "./components/AddSpecDialog.vue";
 import DiscoverView from "./components/DiscoverView.vue";
+import DiaryView from "./components/DiaryView.vue";
 import LibraryPanel, { type LibraryFocus } from "./components/LibraryPanel.vue";
 import SpecReader from "./components/SpecReader.vue";
 import ResearchAssistant from "./components/ResearchAssistant.vue";
@@ -160,10 +161,11 @@ const courseDialogOpen = ref(false);
 /**
  * The reader stays mounted when discovery or the topic library is open.
  */
-const mainView = ref<"reader" | "papers" | "topics" | "research">("reader");
+const mainView = ref<"reader" | "papers" | "topics" | "research" | "diary">("reader");
 const onPapers = computed(() => mainView.value === "papers");
 const onTopics = computed(() => mainView.value === "topics");
 const onResearch = computed(() => mainView.value === "research");
+const onDiary = computed(() => mainView.value === "diary");
 const researchRef = ref<InstanceType<typeof ResearchAssistant>>();
 function openResearch(sourceIds?: string[], notebookId?: string, question?: string, mode?: ResearchMode) {
   mainView.value = "research";
@@ -1979,10 +1981,12 @@ async function reloadLlm() {
       :library-focus="libraryFocus"
       :topic-library-open="onTopics"
       :research-open="onResearch"
+      :diary-open="onDiary"
       @open-research="openResearch()"
       @open-settings="settingsOpen = true"
       @library="toggleLibrary"
       @open-topic-library="mainView = 'topics'"
+      @open-diary="mainView = 'diary'"
     />
     <LibraryPanel
       :open="libraryOpen && !onTopics && !onResearch"
@@ -2021,7 +2025,11 @@ async function reloadLlm() {
       @open-source="openNotebookSource"
       @open-topic="openResearchTopic"
     />
-    <div v-show="!onTopics && !onResearch" class="main">
+    <DiaryView
+      v-if="onDiary"
+      @close="mainView = 'reader'"
+    />
+    <div v-show="!onTopics && !onResearch && !onDiary" class="main">
     <header class="titlebar">
       <span class="app-title">{{ emptyLibrary ? "资料库" : courses.active?.title ?? "课程" }}</span>
       <button v-if="isDocument && courses.active && !onPapers && !emptyLibrary" type="button" class="chapter-auto-btn"

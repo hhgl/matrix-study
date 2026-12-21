@@ -1590,3 +1590,53 @@ export function setSkillSource(source: string): Promise<SkillCatalog> {
 export function syncSkills(source?: string | null): Promise<SkillSyncReport> {
   return invoke("sync_skills", { source: source ?? null });
 }
+
+// --- diary ---------------------------------------------------------------
+
+export interface DiaryDaySummary {
+  date: string;
+  title: string;
+  mood: string | null;
+  tags: string[];
+  words: number;
+}
+
+export interface DiaryDocument {
+  date: string;
+  mood: string | null;
+  tags: string[];
+  body: string;
+  mtimeNs: number;
+}
+
+export function listDiaryMonth(month: string): Promise<DiaryDaySummary[]> {
+  return invoke("diary_list_month", { month });
+}
+
+export function readDiary(date: string): Promise<DiaryDocument | null> {
+  return invoke("diary_read", { date });
+}
+
+export interface DiarySaveInput {
+  date: string;
+  mood: string | null;
+  tags: string[];
+  body: string;
+  baseMtimeNs: number | null;
+  force: boolean;
+}
+
+export function saveDiary(input: DiarySaveInput): Promise<DiaryDocument> {
+  return invoke("diary_save", {
+    date: input.date,
+    mood: input.mood,
+    tags: input.tags,
+    body: input.body,
+    baseMtimeNs: input.baseMtimeNs,
+    force: input.force,
+  });
+}
+
+export function todayDiaryDraft(today: string, sinceMs: number): Promise<string> {
+  return invoke("diary_today_draft", { today, sinceMs });
+}

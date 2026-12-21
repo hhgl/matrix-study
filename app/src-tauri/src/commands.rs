@@ -934,12 +934,114 @@ pub async fn chat(
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// diary — one Markdown file per day under ~/Documents/MatrixStudy-Diary
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn diary_list_month(
+    state: State<'_, AppState>,
+    month: String,
+) -> Result<Vec<crate::diary::DiaryDaySummary>, String> {
+    state.diary().list_month(&month).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn diary_read(
+    state: State<'_, AppState>,
+    date: String,
+) -> Result<Option<crate::diary::DiaryDocument>, String> {
+    state.diary().read(&date).map_err(|e| e.to_string())
+}
+
+/// `base_mtime_ns` is the mtime the editor last saw (from `diary_read` or the
+/// previous `diary_save`); a mismatch with disk means an external editor
+/// (Quiet/Obsidian) wrote the file, and the save is refused unless `force`.
+#[tauri::command]
+pub fn diary_save(
+    state: State<'_, AppState>,
+    date: String,
+    mood: Option<String>,
+    tags: Vec<String>,
+    body: String,
+    base_mtime_ns: Option<u64>,
+    force: bool,
+) -> Result<crate::diary::DiaryDocument, String> {
+    state
+        .diary()
+        .save(&date, mood.as_deref(), &tags, &body, base_mtime_ns, force)
+        .map_err(|e| e.to_string())
+}
+
+/// Assembles the "今日学习回顾" draft from `study.db`. Empty string when
+/// nothing happened today (the frontend then hides the insert button).
+/// `today` is the local `yyyy-mm-dd` and `since_ms` the local-midnight epoch
+/// cutoff, both computed by the frontend clock.
+#[tauri::command]
+pub fn diary_today_draft(
+    state: State<'_, AppState>,
+    today: String,
+    since_ms: i64,
+) -> Result<String, String> {
+    let store = state.open_store()?;
+    let activity = store.today_activity(since_ms)?;
+    Ok(build_today_draft(&today, &activity))
+}
+
+fn build_today_draft(today: &str, a: &crate::store::TodayActivity) -> String {
+    if a.user_messages == 0 && a.new_sessions == 0 && a.highlights == 0 && a.annotations == 0 {
+        return String::new();
+    }
+    let mut lines = vec![format!("> **今日学习回顾**（{today} 自动生成）")];
+    if a.new_sessions > 0 || a.user_messages > 0 {
+        lines.push(format!(
+            "> - 对话：新建 {} 个会话，提问 {} 次",
+            a.new_sessions, a.user_messages
+        ));
+    }
+    if a.highlights > 0 || a.annotations > 0 {
+        lines.push(format!(
+            "> - 笔记：划线 {} 条，批注 {} 条",
+            a.highlights, a.annotations
+        ));
+    }
+    for title in &a.session_titles {
+        lines.push(format!("> - 《{title}》"));
+    }
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
 
     /// Guards a mistake we made twice: adding a `#[tauri::command]` but
     /// forgetting to put it in `invoke_handler!`, which the frontend only
     /// notices at runtime as "command not found".
+    #[test]
+    fn today_draft_lists_activity_or_is_empty() {
+        use crate::store::TodayActivity;
+        let empty = TodayActivity {
+            user_messages: 0,
+            new_sessions: 0,
+            session_titles: vec![],
+            highlights: 0,
+            annotations: 0,
+        };
+        assert_eq!(build_today_draft("2026-12-21", &empty), "");
+        let busy = TodayActivity {
+            user_messages: 12,
+            new_sessions: 3,
+            session_titles: vec!["脉冲成形的物理意义".into()],
+            highlights: 5,
+            annotations: 2,
+        };
+        let draft = build_today_draft("2026-12-21", &busy);
+        assert!(draft.contains("> **今日学习回顾**（2026-12-21 自动生成）"));
+        assert!(draft.contains("新建 3 个会话，提问 12 次"));
+        assert!(draft.contains("划线 5 条，批注 2 条"));
+        assert!(draft.contains("《脉冲成形的物理意义》"));
+    }
+
     #[test]
     fn every_tauri_command_is_registered() {
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
