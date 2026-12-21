@@ -1640,3 +1640,20 @@ export function saveDiary(input: DiarySaveInput): Promise<DiaryDocument> {
 export function todayDiaryDraft(today: string, sinceMs: number): Promise<string> {
   return invoke("diary_today_draft", { today, sinceMs });
 }
+
+export interface SavedImage {
+  /** Markdown reference relative to the diary root, e.g. `assets/2026-12-21-1f2a.png`. */
+  relativePath: string;
+}
+
+export function saveDiaryImage(input: {
+  date: string;
+  imageBase64: string;
+  ext: string;
+}): Promise<SavedImage> {
+  return invoke("diary_save_image", {
+    date: input.date,
+    imageBase64: input.imageBase64,
+    ext: input.ext,
+  });
+}

@@ -1,15 +1,18 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref } from "vue";
 import {
   listDiaryMonth,
   readDiary,
   saveDiary,
+  saveDiaryImage,
   todayDiaryDraft,
   type DiaryDaySummary,
 } from "../api";
 import {
+  blobToBase64,
   computeStreak,
   daysInMonth,
+  imageExtForMime,
   localMidnightMs,
   monthOf,
   shiftDay,
@@ -36,6 +39,8 @@ const saving = ref(false);
 const conflict = ref(false);
 const status = ref("");
 const draft = ref("");
+const editorEl = ref<HTMLTextAreaElement | null>(null);
+const pasting = ref(false);
 
 const entryByDate = computed(() => {
   const map = new Map<string, DiaryDaySummary>();
@@ -162,6 +167,62 @@ async function insertDraft(): Promise<void> {
   dirty.value = true;
 }
 
+/// Inserts `text` at the editor caret and puts the caret after it.
+function insertAtCursor(text: string): void {
+  const el = editorEl.value;
+  const start = el?.selectionStart ?? body.value.length;
+  const end = el?.selectionEnd ?? start;
+  body.value = body.value.slice(0, start) + text + body.value.slice(end);
+  dirty.value = true;
+  void nextTick(() => {
+    if (el) {
+      const caret = start + text.length;
+      el.selectionStart = caret;
+      el.selectionEnd = caret;
+      el.focus();
+    }
+  });
+}
+
+/// Pastes an image from the clipboard: uploads it into the diary `assets/`
+/// folder and inserts a relative markdown reference at the caret. Plain
+/// text pastes fall through to the textarea's default behaviour.
+async function onEditorPaste(event: ClipboardEvent): Promise<void> {
+  const items = event.clipboardData?.items;
+  if (!items || pasting.value) return;
+  let file: File | null = null;
+  let ext = "png";
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    if (item.kind === "file" && item.type.startsWith("image/")) {
+      const found = item.getAsFile();
+      if (found) {
+        file = found;
+        ext = imageExtForMime(item.type);
+        break;
+      }
+    }
+  }
+  if (!file) return;
+  event.preventDefault();
+  pasting.value = true;
+  status.value = "正在保存图片…";
+  try {
+    const imageBase64 = await blobToBase64(file);
+    const saved = await saveDiaryImage({
+      date: selected.value,
+      imageBase64,
+      ext,
+    });
+    insertAtCursor(`![](${saved.relativePath})\n`);
+    status.value = `已插入图片 ${saved.relativePath}`;
+  } catch (err) {
+    status.value = `图片保存失败：${String(err)}`;
+  } finally {
+    pasting.value = false;
+  }
+}
+
 async function reloadFromDisk(): Promise<void> {
   await loadEntry(selected.value);
   status.value = "已重新加载磁盘版本";
@@ -268,15 +329,18 @@ onMounted(async () => {
         </div>
         <textarea
           v-model="body"
+          ref="editorEl"
           class="editor-body"
           data-diary-editor
           :placeholder="selected === today ? '今天还没写。从一句话开始……' : `${selected} 还没写。`"
           spellcheck="false"
           @input="dirty = true"
           @keydown="onEditorKeydown"
+          @paste="onEditorPaste"
         ></textarea>
         <footer class="editor-foot">
           <span data-diary-words>{{ body.length }} 字</span>
+          <span v-if="pasting" data-diary-pasting>正在保存图片…</span>
           <span v-if="status" data-diary-status>{{ status }}</span>
         </footer>
       </section>

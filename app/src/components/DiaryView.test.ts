@@ -8,10 +8,11 @@ vi.mock("../api", () => ({
   listDiaryMonth: vi.fn(),
   readDiary: vi.fn(),
   saveDiary: vi.fn(),
+  saveDiaryImage: vi.fn(),
   todayDiaryDraft: vi.fn(),
 }));
 
-import { listDiaryMonth, readDiary, saveDiary, todayDiaryDraft } from "../api";
+import { listDiaryMonth, readDiary, saveDiary, saveDiaryImage, todayDiaryDraft } from "../api";
 
 const TODAY = todayIso();
 const YESTERDAY = shiftDay(TODAY, -1);
@@ -31,6 +32,9 @@ beforeEach(() => {
   vi.mocked(saveDiary).mockImplementation(async (input) =>
     doc(input.date, input.body),
   );
+  vi.mocked(saveDiaryImage).mockResolvedValue({
+    relativePath: "assets/2026-12-21-1f2a3b.png",
+  });
   vi.mocked(todayDiaryDraft).mockResolvedValue("");
 });
 
@@ -140,5 +144,71 @@ describe("DiaryView", () => {
       (wrapper.find("[data-diary-editor]").element as HTMLTextAreaElement).value,
     ).toBe("");
     wrapper.unmount();
+  });
+
+  describe("image paste", () => {
+    function pasteEvent(images: unknown[], text = false): Record<string, unknown> {
+      const items = [
+        ...(text ? [{ kind: "string", type: "text/plain" }] : []),
+        ...images,
+      ];
+      return { clipboardData: { items } };
+    }
+
+    function pngItem(): unknown {
+      return {
+        kind: "file",
+        type: "image/png",
+        getAsFile: () =>
+          new File([new Uint8Array([1, 2, 3])], "shot.png", { type: "image/png" }),
+      };
+    }
+
+    /// blob.arrayBuffer() resolves on a macrotask in happy-dom; give the
+    /// paste handler's await chain a real turn before flushing microtasks.
+    async function tick(): Promise<void> {
+      await new Promise((r) => setTimeout(r, 0));
+      await flushPromises();
+    }
+
+    it("uploads a pasted image and inserts the relative markdown at the caret", async () => {
+      const wrapper = await mountView();
+      const editor = wrapper.find("[data-diary-editor]");
+      await editor.setValue("abc");
+      (editor.element as HTMLTextAreaElement).setSelectionRange(1, 1);
+      await editor.trigger("paste", pasteEvent([pngItem()]));
+      await tick();
+      expect(saveDiaryImage).toHaveBeenCalledWith({
+        date: TODAY,
+        imageBase64: btoa(String.fromCharCode(1, 2, 3)),
+        ext: "png",
+      });
+      expect(
+        (editor.element as HTMLTextAreaElement).value,
+      ).toBe("a![](assets/2026-12-21-1f2a3b.png)\nbc");
+      // insertion marks the entry dirty so ⌘S / day switch persists it
+      expect(wrapper.find("[data-diary-save]").attributes("disabled")).toBeUndefined();
+      wrapper.unmount();
+    });
+
+    it("falls through to the default behaviour for text-only pastes", async () => {
+      const wrapper = await mountView();
+      await wrapper.find("[data-diary-editor]").trigger("paste", pasteEvent([], true));
+      await flushPromises();
+      expect(saveDiaryImage).not.toHaveBeenCalled();
+      wrapper.unmount();
+    });
+
+    it("reports upload failures in the status line", async () => {
+      vi.mocked(saveDiaryImage).mockRejectedValueOnce("磁盘已满");
+      const wrapper = await mountView();
+      await wrapper
+        .find("[data-diary-editor]")
+        .trigger("paste", pasteEvent([pngItem()]));
+      await tick();
+      expect(wrapper.find("[data-diary-status]").text()).toContain("图片保存失败");
+      expect(wrapper.find("[data-diary-status]").text()).toContain("磁盘已满");
+      wrapper.unmount();
+    });
   });
 });

@@ -41,3 +41,21 @@ export function computeStreak(dates: string[], today: string): number {
   }
   return streak;
 }
+
+/// Extension for a clipboard image MIME type ("image/png" -> "png");
+/// unknown types map to "png" (the backend whitelists anyway).
+export function imageExtForMime(mime: string): string {
+  const ext = mime.split("/")[1]?.toLowerCase() ?? "";
+  return ext && ext !== "*" ? ext : "png";
+}
+
+/// Blob -> bare base64 payload (no data-url prefix), for the IPC call.
+export async function blobToBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  const CHUNK = 0x8000; // stay below String.fromCharCode's argument limit
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(binary);
+}

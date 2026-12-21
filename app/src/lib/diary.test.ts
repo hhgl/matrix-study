@@ -6,6 +6,8 @@ import {
   daysInMonth,
   localMidnightMs,
   computeStreak,
+  imageExtForMime,
+  blobToBase64,
 } from "./diary";
 
 describe("todayIso", () => {
@@ -85,5 +87,20 @@ describe("computeStreak", () => {
     expect(
       computeStreak(["2026-12-21", "2026-12-22", "2026-12-23"], "2026-12-21"),
     ).toBe(1);
+  });
+});
+
+describe("image paste helpers", () => {
+  it("maps image mime types to extensions with a png fallback", () => {
+    expect(imageExtForMime("image/png")).toBe("png");
+    expect(imageExtForMime("image/jpeg")).toBe("jpeg");
+    expect(imageExtForMime("image/webp")).toBe("webp");
+    expect(imageExtForMime("image/")).toBe("png");
+    expect(imageExtForMime("text/plain")).toBe("plain");
+  });
+
+  it("reads a blob as bare base64", async () => {
+    const blob = new Blob([new Uint8Array([104, 105])], { type: "image/png" });
+    await expect(blobToBase64(blob)).resolves.toBe(btoa("hi"));
   });
 });
