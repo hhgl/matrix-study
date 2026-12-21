@@ -1429,10 +1429,88 @@ impl AppState {
     }
 
     /// Every model the app can talk to: ccSwitch providers + active env +
-    /// manual override + failover chain.
+    /// manual override + failover chain. Learned per-endpoint protocol
+    /// overrides (see `learn_protocol`) are applied on top.
     fn catalog(&self) -> Vec<crate::catalog::CatalogEntry> {
         let ov = ManualOverride::load(&self.override_path()).ok().flatten();
-        crate::catalog::build(&self.home, ov.as_ref())
+        let mut entries = crate::catalog::build(&self.home, ov.as_ref());
+        let overrides = self.protocol_overrides();
+        for e in &mut entries {
+            if let Some(p) = overrides.get(&e.base_url) {
+                e.option.protocol = p.as_str().to_string();
+            }
+        }
+        entries
+    }
+
+    /// Where learned per-endpoint protocol corrections live.
+    fn protocols_path(&self) -> PathBuf {
+        self.app_data_dir.join("provider_protocols.json")
+    }
+
+    /// Loads `{ "https://host": "openai" | "anthropic" }`. A missing or
+    /// broken file means "no overrides" — the chat flow must not stall on
+    /// config reads.
+    fn protocol_overrides(&self) -> std::collections::HashMap<String, crate::llm::Protocol> {
+        let mut out = std::collections::HashMap::new();
+        if let Ok(s) = std::fs::read_to_string(self.protocols_path()) {
+            if let Ok(serde_json::Value::Object(map)) =
+                serde_json::from_str::<serde_json::Value>(&s)
+            {
+                for (base_url, v) in map {
+                    if let Some(p) = v.as_str().and_then(crate::llm::Protocol::parse) {
+                        out.insert(base_url, p);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Applies the learned overrides to a resolved provider list.
+    fn apply_protocol_overrides(&self, providers: &mut [ActiveProvider]) {
+        let overrides = self.protocol_overrides();
+        for p in providers.iter_mut() {
+            if let Some(protocol) = overrides.get(&p.base_url) {
+                p.protocol = *protocol;
+            }
+        }
+    }
+
+    /// Self-learning protocol correction. When an endpoint answers an
+    /// Anthropic-format request with a dispatch-permission error (an
+    /// OpenAI-only relay group refusing `/v1/messages`), remember that this
+    /// base_url speaks OpenAI chat-completions and say so. Returns the newly
+    /// learned protocol, or None when the error doesn't match / the override
+    /// is already in place. Never fails the caller on IO trouble.
+    pub fn learn_protocol(
+        &self,
+        base_url: &str,
+        protocol: crate::llm::Protocol,
+        error: &str,
+    ) -> Option<crate::llm::Protocol> {
+        let looks_like_dispatch_block = error.contains("does not allow /v1/messages")
+            || (error.to_lowercase().contains("permission")
+                && error.contains("/v1/messages"));
+        if !looks_like_dispatch_block || protocol == crate::llm::Protocol::OpenAi {
+            return None;
+        }
+        let mut overrides = self.protocol_overrides();
+        let target = crate::llm::Protocol::OpenAi;
+        if overrides.get(base_url) == Some(&target) {
+            return None;
+        }
+        overrides.insert(base_url.to_string(), target);
+        let json = serde_json::to_string_pretty(
+            &overrides
+                .iter()
+                .map(|(k, v)| (k.clone(), v.as_str().to_string()))
+                .collect::<std::collections::HashMap<String, String>>(),
+        )
+        .ok()?;
+        std::fs::create_dir_all(self.app_data_dir.join("providers")).ok();
+        std::fs::write(self.protocols_path(), json).ok()?;
+        Some(target)
     }
 
     pub fn list_models(&self) -> Result<Vec<crate::catalog::ModelOption>, String> {
@@ -1453,6 +1531,8 @@ impl AppState {
             base_url: entry.base_url,
             model: entry.option.model,
             auth_token: entry.auth_token,
+            protocol: crate::llm::Protocol::parse(&entry.option.protocol)
+                .unwrap_or(crate::llm::Protocol::Anthropic),
         })
     }
 
@@ -2371,6 +2451,7 @@ impl AppState {
             model: provider.model,
             system: summary_prompt.clone(),
             vision: false,
+            protocol: provider.protocol,
         };
         let summary = crate::llm::complete(&endpoint, &summary_prompt, &prompt, 800).await?;
         self.apply_compaction(session_id, &plan, &summary)?;
@@ -2417,6 +2498,7 @@ impl AppState {
                     base_url: ov.base_url,
                     model: ov.model,
                     auth_token: ov.token,
+                    protocol: crate::llm::Protocol::Anthropic,
                 })
             }
             None => self.effective_provider(),
@@ -2985,6 +3067,7 @@ impl AppState {
             model,
             system: self.system_prompt(),
             vision,
+            protocol: provider.protocol,
         })
     }
 
@@ -3009,6 +3092,13 @@ impl AppState {
     /// list is used verbatim (capped at two entries). Otherwise the legacy
     /// single-provider resolution (ccSwitch + manual override) is used.
     pub fn effective_providers(&self) -> Vec<ActiveProvider> {
+        let mut out = self.effective_providers_raw();
+        self.apply_protocol_overrides(&mut out);
+        out
+    }
+
+    /// The unmodified provider chain (selection → failover → ccSwitch).
+    fn effective_providers_raw(&self) -> Vec<ActiveProvider> {
         let mut out: Vec<ActiveProvider> = Vec::new();
         if let Some(sel) = self.selected_provider() {
             out.push(sel);
@@ -3052,6 +3142,7 @@ impl AppState {
                 base_url: p.base_url,
                 model: crate::config::normalize_model(&p.model),
                 auth_token: p.auth_token,
+                protocol: crate::llm::Protocol::Anthropic,
             });
         }
         Some(out)
@@ -4093,6 +4184,7 @@ mod tests {
             base_url: "https://ark/api".into(),
             model: "doubao-seed-2.0-lite".into(),
             auth_token: "tok-d".into(),
+            protocol: crate::llm::Protocol::Anthropic,
         };
         assert!(f.state.last_selection_snapshot().is_none());
         f.state.set_last_selection(p.clone());
@@ -4178,6 +4270,7 @@ mod tests {
             base_url: "https://ark/api".into(),
             model: "doubao-seed-2.0-lite".into(),
             auth_token: "tok-d".into(),
+            protocol: crate::llm::Protocol::Anthropic,
         };
         f.state.set_last_selection(p);
         let cfg1 = f.state.llm_config().unwrap();
@@ -4375,6 +4468,7 @@ mod tests {
             auth_token: "token".into(),
             model: "model".into(),
             system: "system".into(),
+            protocol: crate::llm::Protocol::Anthropic,
             vision: false,
         };
 
@@ -4410,6 +4504,7 @@ mod tests {
             auth_token: "token".into(),
             model: "model".into(),
             system: "system".into(),
+            protocol: crate::llm::Protocol::Anthropic,
             vision: false,
         };
         let error = state
@@ -4464,6 +4559,7 @@ mod tests {
             auth_token: "token".into(),
             model: "text-only".into(),
             system: "system".into(),
+            protocol: crate::llm::Protocol::Anthropic,
             vision: false,
         };
         let error = state
@@ -4525,6 +4621,7 @@ mod tests {
             auth_token: "token".into(),
             model: "vision-model".into(),
             system: "system".into(),
+            protocol: crate::llm::Protocol::Anthropic,
             vision: true,
         };
         let chapters = state
@@ -4668,6 +4765,7 @@ mod tests {
             )
             .await,
             auth_token: "token".into(),
+            protocol: crate::llm::Protocol::Anthropic,
             model: "text-model".into(),
             system: "system".into(),
             vision: false,
@@ -4691,6 +4789,7 @@ mod tests {
             )
             .await,
             auth_token: "token".into(),
+            protocol: crate::llm::Protocol::Anthropic,
             model: "text-model".into(),
             system: "system".into(),
             vision: false,
@@ -4713,6 +4812,7 @@ mod tests {
             auth_token: "token".into(),
             model: "text-model".into(),
             system: "system".into(),
+            protocol: crate::llm::Protocol::Anthropic,
             vision: false,
         };
         let texts = vec![
@@ -4750,6 +4850,7 @@ mod tests {
             auth_token: "token".into(),
             model: "text-model".into(),
             system: "system".into(),
+            protocol: crate::llm::Protocol::Anthropic,
             vision: false,
         };
         let texts = vec![
@@ -4823,6 +4924,7 @@ mod tests {
             auth_token: "token".into(),
             model: "glm-test".into(),
             system: "system".into(),
+            protocol: crate::llm::Protocol::Anthropic,
             vision: false,
         };
         let texts = [source.to_string()];
@@ -4847,6 +4949,7 @@ mod tests {
             auth_token: "token".into(),
             model: "glm-test".into(),
             system: "system".into(),
+            protocol: crate::llm::Protocol::Anthropic,
             vision: false,
         };
         let texts = vec![
@@ -4901,6 +5004,7 @@ mod tests {
             auth_token: "token".into(),
             model: "glm-test".into(),
             system: "system".into(),
+            protocol: crate::llm::Protocol::Anthropic,
             vision: false,
         };
         let texts = vec!["First passage".to_string(), "Second passage".to_string()];
@@ -4938,6 +5042,7 @@ mod tests {
             auth_token: "token".into(),
             model: "glm-test".into(),
             system: "system".into(),
+            protocol: crate::llm::Protocol::Anthropic,
             vision: false,
         };
         let texts = vec![
@@ -4987,6 +5092,7 @@ mod tests {
             auth_token: "token".into(),
             model: "glm-test".into(),
             system: "system".into(),
+            protocol: crate::llm::Protocol::Anthropic,
             vision: false,
         };
         let texts = vec!["First passage".to_string(), "Second passage".to_string()];
@@ -5008,6 +5114,7 @@ mod tests {
             auth_token: "token".into(),
             model: "text-model".into(),
             system: "system".into(),
+            protocol: crate::llm::Protocol::Anthropic,
             vision: false,
         };
         let out = state
@@ -5026,6 +5133,7 @@ mod tests {
             )
             .await,
             auth_token: "token".into(),
+            protocol: crate::llm::Protocol::Anthropic,
             model: "text-model".into(),
             system: "system".into(),
             vision: false,
@@ -5052,6 +5160,7 @@ mod tests {
             auth_token: "token".into(),
             model: "text-model".into(),
             system: "system".into(),
+            protocol: crate::llm::Protocol::Anthropic,
             vision: false,
         };
         let err = state
@@ -5192,6 +5301,7 @@ mod tests {
             auth_token: "token".into(),
             model: "text-model".into(),
             system: "system".into(),
+            protocol: crate::llm::Protocol::Anthropic,
             vision: false,
         };
         let course = state.course();
@@ -5222,6 +5332,7 @@ mod tests {
             auth_token: "token".into(),
             model: "vision-model".into(),
             system: "system".into(),
+            protocol: crate::llm::Protocol::Anthropic,
             vision: true,
         };
         let course = state.course();
@@ -5271,6 +5382,7 @@ mod tests {
             auth_token: "token".into(),
             model: "vision-model".into(),
             system: "system".into(),
+            protocol: crate::llm::Protocol::Anthropic,
             vision: true,
         };
         let course = state.course();
@@ -5314,6 +5426,7 @@ mod tests {
             auth_token: "token".into(),
             model: "text-only".into(),
             system: "system".into(),
+            protocol: crate::llm::Protocol::Anthropic,
             vision: false,
         };
         let course = state.course();
@@ -5353,6 +5466,7 @@ mod tests {
             auth_token: "token".into(),
             model: "vision-model".into(),
             system: "system".into(),
+            protocol: crate::llm::Protocol::Anthropic,
             vision: true,
         };
         let course = state.course();
@@ -5400,6 +5514,7 @@ mod tests {
             auth_token: "token".into(),
             model: "vision-model".into(),
             system: "system".into(),
+            protocol: crate::llm::Protocol::Anthropic,
             vision: true,
         };
         let course = state.course();
@@ -5454,6 +5569,7 @@ mod tests {
             auth_token: "token".into(),
             model: "text-model".into(),
             system: "system".into(),
+            protocol: crate::llm::Protocol::Anthropic,
             vision: false,
         };
         let error = state
@@ -5525,6 +5641,7 @@ mod tests {
             auth_token: "token".into(),
             model: "model".into(),
             system: "system".into(),
+            protocol: crate::llm::Protocol::Anthropic,
             vision: false,
         }
     }
@@ -6246,6 +6363,7 @@ mod tests {
             auth_token: "token".into(),
             model: "text-model".into(),
             system: "system".into(),
+            protocol: crate::llm::Protocol::Anthropic,
             vision: false,
         };
         let course_id = state.course().id;
@@ -6269,6 +6387,7 @@ mod tests {
             auth_token: "token".into(),
             model: "text-model".into(),
             system: "system".into(),
+            protocol: crate::llm::Protocol::Anthropic,
             vision: false,
         };
         let error = state.paper_card_with(&endpoint, &state.course().id, false).await.unwrap_err();
@@ -6288,6 +6407,7 @@ mod tests {
             auth_token: "token".into(),
             model: "glm-test".into(),
             system: "system".into(),
+            protocol: crate::llm::Protocol::Anthropic,
             vision: false,
         };
         let course = state.course();
@@ -6323,6 +6443,92 @@ mod tests {
         let exported = crate::reader::export_bundle(&course.data_dir(), &dir.path().join("out")).unwrap();
         assert_eq!(exported, 3);
         assert!(dir.path().join("out").join("paper.md").is_file());
+    }
+
+    // ---------- learned protocol overrides ----------
+
+    #[test]
+    fn dispatch_permission_error_learns_openai_protocol() {
+        let f = setup();
+        assert_eq!(
+            f.state.effective_providers()[0].protocol,
+            crate::llm::Protocol::Anthropic
+        );
+
+        let learned = f.state.learn_protocol(
+            "https://ccswitch/api",
+            crate::llm::Protocol::Anthropic,
+            "API Error: permission_error: This group does not allow /v1/messages dispatch",
+        );
+        assert_eq!(learned, Some(crate::llm::Protocol::OpenAi));
+        // The live chat chain now speaks OpenAI for that endpoint.
+        assert_eq!(
+            f.state.effective_providers()[0].protocol,
+            crate::llm::Protocol::OpenAi
+        );
+        // The catalog mirrors it so the picker badges the model.
+        assert!(
+            f.state
+                .list_models()
+                .unwrap()
+                .iter()
+                .any(|m| m.protocol == "openai"),
+            "catalog must expose the learned protocol"
+        );
+        assert!(
+            f.tmp
+                .path()
+                .join("appdata")
+                .join("provider_protocols.json")
+                .exists(),
+            "override must be persisted"
+        );
+    }
+
+    #[test]
+    fn learn_protocol_ignores_unrelated_errors_and_is_idempotent() {
+        let f = setup();
+        assert_eq!(
+            f.state.learn_protocol(
+                "https://ccswitch/api",
+                crate::llm::Protocol::Anthropic,
+                "HTTP 401: invalid token",
+            ),
+            None
+        );
+        assert!(
+            !f.tmp
+                .path()
+                .join("appdata")
+                .join("provider_protocols.json")
+                .exists()
+        );
+        // First learning writes the file; the identical error afterwards is a
+        // no-op, and an already-OpenAI endpoint never rewrites it.
+        assert_eq!(
+            f.state.learn_protocol(
+                "https://ccswitch/api",
+                crate::llm::Protocol::Anthropic,
+                "permission_error: This group does not allow /v1/messages dispatch",
+            ),
+            Some(crate::llm::Protocol::OpenAi)
+        );
+        assert_eq!(
+            f.state.learn_protocol(
+                "https://ccswitch/api",
+                crate::llm::Protocol::Anthropic,
+                "permission_error: This group does not allow /v1/messages dispatch",
+            ),
+            None
+        );
+        assert_eq!(
+            f.state.learn_protocol(
+                "https://ccswitch/api",
+                crate::llm::Protocol::OpenAi,
+                "permission_error: This group does not allow /v1/messages dispatch",
+            ),
+            None
+        );
     }
 }
 

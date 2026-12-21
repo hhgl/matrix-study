@@ -322,6 +322,8 @@ export interface ModelOption {
   model: string;
   vision: boolean;
   source: "ccswitch" | "manual" | "failover" | string;
+  /** Wire protocol the app speaks to this endpoint: "anthropic" | "openai". */
+  protocol?: string;
 }
 
 /** The user's persisted model choice; null clears it (follow ccSwitch). */

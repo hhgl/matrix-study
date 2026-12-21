@@ -128,6 +128,7 @@ pub async fn test_llm_connection(
         model: target.model,
         system: state.system_prompt(),
         vision: false,
+        protocol: target.protocol,
     };
     let started = std::time::Instant::now();
     let info = llm::ping(&ep).await?;
@@ -732,7 +733,7 @@ pub async fn chat(
     state: State<'_, AppState>,
     request: ChatRequest,
 ) -> Result<(), String> {
-    let max_attempts = state.effective_providers().len().max(1);
+    let mut max_attempts = state.effective_providers().len().max(1);
 
     let (session_id, input) = prepare_turn(&state, request)?;
     // Snapshot the course prompt: the spawned task below cannot borrow `state`.
@@ -797,6 +798,7 @@ pub async fn chat(
                     model: endpoint.model.clone(),
                     system: system_prompt.clone(),
                     vision,
+                    protocol: endpoint.protocol,
                 },
                 &input,
             )
@@ -804,8 +806,21 @@ pub async fn chat(
             {
                 Ok(s) => s,
                 Err(e) => {
-                    last_err = Some(format!("{e}"));
                     let state = app.state::<AppState>();
+                    // A dispatch-permission refusal means this endpoint only
+                    // speaks OpenAI chat-completions; learn it and retry the
+                    // same provider with the corrected protocol.
+                    if state
+                        .learn_protocol(&endpoint.base_url, endpoint.protocol, &e)
+                        .is_some()
+                    {
+                        last_err = Some(format!(
+                            "{e}（已记住：该服务使用 OpenAI 协议，正在自动重试）"
+                        ));
+                        max_attempts += 1;
+                        continue;
+                    }
+                    last_err = Some(format!("{e}"));
                     if let Ok((_, idx, _)) = state.next_endpoint() {
                         state.mark_failed(idx);
                     }
@@ -840,9 +855,20 @@ pub async fn chat(
                 };
 
                 // Mid-stream Error: record failure, mark provider, and continue to next provider.
+                // Dispatch-permission errors are learned as a protocol switch first.
                 if let ChatEvent::Error { ref message } = event {
-                    last_err = Some(message.clone());
                     let state = app.state::<AppState>();
+                    if state
+                        .learn_protocol(&endpoint.base_url, endpoint.protocol, message)
+                        .is_some()
+                    {
+                        last_err = Some(format!(
+                            "{message}（已记住：该服务使用 OpenAI 协议，正在自动重试）"
+                        ));
+                        max_attempts += 1;
+                        continue 'outer_attempt;
+                    }
+                    last_err = Some(message.clone());
                     if let Ok((_, idx, _)) = state.next_endpoint() {
                         state.mark_failed(idx);
                     }
@@ -1195,6 +1221,7 @@ mod tests {
             model: "doubao-seed-2.0-lite".into(),
             vision: true,
             source: "ccswitch".into(),
+            protocol: "anthropic".to_string(),
         };
         let v = serde_json::to_value(&opt).unwrap();
         assert_eq!(v["providerId"], "ark");

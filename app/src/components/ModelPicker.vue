@@ -106,6 +106,7 @@ onBeforeUnmount(() => {
         >
           <span class="check">{{ current?.model === option.model && current?.providerName === option.providerName ? "✓" : "" }}</span>
           <span class="option-name">{{ option.model }}</span>
+          <span v-if="option.protocol === 'openai'" class="option-proto" title="该端点使用 OpenAI chat-completions 协议">OA</span>
           <span class="option-vision">{{ option.vision ? "视觉" : "文本" }}</span>
         </button>
       </template>
@@ -213,6 +214,14 @@ onBeforeUnmount(() => {
 .option-vision {
   font-size: 11px;
   opacity: 0.6;
+}
+.option-proto {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(64, 158, 255, 0.18);
+  color: var(--accent, #409eff);
 }
 .revert {
   border-top: 1px solid var(--border, #3a3f4b);

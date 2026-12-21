@@ -25,6 +25,10 @@ pub struct ModelOption {
     pub provider_name: String,
     pub model: String,
     pub vision: bool,
+    /// Wire dialect the backend must speak for this entry (`anthropic` |
+    /// `openai`). Surfaced so the picker can badge relays that only accept
+    /// OpenAI dispatch.
+    pub protocol: String,
     /// Where this entry came from: ccswitch | manual | failover.
     pub source: String,
 }
@@ -45,6 +49,7 @@ fn make_entry(
     model: &str,
     source: &str,
     vision_override: Option<bool>,
+    protocol: crate::llm::Protocol,
 ) -> CatalogEntry {
     let model = normalize_model(model);
     if model.is_empty() {
@@ -59,6 +64,7 @@ fn make_entry(
             provider_name: provider_name.to_string(),
             model: model.clone(),
             vision: vision_override.unwrap_or_else(|| guess_vision(&model)),
+            protocol: protocol.as_str().to_string(),
             source: source.to_string(),
         },
         base_url: base_url.to_string(),
@@ -92,6 +98,7 @@ pub fn build(home: &Path, ov: Option<&ManualOverride>) -> Vec<CatalogEntry> {
             &active.model,
             SOURCE_CCSWITCH,
             None,
+            crate::llm::Protocol::Anthropic,
         ));
     }
 
@@ -105,6 +112,26 @@ pub fn build(home: &Path, ov: Option<&ManualOverride>) -> Vec<CatalogEntry> {
                 &p.model,
                 SOURCE_CCSWITCH,
                 None,
+                p.protocol,
+            ));
+        }
+    }
+
+    // ccSwitch `codex`-type entries configured for OpenAI chat-completions
+    // (relays that reject /v1/messages dispatch). Pushed after the claude
+    // rows so dedupe keeps the Anthropic entry on a (base_url, model) tie.
+    if let Ok(providers) = ccs::list_openai_providers(&home.join(".cc-switch").join("cc-switch.db"))
+    {
+        for p in providers {
+            push(make_entry(
+                &p.id,
+                &p.name,
+                &p.base_url,
+                &p.auth_token,
+                &p.model,
+                SOURCE_CCSWITCH,
+                None,
+                crate::llm::Protocol::OpenAi,
             ));
         }
     }
@@ -129,6 +156,7 @@ pub fn build(home: &Path, ov: Option<&ManualOverride>) -> Vec<CatalogEntry> {
                 &ov.model,
                 SOURCE_MANUAL,
                 Some(ov.vision),
+                crate::llm::Protocol::Anthropic,
             ));
         }
         if let Some(cfg) = &ov.failover {
@@ -141,6 +169,7 @@ pub fn build(home: &Path, ov: Option<&ManualOverride>) -> Vec<CatalogEntry> {
                     &p.model,
                     SOURCE_FAILOVER,
                     Some(p.vision),
+                    crate::llm::Protocol::Anthropic,
                 ));
             }
         }

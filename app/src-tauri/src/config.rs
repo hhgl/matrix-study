@@ -13,6 +13,9 @@ pub struct ActiveProvider {
     pub base_url: String,
     pub model: String,
     pub auth_token: String,
+    /// Wire dialect this provider speaks (Anthropic unless the catalog says
+    /// otherwise — e.g. a relay that only accepts OpenAI dispatch).
+    pub protocol: crate::llm::Protocol,
 }
 
 /// The LLM config surfaced to the frontend (no token).
@@ -62,6 +65,7 @@ pub fn load_active_provider(home: &Path) -> Result<ActiveProvider, String> {
         base_url: env.base_url,
         model: normalize_model(&env.model),
         auth_token: env.auth_token,
+        protocol: crate::llm::Protocol::Anthropic,
     })
 }
 
@@ -99,6 +103,9 @@ pub fn resolve_provider(ccswitch: ActiveProvider, ov: Option<ManualOverride>) ->
         base_url: ov.base_url,
         model: normalize_model(&ov.model),
         auth_token,
+        // Manual overrides configure Claude-format endpoints by construction
+        // (they edit ~/.claude/settings.json env keys).
+        protocol: crate::llm::Protocol::Anthropic,
     }
 }
 
@@ -201,6 +208,7 @@ mod tests {
             base_url: "https://api.minimaxi.com/anthropic".into(),
             model: "MiniMax-M3.1-Flash".into(),
             auth_token: "minimax-token".into(),
+            protocol: crate::llm::Protocol::Anthropic,
         }
     }
 
@@ -344,6 +352,7 @@ mod tests {
             base_url: "https://ccswitch/api".into(),
             model: "ark-code-latest".into(),
             auth_token: "ccswitch-token".into(),
+            protocol: crate::llm::Protocol::Anthropic,
         }
     }
 
