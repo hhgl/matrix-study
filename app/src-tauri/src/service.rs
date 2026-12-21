@@ -1152,6 +1152,15 @@ impl AppState {
             .active()
             .cloned()
             .ok_or_else(|| "library has no active course".to_string())?;
+        // Explain a vanished course directory in user terms before the media
+        // server reports bare OS jargon ("media root … not accessible").
+        if !course.path.is_dir() {
+            return Err(format!(
+                "课程「{}」的目录不存在：{}。它可能已被移动或删除——可重新导入该课程（同一目录会自动替换这条失效记录），或从课程库中移除它。",
+                course.title,
+                course.path.display()
+            ));
+        }
         if let Some(server) = &self.media_server {
             server.set_root(course.path.clone())?;
         }
@@ -3280,6 +3289,24 @@ mod tests {
         let (_dir, state) = two_course_state();
         assert!(state.switch_course("nope").is_err());
         assert_eq!(state.course().id, "a");
+    }
+
+    #[test]
+    fn switching_to_a_course_with_a_deleted_directory_explains_and_keeps_current() {
+        let (dir, state) = two_course_state();
+        // The folder was moved/deleted behind the app's back.
+        fs::remove_dir_all(dir.path().join("course-b")).unwrap();
+
+        let err = state.switch_course("b").unwrap_err();
+        assert!(err.contains("目录不存在"), "actionable message expected: {err}");
+        assert!(err.contains("课程B"), "should name the course: {err}");
+
+        // The current course is untouched and the persisted selection is too.
+        assert_eq!(state.course().id, "a");
+        let saved = Library::load(&dir.path().join(crate::courses::LIBRARY_FILE))
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.active_course_id, "a");
     }
 
     #[test]

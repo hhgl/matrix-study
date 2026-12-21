@@ -2688,17 +2688,34 @@ pub fn build_state(app: &AppHandle) -> Result<AppState, String> {
 
     let (media_dir, default_title) = default_course_dir(&app_data_dir);
     let library_path = app_data_dir.join(crate::courses::LIBRARY_FILE);
-    let library = crate::courses::load_or_migrate(
+    let mut library = crate::courses::load_or_migrate(
         &library_path,
         media_dir,
-        data_dir,
+        data_dir.clone(),
         &default_title,
     )?;
+    // Startup resilience: the selected course's folder may have been moved or
+    // deleted since the last run. Fall back to any course that still exists
+    // (and persist the re-pointing) instead of refusing to boot.
+    if let Some(new_id) = library.ensure_active_available() {
+        eprintln!("[startup] 所选课程目录缺失，已回退到课程 {new_id}");
+        library.save(&library_path)?;
+    }
     let course = library
         .active()
         .cloned()
         .ok_or_else(|| "library has no active course".to_string())?;
-    AppState::with_course(course, library_path, app_data_dir, home)
+    match AppState::with_course(course, library_path, app_data_dir.clone(), home.clone()) {
+        Ok(state) => Ok(state),
+        Err(e) => {
+            // Last resort: every registered course directory is gone. Boot
+            // with the default media dir so the app still opens and courses
+            // can be re-imported / removed from the library.
+            eprintln!("[startup] 没有可用的课程目录（{e}）；使用默认媒体目录启动");
+            let (media_dir, _) = default_course_dir(&app_data_dir);
+            AppState::with_media_server(media_dir, data_dir, app_data_dir, home)
+        }
+    }
 }
 
 /// 划词标注：一次调用返回译文 + 解释，按内容指纹缓存。

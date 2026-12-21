@@ -150,19 +150,59 @@ impl Library {
         }
     }
 
+    /// Startup resilience: if the selected course's directory has vanished
+    /// from disk (moved, renamed, deleted), re-point the selection to the
+    /// first course whose directory still exists. Returns `Some(new id)` when
+    /// the selection was moved, `None` when it is already valid or nothing
+    /// survives to fall back to (the caller decides the last resort).
+    pub fn ensure_active_available(&mut self) -> Option<String> {
+        if self.active().map(|c| c.path.is_dir()).unwrap_or(false) {
+            return None;
+        }
+        let fallback = self
+            .courses
+            .iter()
+            .find(|c| c.path.is_dir())
+            .map(|c| c.id.clone())?;
+        self.active_course_id = fallback.clone();
+        Some(fallback)
+    }
+
     pub fn add(&mut self, mut course: Course) -> Result<(), String> {
         if course.id.trim().is_empty() {
             return Err("course id must not be empty".to_string());
         }
-        if self.courses.iter().any(|c| c.id == course.id) {
-            return Err(format!("course id already exists: {}", course.id));
-        }
+        // A stale registration whose directory no longer exists on disk must
+        // not block re-importing the same location (e.g. a deleted 3GPP spec
+        // being downloaded again): drop the dead entries instead of refusing.
+        let collides = |c: &Course| c.id == course.id || same_path(&c.path, &course.path);
+        // Duplicate checks run against LIVE registrations only…
         if let Some(existing) = self
             .courses
             .iter()
-            .find(|c| same_path(&c.path, &course.path))
+            .find(|c| collides(c) && c.path.is_dir())
         {
-            return Err(format!("该目录已经作为课程「{}」添加过了", existing.title));
+            return Err(if existing.id == course.id {
+                format!("course id already exists: {}", course.id)
+            } else {
+                format!("该目录已经作为课程「{}」添加过了", existing.title)
+            });
+        }
+        // …then the dead ones are dropped so the location can be re-imported.
+        let stale_ids: Vec<String> = self
+            .courses
+            .iter()
+            .filter(|c| collides(c))
+            .map(|c| c.id.clone())
+            .collect();
+        if !stale_ids.is_empty() {
+            if self.active_course_id.is_empty()
+                || stale_ids.iter().any(|id| *id == self.active_course_id)
+            {
+                self.active_course_id = course.id.clone();
+            }
+            self.courses
+                .retain(|c| !stale_ids.iter().any(|id| *id == c.id));
         }
         if course.title.trim().is_empty() {
             course.title = course
@@ -789,6 +829,94 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn ensure_active_available_repoints_when_the_selected_dir_vanishes() {
+        let dir = tmp();
+        let mut lib = Library::with_default_course(
+            "matrix",
+            "工程矩阵理论",
+            dir.path().join("media"),
+            dir.path().join("data"),
+        );
+        std::fs::create_dir_all(dir.path().join("phys")).unwrap();
+        lib.add(Course::new("physics", "大学物理", dir.path().join("phys")))
+            .unwrap();
+        lib.switch("matrix").unwrap(); // active selection now points at a missing dir
+
+        assert_eq!(lib.ensure_active_available().as_deref(), Some("physics"));
+        assert_eq!(lib.active_course_id, "physics");
+    }
+
+    #[test]
+    fn ensure_active_available_keeps_a_healthy_selection() {
+        let dir = tmp();
+        std::fs::create_dir_all(dir.path().join("media")).unwrap();
+        let mut lib = Library::with_default_course(
+            "matrix",
+            "工程矩阵理论",
+            dir.path().join("media"),
+            dir.path().join("data"),
+        );
+        assert_eq!(lib.ensure_active_available(), None);
+        assert_eq!(lib.active_course_id, "matrix");
+    }
+
+    #[test]
+    fn ensure_active_available_does_nothing_when_no_directory_survives() {
+        let dir = tmp();
+        let mut lib = Library::with_default_course(
+            "matrix",
+            "工程矩阵理论",
+            dir.path().join("media"),
+            dir.path().join("data"),
+        );
+        // Nothing on disk to fall back to: leave the selection as-is (the
+        // caller decides the last-resort behaviour).
+        assert_eq!(lib.ensure_active_available(), None);
+        assert_eq!(lib.active_course_id, "matrix");
+    }
+
+    #[test]
+    fn re_importing_a_course_whose_directory_vanished_replaces_the_stale_entry() {
+        let dir = tmp();
+        let mut lib = Library::with_default_course(
+            "matrix",
+            "工程矩阵理论",
+            dir.path().join("media"),
+            dir.path().join("data"),
+        );
+        let spec_dir = dir.path().join("3GPP 38.331");
+        // Registered once; the directory has since been deleted.
+        lib.add(Course::new("specid", "3GPP TS 38.331", spec_dir.clone()))
+            .unwrap();
+        lib.switch("specid").unwrap();
+
+        // Re-importing the same location must succeed, not report a duplicate.
+        lib.add(Course::new("specid", "3GPP TS 38.331", spec_dir))
+            .unwrap();
+        assert_eq!(lib.courses.iter().filter(|c| c.id == "specid").count(), 1);
+        // The re-imported course becomes the selection (the stale one is gone).
+        assert_eq!(lib.active_course_id, "specid");
+    }
+
+    #[test]
+    fn adding_a_duplicate_of_a_live_course_still_refuses() {
+        let dir = tmp();
+        let mut lib = Library::with_default_course(
+            "matrix",
+            "工程矩阵理论",
+            dir.path().join("media"),
+            dir.path().join("data"),
+        );
+        std::fs::create_dir_all(dir.path().join("live")).unwrap();
+        lib.add(Course::new("specid", "3GPP TS 38.331", dir.path().join("live")))
+            .unwrap();
+        let err = lib
+            .add(Course::new("other", "另一门课", dir.path().join("live")))
+            .unwrap_err();
+        assert!(err.contains("添加过了"), "{err}");
+    }
+
+    #[test]
     fn course_group_roundtrips_through_disk() {
         let dir = tmp();
         let path = dir.path().join(LIBRARY_FILE);
@@ -843,6 +971,11 @@ pub(crate) mod tests {
     #[test]
     fn adding_duplicates_by_id_or_path_is_refused() {
         let dir = tmp();
+        // The duplicate refusal applies to registrations whose directories
+        // still exist; vanished ones are replaced instead (see the
+        // re_importing_* test).
+        std::fs::create_dir_all(dir.path().join("media")).unwrap();
+        std::fs::create_dir_all(dir.path().join("other")).unwrap();
         let mut lib = Library::with_default_course(
             "a",
             "A",
