@@ -119,6 +119,8 @@ pub fn run() {
             commands::diary_read,
             commands::diary_save,
             commands::diary_today_draft,
+            commands::diary_save_image,
+            commands::diary_assets_dir,
             commands::load_latest_session,
             commands::list_models,
             commands::list_prompts,

@@ -9,10 +9,19 @@ vi.mock("../api", () => ({
   readDiary: vi.fn(),
   saveDiary: vi.fn(),
   saveDiaryImage: vi.fn(),
+  diaryAssetsDir: vi.fn(),
+  toAssetUrl: vi.fn((p: string) => `asset://test/${encodeURIComponent(p)}`),
   todayDiaryDraft: vi.fn(),
 }));
 
-import { listDiaryMonth, readDiary, saveDiary, saveDiaryImage, todayDiaryDraft } from "../api";
+import {
+  listDiaryMonth,
+  readDiary,
+  saveDiary,
+  saveDiaryImage,
+  diaryAssetsDir,
+  todayDiaryDraft,
+} from "../api";
 
 const TODAY = todayIso();
 const YESTERDAY = shiftDay(TODAY, -1);
@@ -35,6 +44,9 @@ beforeEach(() => {
   vi.mocked(saveDiaryImage).mockResolvedValue({
     relativePath: "assets/2026-12-21-1f2a3b.png",
   });
+  vi.mocked(diaryAssetsDir).mockResolvedValue(
+    "/Users/u/Documents/MatrixStudy-Diary/assets",
+  );
   vi.mocked(todayDiaryDraft).mockResolvedValue("");
 });
 
@@ -208,6 +220,32 @@ describe("DiaryView", () => {
       await tick();
       expect(wrapper.find("[data-diary-status]").text()).toContain("图片保存失败");
       expect(wrapper.find("[data-diary-status]").text()).toContain("磁盘已满");
+      wrapper.unmount();
+    });
+
+    it("renders a thumbnail strip for the images referenced by the body", async () => {
+      vi.mocked(readDiary).mockResolvedValue(
+        doc(TODAY, "看图：\n\n![](assets/2026-12-21-a.png)\n\n![](assets/b.webp)"),
+      );
+      const wrapper = await mountView();
+      const thumbs = wrapper.findAll("[data-diary-image]");
+      expect(thumbs).toHaveLength(2);
+      expect(thumbs[0].attributes("src")).toBe(
+        `asset://test/${encodeURIComponent(
+          "/Users/u/Documents/MatrixStudy-Diary/assets/assets/2026-12-21-a.png",
+        )}`,
+      );
+      wrapper.unmount();
+    });
+
+    it("shows the freshly pasted image in the strip right away", async () => {
+      const wrapper = await mountView();
+      const editor = wrapper.find("[data-diary-editor]");
+      await editor.trigger("paste", pasteEvent([pngItem()]));
+      await tick();
+      const thumbs = wrapper.findAll("[data-diary-image]");
+      expect(thumbs).toHaveLength(1);
+      expect(wrapper.find("[data-diary-images]").exists()).toBe(true);
       wrapper.unmount();
     });
   });

@@ -23,8 +23,9 @@
         "enable": true,
         "scope": [
           "$VIDEO/**",
-      "$APPDATA/generated/**",
-          "$APPDATA/attachments/**"
+          "$APPDATA/generated/**",
+          "$APPDATA/attachments/**",
+          "$DOCUMENT/MatrixStudy-Diary/**"
         ]
       }
     }

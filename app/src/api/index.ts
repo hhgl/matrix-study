@@ -1646,6 +1646,11 @@ export interface SavedImage {
   relativePath: string;
 }
 
+/** Absolute path of the diary `assets/` folder (for building asset:// URLs). */
+export function diaryAssetsDir(): Promise<string> {
+  return invoke("diary_assets_dir");
+}
+
 export function saveDiaryImage(input: {
   date: string;
   imageBase64: string;

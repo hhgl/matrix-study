@@ -1529,7 +1529,7 @@ impl AppState {
     /// Diary files live in `<Documents>/MatrixStudy-Diary` — user-visible,
     /// syncable, and openable by any Markdown tool.
     pub fn diary(&self) -> crate::diary::Diary {
-        crate::diary::Diary::new(crate::diary::documents_diary_root(&self.home))
+        crate::diary::Diary::at_root(crate::diary::documents_diary_root(&self.home))
     }
 
     /// Resolves the saved selection into a provider, or None when nothing is
@@ -3216,6 +3216,21 @@ mod tests {
     use super::*;
     use crate::courses::{Course, Library};
     use std::fs;
+
+    /// Regression: `diary()` must receive the Documents dir, not the diary
+    /// root — `Diary::new` appends `MatrixStudy-Diary` itself, and passing
+    /// the root produced `…/MatrixStudy-Diary/MatrixStudy-Diary/`.
+    #[test]
+    fn diary_state_root_is_the_documents_root_exactly_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let state = AppState::new(tmp.path(), tmp.path(), tmp.path(), &home);
+        assert_eq!(
+            state.diary().root(),
+            crate::diary::documents_diary_root(&home),
+            "diary root must not be nested twice"
+        );
+    }
 
     #[tokio::test]
     async fn run_analysis_reports_cancellation() {

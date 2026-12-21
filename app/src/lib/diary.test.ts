@@ -8,6 +8,7 @@ import {
   computeStreak,
   imageExtForMime,
   blobToBase64,
+  extractImageRefs,
 } from "./diary";
 
 describe("todayIso", () => {
@@ -102,5 +103,27 @@ describe("image paste helpers", () => {
   it("reads a blob as bare base64", async () => {
     const blob = new Blob([new Uint8Array([104, 105])], { type: "image/png" });
     await expect(blobToBase64(blob)).resolves.toBe(btoa("hi"));
+  });
+});
+
+describe("extractImageRefs", () => {
+  it("collects unique relative assets references in order", () => {
+    const body = [
+      "开头",
+      "![](assets/2026-12-21-a.png)",
+      "文字",
+      "![截图](assets/2026-12-21-b.webp)",
+      "![](assets/2026-12-21-a.png)",
+      "![](https://example.com/x.png)",
+      "![](/abs/path.png)",
+    ].join("\n");
+    expect(extractImageRefs(body)).toEqual([
+      "assets/2026-12-21-a.png",
+      "assets/2026-12-21-b.webp",
+    ]);
+  });
+
+  it("returns an empty list for bodies without images", () => {
+    expect(extractImageRefs("只有文字")).toEqual([]);
   });
 });

@@ -37,6 +37,7 @@ pub struct DiaryDocument {
 #[derive(Debug)]
 pub enum DiaryError {
     InvalidDate(String),
+    InvalidImage(String),
     Conflict { date: String, disk_mtime_ns: u64 },
     Io(io::Error),
 }
@@ -45,6 +46,7 @@ impl fmt::Display for DiaryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             DiaryError::InvalidDate(s) => write!(f, "日期格式无效：{s}（应为 yyyy-mm-dd）"),
+            DiaryError::InvalidImage(msg) => write!(f, "图片保存失败：{msg}"),
             DiaryError::Conflict { date, disk_mtime_ns: _ } => write!(
                 f,
                 "日记 {date} 在磁盘上已被外部修改（可能是在 Quiet/Obsidian 等工具里编辑的）。请先刷新合并，或选择强制覆盖。"
@@ -80,8 +82,15 @@ impl Diary {
     /// `documents_dir` is the parent directory (usually `~/Documents`);
     /// the diary itself lives in the `MatrixStudy-Diary` subfolder.
     pub fn new(documents_dir: impl AsRef<Path>) -> Self {
+        Self::at_root(documents_dir.as_ref().join(DIARY_DIR_NAME))
+    }
+
+    /// Constructs the diary whose notes live directly in `root` (nothing
+    /// appended) — for callers that already hold the diary root, e.g.
+    /// [`documents_diary_root`].
+    pub fn at_root(root: impl AsRef<Path>) -> Self {
         Self {
-            root: documents_dir.as_ref().join(DIARY_DIR_NAME),
+            root: root.as_ref().to_path_buf(),
         }
     }
 
@@ -177,6 +186,69 @@ impl Diary {
             mtime_ns: mtime_ns(&path),
         })
     }
+
+    /// Directory holding pasted/attached images, next to the daily notes.
+    pub fn assets_dir(&self) -> PathBuf {
+        self.root.join("assets")
+    }
+
+    /// Stores pasted image bytes under `<root>/assets/` and returns the
+    /// path to reference from a note body, relative to the diary root
+    /// (`assets/<date>-<hex>.<ext>`), so Obsidian/Quiet resolve it the
+    /// same way the app does.
+    pub fn save_image(
+        &self,
+        date: &str,
+        image_base64: &str,
+        ext: &str,
+    ) -> Result<SavedImage, DiaryError> {
+        validate_date(date)?;
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(image_base64.trim())
+            .map_err(|e| DiaryError::InvalidImage(format!("图片数据不是有效的 base64：{e}")))?;
+        if bytes.is_empty() {
+            return Err(DiaryError::InvalidImage("图片数据为空".to_string()));
+        }
+        let ext = normalized_image_ext(ext);
+        fs::create_dir_all(self.assets_dir())?;
+        let name = unique_image_name(date, &ext);
+        atomic_write(&self.assets_dir().join(&name), &bytes)?;
+        Ok(SavedImage {
+            relative_path: format!("assets/{name}"),
+        })
+    }
+}
+
+/// Image file extensions the paste flow accepts; anything else becomes `png`.
+const IMAGE_EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "svg", "avif"];
+
+/// A saved image under the diary `assets/` folder.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedImage {
+    /// Reference usable inside a note body, e.g. `assets/2026-12-21-1f3a2.png`.
+    pub relative_path: String,
+}
+
+fn normalized_image_ext(ext: &str) -> String {
+    let lower = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    if IMAGE_EXTENSIONS.contains(&lower.as_str()) {
+        lower
+    } else {
+        "png".to_string()
+    }
+}
+
+fn unique_image_name(date: &str, ext: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static IMAGE_SEQ: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = IMAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{date}-{nanos:x}{seq:02x}.{ext}")
 }
 
 // ---------------------------------------------------------------------------
@@ -421,6 +493,68 @@ mod tests {
 
     fn diary(dir: &Path) -> Diary {
         Diary::new(dir)
+    }
+
+    fn b64(bytes: &[u8]) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    #[test]
+    fn at_root_places_notes_directly_in_the_given_directory() {
+        let dir = tmp();
+        let d = Diary::at_root(dir.path());
+        assert_eq!(d.file_for("2026-12-21").unwrap(), dir.path().join("2026-12-21.md"));
+    }
+
+    #[test]
+    fn save_image_writes_bytes_into_assets_and_returns_relative_path() {
+        let dir = tmp();
+        let d = diary(dir.path());
+        let bytes = b"\x89PNG\r\n\x1a\npixeldata";
+        let saved = d
+            .save_image("2026-12-21", &b64(bytes), "png")
+            .unwrap();
+        assert!(saved.relative_path.starts_with("assets/2026-12-21-"));
+        assert!(saved.relative_path.ends_with(".png"));
+        let stored = fs::read(d.assets_dir().join(&saved.relative_path["assets/".len()..])).unwrap();
+        assert_eq!(stored, bytes.as_slice());
+    }
+
+    #[test]
+    fn save_image_normalizes_extensions_with_a_whitelist() {
+        let dir = tmp();
+        let d = diary(dir.path());
+        let jpeg = d.save_image("2026-12-21", &b64(b"jpg"), ".JPEG").unwrap();
+        assert!(jpeg.relative_path.ends_with(".jpeg"));
+        let webp = d.save_image("2026-12-21", &b64(b"w"), "WebP").unwrap();
+        assert!(webp.relative_path.ends_with(".webp"));
+        // Unknown extensions fall back to png instead of trusting the input.
+        let odd = d.save_image("2026-12-21", &b64(b"x"), "../../evil.sh").unwrap();
+        assert!(odd.relative_path.ends_with(".png"));
+        // The only slash is the `assets/` prefix — sanitized ext adds none.
+        assert_eq!(odd.relative_path.matches('/').count(), 1);
+        let name = &odd.relative_path["assets/".len()..];
+        assert!(!name.contains('/'));
+    }
+
+    #[test]
+    fn save_image_names_are_unique_for_rapid_calls() {
+        let dir = tmp();
+        let d = diary(dir.path());
+        let a = d.save_image("2026-12-21", &b64(b"1"), "png").unwrap();
+        let b = d.save_image("2026-12-21", &b64(b"2"), "png").unwrap();
+        assert_ne!(a.relative_path, b.relative_path);
+        assert_eq!(fs::read_dir(d.assets_dir()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn save_image_rejects_bad_base64_and_empty_payload_and_bad_date() {
+        let dir = tmp();
+        let d = diary(dir.path());
+        assert!(d.save_image("2026-12-21", "not-base64!!", "png").is_err());
+        assert!(d.save_image("2026-12-21", &b64(b""), "png").is_err());
+        assert!(d.save_image("2026-2-21", &b64(b"x"), "png").is_err());
     }
 
     #[test]

@@ -988,6 +988,33 @@ pub fn diary_today_draft(
     Ok(build_today_draft(&today, &activity))
 }
 
+/// Stores a pasted image under `<diary root>/assets/` and returns the
+/// markdown-relative path to insert into the note body. `date` only feeds
+/// the file name; the payload is base64 so the IPC stays a plain string.
+#[tauri::command]
+pub fn diary_save_image(
+    state: State<'_, AppState>,
+    date: String,
+    image_base64: String,
+    ext: String,
+) -> Result<crate::diary::SavedImage, String> {
+    state
+        .diary()
+        .save_image(&date, &image_base64, &ext)
+        .map_err(|e| e.to_string())
+}
+
+/// Absolute path of the diary `assets/` folder, for the frontend to build
+/// `asset://` URLs from the relative references stored in note bodies.
+#[tauri::command]
+pub fn diary_assets_dir(state: State<'_, AppState>) -> Result<String, String> {
+    Ok(state
+        .diary()
+        .assets_dir()
+        .to_string_lossy()
+        .into_owned())
+}
+
 fn build_today_draft(today: &str, a: &crate::store::TodayActivity) -> String {
     if a.user_messages == 0 && a.new_sessions == 0 && a.highlights == 0 && a.annotations == 0 {
         return String::new();

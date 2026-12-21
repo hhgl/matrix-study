@@ -5,6 +5,8 @@ import {
   readDiary,
   saveDiary,
   saveDiaryImage,
+  diaryAssetsDir,
+  toAssetUrl,
   todayDiaryDraft,
   type DiaryDaySummary,
 } from "../api";
@@ -12,6 +14,7 @@ import {
   blobToBase64,
   computeStreak,
   daysInMonth,
+  extractImageRefs,
   imageExtForMime,
   localMidnightMs,
   monthOf,
@@ -41,6 +44,16 @@ const status = ref("");
 const draft = ref("");
 const editorEl = ref<HTMLTextAreaElement | null>(null);
 const pasting = ref(false);
+const assetsDir = ref("");
+
+/// Images referenced by the current body, for the preview strip.
+const imageRefs = computed(() => extractImageRefs(body.value));
+
+function assetSrc(relativePath: string): string {
+  return assetsDir.value
+    ? toAssetUrl(`${assetsDir.value}/${relativePath}`)
+    : "";
+}
 
 const entryByDate = computed(() => {
   const map = new Map<string, DiaryDaySummary>();
@@ -236,6 +249,13 @@ function onEditorKeydown(event: KeyboardEvent): void {
 }
 
 onMounted(async () => {
+  void diaryAssetsDir()
+    .then((dir) => {
+      assetsDir.value = dir;
+    })
+    .catch(() => {
+      assetsDir.value = "";
+    });
   await loadMonth(month.value);
   await loadEntry(selected.value);
   try {
@@ -338,6 +358,22 @@ onMounted(async () => {
           @keydown="onEditorKeydown"
           @paste="onEditorPaste"
         ></textarea>
+        <div v-if="imageRefs.length" class="image-strip" data-diary-images>
+          <figure
+            v-for="ref in imageRefs"
+            :key="ref"
+            class="image-thumb"
+            :title="ref"
+          >
+            <img
+              :src="assetSrc(ref)"
+              :alt="ref"
+              loading="lazy"
+              data-diary-image
+            />
+            <figcaption>{{ ref.replace(/^assets\//, "") }}</figcaption>
+          </figure>
+        </div>
         <footer class="editor-foot">
           <span data-diary-words>{{ body.length }} 字</span>
           <span v-if="pasting" data-diary-pasting>正在保存图片…</span>
@@ -531,6 +567,38 @@ onMounted(async () => {
   line-height: 1.7;
   font-family: inherit;
   outline: none;
+}
+
+.image-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.image-thumb {
+  margin: 0;
+  max-width: 220px;
+}
+
+.image-thumb img {
+  display: block;
+  max-width: 220px;
+  max-height: 140px;
+  object-fit: contain;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.image-thumb figcaption {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .editor-body:focus {
   border-color: var(--accent);

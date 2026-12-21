@@ -59,3 +59,16 @@ export async function blobToBase64(blob: Blob): Promise<string> {
   }
   return btoa(binary);
 }
+
+/// Image references (`![](assets/…)`) present in a note body, in order,
+/// deduplicated. Only relative `assets/` references are collected —
+/// remote URLs and other paths are left alone.
+export function extractImageRefs(body: string): string[] {
+  const refs: string[] = [];
+  const pattern = /!\[[^\]]*\]\((assets\/[^)\s]+)\)/g;
+  for (const match of body.matchAll(pattern)) {
+    const ref = match[1];
+    if (!refs.includes(ref)) refs.push(ref);
+  }
+  return refs;
+}
