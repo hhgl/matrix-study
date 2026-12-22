@@ -11,6 +11,8 @@ let progressHandlers: ((progress: ResearchProgress) => void)[] = [];
 const listSkillsMock = vi.fn();
 const listMindsMock = vi.fn();
 const deleteMindMock = vi.fn();
+const loadNotebooksMock = vi.fn();
+const saveNoteMock = vi.fn();
 
 const CATALOG: SkillCatalog = {
   skills: [
@@ -82,13 +84,14 @@ vi.mock("../api", async (importOriginal) => {
       return () => undefined;
     }),
     loadResearchHistory: (...a: unknown[]) => loadHistoryMock(...a),
-    loadPaperNotebooks: vi.fn(() => Promise.resolve([])),
+    loadPaperNotebooks: (...a: unknown[]) => loadNotebooksMock(...a),
     listNotebookLmNotebooks: vi.fn(() => Promise.resolve([])),
     listSkills: (...a: unknown[]) => listSkillsMock(...a),
     listAgentMemories: (...a: unknown[]) => listMindsMock(...a),
     deleteAgentMemory: (...a: unknown[]) => deleteMindMock(...a),
     getLlmConfig: vi.fn(() => new Promise(() => {})),
     listModels: vi.fn(() => Promise.resolve([])),
+    saveResearchNote: (...a: unknown[]) => saveNoteMock(...a),
   };
 });
 
@@ -102,8 +105,9 @@ function mountAssistant(
   });
 }
 
-async function openConversation(w: ReturnType<typeof mountAssistant>, id = "conv-1") {
-  await w.get('[data-role="conversation-select"]').setValue(id);
+// The history selector is gone: a library's thread auto-opens on mount and
+// on library switch, so "opening a conversation" is just awaiting restore.
+async function openConversation(_w: ReturnType<typeof mountAssistant>, _id = "conv-1") {
   await flushPromises();
 }
 
@@ -112,11 +116,15 @@ beforeEach(() => {
   localStorage.clear();
   progressHandlers = [];
   cancelMock.mockReset().mockResolvedValue(undefined);
-  askMock.mockReset().mockResolvedValue(CONVERSATION);
+  // Fresh clone per test: send() stamps groupId onto the resolved object,
+  // and the fixture is shared module state.
+  askMock.mockReset().mockResolvedValue(structuredClone(CONVERSATION));
   loadHistoryMock.mockReset().mockResolvedValue([]);
   listSkillsMock.mockReset().mockResolvedValue(CATALOG);
   listMindsMock.mockReset().mockResolvedValue([]);
   deleteMindMock.mockReset().mockResolvedValue(true);
+  loadNotebooksMock.mockReset().mockResolvedValue([]);
+  saveNoteMock.mockReset().mockResolvedValue(undefined);
 });
 
 describe("ResearchAssistant skills", () => {
@@ -168,6 +176,37 @@ describe("ResearchAssistant skills", () => {
     w.unmount();
   });
 
+  it("keeps conversation meta out of the reading area", async () => {
+    loadHistoryMock.mockResolvedValue([
+      {
+        ...structuredClone(CONVERSATION),
+        turns: [
+          {
+            ...structuredClone(CONVERSATION.turns[0]),
+            skillsLoaded: ["nature-paper-xray", "demo"],
+            sourceIds: ["paper-demo"],
+            coverage: [{ sourceId: "paper-demo", title: "滑动窗口注意力", directPassages: 2, verifiedQuotes: 0 }],
+            context: { documents: 1, passages: 3, notes: 0, memories: 2 },
+            provider: "notebooklm",
+          },
+        ],
+      },
+    ]);
+    const w = mountAssistant();
+    await flushPromises();
+    const text = w.text();
+    expect(w.find('[data-role="turn-skills"]').exists()).toBe(false);
+    expect(w.find("article .scope").exists()).toBe(false);
+    expect(w.find("article .citation").exists()).toBe(false);
+    expect(w.find("article .turn-time").exists()).toBe(false);
+    for (const noise of ["本轮文献", "装载技能", "证据覆盖", "本轮回答使用", "NotebookLM ·"]) {
+      expect(text).not.toContain(noise);
+    }
+    // The answer itself still renders.
+    expect(w.find(".answer").text()).toContain("滑动窗口注意力");
+    w.unmount();
+  });
+
   it("marks failed turns and retries them with the same request id", async () => {
     const failed: ResearchConversation = {
       ...CONVERSATION,
@@ -207,29 +246,72 @@ describe("ResearchAssistant skills", () => {
     w.unmount();
   });
 
-  it("labels the history selector so the entry is discoverable", async () => {
+  it("auto-opens the library thread and has no history selector", async () => {
     loadHistoryMock.mockResolvedValue([CONVERSATION]);
     const w = mountAssistant();
     await flushPromises();
-    const label = w.get('[data-role="history-label"]');
-    expect(label.text()).toContain("历史");
-    // Visible label must point at the actual select (accessible association).
-    const select = w.get('[data-role="conversation-select"]');
-    expect(label.attributes("for")).toBe(select.attributes("id"));
+    expect(w.find('[data-role="conversation-select"]').exists()).toBe(false);
+    // The default-group thread is already open: its turn renders immediately.
+    expect(w.text()).toContain("论文采用滑动窗口注意力");
     w.unmount();
   });
 
-  it("renders NotebookLM-style time, copy and feedback actions", async () => {
+  it("keeps one accumulating thread: changing sources stays in the conversation", async () => {
+    askMock.mockImplementation((request: ResearchRequest) =>
+      Promise.resolve({ ...CONVERSATION, id: request.conversationId, groupId: request.groupId }),
+    );
+    const w = mountAssistant([{ id: "grp-1", name: "爱立信", paperIds: ["paper-demo", "paper-two"] }]);
+    await flushPromises();
+    const assistant = w.vm as unknown as { setSources: (ids: string[], topic?: string, q?: string, mode?: string) => void };
+    assistant.setSources(["paper-demo"], undefined, "第一个问题", "closeReading");
+    await flushPromises();
+    await w.get("textarea").setValue("第一个问题");
+    await w.get("form.composer").trigger("submit.prevent");
+    await flushPromises();
+    const first = askMock.mock.calls[0][0] as ResearchRequest;
+    // NotebookLM behaviour: picking sources inside the open library must not
+    // spawn a fresh thread — the conversation keeps accumulating.
+    assistant.setSources(["paper-demo", "paper-two"]);
+    await flushPromises();
+    await w.get("textarea").setValue("第二个问题");
+    await w.get("form.composer").trigger("submit.prevent");
+    await flushPromises();
+    const second = askMock.mock.calls[1][0] as ResearchRequest;
+    expect(second.conversationId).toBe(first.conversationId);
+    expect(second.sourceIds).toEqual(["paper-demo", "paper-two"]);
+    w.unmount();
+  });
+
+  it("continues the open library's thread when asking right after switching libraries", async () => {
+    const groupConversation: ResearchConversation = { ...CONVERSATION, id: "conv-grp2", groupId: "grp-2", title: "库二旧话题" };
+    loadHistoryMock.mockResolvedValue([groupConversation, CONVERSATION]);
+    const w = mountAssistant([
+      { id: "grp-1", name: "库一", paperIds: ["paper-demo"] },
+      { id: "grp-2", name: "库二", paperIds: ["paper-demo"] },
+    ]);
+    await flushPromises();
+    await w.get('[data-role="library-select"]').setValue("grp-2");
+    await flushPromises();
+    await w.get("textarea").setValue("接着这个库聊");
+    await w.get("form.composer").trigger("submit.prevent");
+    await flushPromises();
+    const sent = askMock.mock.calls[0][0] as ResearchRequest;
+    expect(sent.conversationId).toBe("conv-grp2");
+    w.unmount();
+  });
+
+  it("renders the answer action row with icon buttons", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     loadHistoryMock.mockResolvedValue([CONVERSATION]);
     const w = mountAssistant();
     await flushPromises();
     await openConversation(w);
-    expect(w.get(".turn-time").text()).toContain("今天 ·");
+    expect(w.find(".turn-time").exists()).toBe(false);
+    expect(w.get('[data-action="save-note"]').text()).toContain("保存到专题");
     await w.get('[data-action="copy-answer"]').trigger("click");
     expect(writeText).toHaveBeenCalledWith("论文采用滑动窗口注意力。");
-    expect(w.get('[data-action="copy-answer"]').text()).toBe("已复制");
+    expect(w.get('[data-action="copy-answer"]').attributes("aria-label")).toBe("已复制");
     const up = w.get('[data-action="feedback-up"]');
     await up.trigger("click");
     expect(up.attributes("aria-pressed")).toBe("true");
@@ -278,10 +360,29 @@ describe("ResearchAssistant skills", () => {
     expect(values).not.toContain("");
     // defaults to the first library instead of mixing everything
     expect((select.element as HTMLSelectElement).value).toBe("g1");
-    // the add-source picker offers only the open library's documents
-    await w.get('[data-action="add-source"]').trigger("click");
+    // the left checklist offers only the open library's documents
+    // (composer-embedded picker was removed — sources come from the left list)
     expect(w.text()).toContain("Mistral 7B");
     expect(w.text()).not.toContain("另一篇论文");
+    w.unmount();
+  });
+
+  it("keeps the composer minimal: sources come from the left list only", async () => {
+    const w = mountAssistant([{ id: "g1", name: "RAN 论文组", paperIds: ["paper-demo"] }]);
+    await flushPromises();
+    // no composer-embedded picker, no sources chip, no @-mention hint
+    expect(w.find('[data-role="source-picker"]').exists()).toBe(false);
+    expect(w.find(".sources-chip").exists()).toBe(false);
+    expect(w.get("textarea").attributes("placeholder")).not.toContain("@");
+    // typing @ no longer opens anything
+    await w.get("textarea").setValue("对比 @");
+    expect(w.find('[data-role="source-picker"]').exists()).toBe(false);
+    // scope still flows from the left checklist into the request
+    await w.find('[data-source-check="paper-demo"]').setValue(true);
+    await w.get("textarea").setValue("这篇论文的方法？");
+    await w.get("form.composer").trigger("submit.prevent");
+    await flushPromises();
+    expect((askMock.mock.calls[0][0] as ResearchRequest).sourceIds).toEqual(["paper-demo"]);
     w.unmount();
   });
 
@@ -301,7 +402,8 @@ describe("ResearchAssistant skills", () => {
     assistant.setSources(["paper-two"]);
     await flushPromises();
     expect((w.get('[data-role="library-select"]').element as HTMLSelectElement).value).toBe("g2");
-    await w.get('[data-action="add-source"]').trigger("click");
+    // the owning library's checklist shows only its own document
+    expect(w.find('[data-source-check="paper-two"]').exists()).toBe(true);
     expect(w.text()).toContain("另一篇论文");
     expect(w.text()).not.toContain("Mistral 7B");
     w.unmount();
@@ -394,23 +496,28 @@ describe("ResearchAssistant skills", () => {
     w.unmount();
   });
 
-  it("lists saved notes in the studio panel", async () => {
+  it("opens a saved note in the markdown reader, topic jump stays inside", async () => {
     const notebook: PaperNotebook = {
       id: "nb-1",
       title: "世界模型专题",
       question: "Q",
       sources: ["paper-demo"],
-      notes: [{ id: "note-1", title: "滑动窗口注意力", text: "…" }],
+      notes: [{ id: "note-1", title: "滑动窗口注意力", text: "## 要点\n\n这是**核心**结论。" }],
     };
-    const { loadPaperNotebooks } = await import("../api");
-    (loadPaperNotebooks as ReturnType<typeof vi.fn>).mockResolvedValue([notebook]);
+    loadNotebooksMock.mockResolvedValue([notebook]);
     const w = mountAssistant();
     await flushPromises();
     const note = w.get('[data-role="studio-note"]');
     expect(note.text()).toContain("滑动窗口注意力");
     expect(note.text()).toContain("1 个来源 · 世界模型专题");
     await note.get("button").trigger("click");
+    const reader = w.get('[data-role="note-reader"]');
+    expect(reader.text()).toContain("滑动窗口注意力");
+    expect(reader.text()).toContain("1 个来源 · 世界模型专题");
+    expect(reader.find(".reader-body").html()).toContain("<strong>核心</strong>");
+    await reader.get('[data-action="open-topic"]').trigger("click");
     expect(w.emitted("open-topic")?.[0]).toEqual(["nb-1"]);
+    expect(w.find('[data-role="note-reader"]').exists()).toBe(false);
     w.unmount();
   });
 
@@ -445,11 +552,8 @@ describe("ResearchAssistant skills", () => {
     await flushPromises();
     await w.get('[data-role="library-select"]').setValue("g1");
     await flushPromises();
-    const options = w.findAll('[data-role="conversation-select"] option').map(o => o.element.textContent ?? "");
-    expect(options.join("|")).toContain("库内对话");
-    expect(options.join("|")).toContain("旧对话");
-    expect(options.join("|")).not.toContain("别的库的对话");
-    await openConversation(w, "conv-in");
+    // Switching the library auto-opens THAT library's newest thread.
+    expect((w.vm as unknown as { selected: string }).selected).toBe("conv-in");
     await w.get("textarea").setValue("这篇论文的方法？");
     await w.get("form.composer").trigger("submit.prevent");
     await flushPromises();
@@ -458,8 +562,45 @@ describe("ResearchAssistant skills", () => {
     w.unmount();
   });
 
+describe("ResearchAssistant save to notebook", () => {
+  it("saves the answer as a notebook note from the inline form", async () => {
+    loadHistoryMock.mockResolvedValue([structuredClone(CONVERSATION)]);
+    loadNotebooksMock.mockResolvedValue([{ id: "nb-1", title: "专题 A", notes: [] }]);
+    const w = mountAssistant();
+    await flushPromises();
+    await w.get('[data-action="save-note"]').trigger("click");
+    await flushPromises();
+    const form = w.get("form.save-note");
+    expect((form.get("select").element as HTMLSelectElement).value).toBe("nb-1");
+    await form.get("input").setValue("我的笔记");
+    await form.get("textarea").setValue("整理后的正文");
+    await form.trigger("submit.prevent");
+    await flushPromises();
+    expect(saveNoteMock).toHaveBeenCalledWith({
+      conversationId: "conv-1",
+      turnId: "turn-1",
+      notebookId: "nb-1",
+      title: "我的笔记",
+      text: "整理后的正文",
+    });
+    expect(w.find("form.save-note").exists()).toBe(false);
+    expect(w.get('[role="status"]').text()).toContain("已保存到专题");
+    w.unmount();
+  });
+
+  it("explains when there is no notebook to save into", async () => {
+    loadHistoryMock.mockResolvedValue([structuredClone(CONVERSATION)]);
+    const w = mountAssistant();
+    await flushPromises();
+    await w.get('[data-action="save-note"]').trigger("click");
+    await flushPromises();
+    expect(w.get("form.save-note").text()).toContain("请先在专题文献库创建专题");
+    w.unmount();
+  });
+});
+
 describe("ResearchAssistant memory", () => {
-  it("shows the long-term memory count and lets the user review and delete memories", async () => {
+  it("lets the user review and delete long-term memories from the memory panel", async () => {
     const withMemory: ResearchConversation = {
       ...CONVERSATION,
       turns: [{ ...CONVERSATION.turns[0], context: { documents: 1, passages: 3, notes: 0, memories: 2 } }],
@@ -472,7 +613,6 @@ describe("ResearchAssistant memory", () => {
     const w = mountAssistant();
     await flushPromises();
     await openConversation(w);
-    expect(w.text()).toContain("2 条长期记忆");
     await w.get('[data-role="memory-toggle"]').trigger("click");
     await flushPromises();
     const panel = w.get('[data-role="memory-panel"]');

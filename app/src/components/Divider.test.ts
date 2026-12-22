@@ -73,6 +73,7 @@ describe("Divider", () => {
       expect(layout.paneDragging.value).toBe(false);
       await handle.trigger("pointerdown", { clientX: 500, clientY: 100, pointerId: 1 });
       expect(layout.paneDragging.value).toBe(true);
+      expect(document.body.style.cursor).toBe("col-resize");
       // Text selection must be suppressed for the whole drag, otherwise the
       // pointer sweep across the PDF text layer flashes a selection. The
       // class+!important rule is the only form WebKit actually honours here
@@ -83,6 +84,7 @@ describe("Divider", () => {
       await handle.trigger("pointerup", { clientX: 460, clientY: 100, pointerId: 1 });
       expect(layout.paneDragging.value).toBe(false);
       expect(document.documentElement.classList.contains("pane-dragging")).toBe(false);
+      expect(document.body.style.cursor).toBe("");
     } finally {
       capture.mockRestore();
       release.mockRestore();
@@ -107,6 +109,62 @@ describe("Divider", () => {
       capture.mockRestore();
       release.mockRestore();
     }
+  });
+
+  // Regression: the resize cursor is set on <body> while dragging, so losing
+  // the pointerup (handle unmounted when the pane collapses, capture lost,
+  // window blur) used to leave col-resize stuck on every pane of the app.
+  async function expectGlobalCursorCleanedUp(
+    end: (layout: ReturnType<typeof useSplitLayout>, wrapper: { unmount: () => void }) => Promise<void> | void,
+  ) {
+    const capture = vi
+      .spyOn(HTMLElement.prototype, "setPointerCapture")
+      .mockImplementation(() => undefined);
+    const release = vi
+      .spyOn(HTMLElement.prototype, "releasePointerCapture")
+      .mockImplementation(() => undefined);
+    try {
+      const { wrapper, layout } = makeDivider("left");
+      const handle = wrapper.find("[data-role='handle']");
+      await handle.trigger("pointerdown", { clientX: 500, clientY: 100, pointerId: 1 });
+      expect(layout.paneDragging.value).toBe(true);
+      expect(document.body.style.cursor).toBe("col-resize");
+      await end(layout, wrapper);
+      expect(layout.paneDragging.value).toBe(false);
+      expect(document.documentElement.classList.contains("pane-dragging")).toBe(false);
+      expect(document.body.style.cursor).toBe("");
+    } finally {
+      document.body.style.cursor = "";
+      document.documentElement.classList.remove("pane-dragging");
+      capture.mockRestore();
+      release.mockRestore();
+    }
+  }
+
+  it("cleans up the global cursor when pointerup is delivered outside the handle", async () => {
+    await expectGlobalCursorCleanedUp(() => {
+      window.dispatchEvent(new Event("pointerup"));
+    });
+  });
+
+  it("cleans up the global cursor when the dragged pane collapses mid-drag", async () => {
+    await expectGlobalCursorCleanedUp(async (layout) => {
+      layout.dragLeftBoundary(-9999);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      window.dispatchEvent(new Event("pointerup"));
+    });
+  });
+
+  it("cleans up the global cursor on window blur while dragging", async () => {
+    await expectGlobalCursorCleanedUp(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+  });
+
+  it("cleans up the global cursor when the divider unmounts mid-drag", async () => {
+    await expectGlobalCursorCleanedUp((_layout, wrapper) => {
+      wrapper.unmount();
+    });
   });
 
   it("renders a floating restore strip for the center pane when collapsed", async () => {

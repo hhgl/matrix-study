@@ -12,6 +12,7 @@ import { splitFollowups } from "../lib/followupQuestions";
 import { formatClock } from "../lib/formatClock";
 import { saveChatNote } from "../api";
 import type { Citation } from "../api";
+import { pasteImagesInto } from "../lib/imagePaste";
 
 const chat = useChatStore();
 const indexStore = useIndexStore();
@@ -159,6 +160,12 @@ function htmlFor(text: string, key: object): string {
   const html = renderMarkdown(hideImageMarkers(text));
   mdCache.set(key, { text, html });
   return html;
+}
+
+/// A pasted screenshot attaches to the next message like a PDF box-select
+/// capture; text pastes keep their native behaviour.
+async function onInputPaste(event: ClipboardEvent): Promise<void> {
+  await pasteImagesInto(event, (image) => chat.addPendingImage(image));
 }
 
 function onKeydown(e: KeyboardEvent) {
@@ -317,10 +324,10 @@ watch(followups, async () => {
           规范阅读问答：以无线通信（4G/5G/6G）专家视角，依据规范原文回答，结论标注条款/章节与页码；规范未规定的内容会明确说明，并区分原文与专业解释。可以在 PDF 上「框选截图」把条款或图附在问题里。
         </template>
         <template v-else-if="(indexStore.index?.episodes.length ?? 0) > 0 || !indexStore.loaded">
-          暂停视频后在这里提问。问题会自动附带当前播放位置前后约 2 分钟的讲课转写作为上下文。也可以在 PDF 上「框选截图」把题图附在问题里。
+          暂停视频后在这里提问。问题会自动附带当前播放位置前后约 2 分钟的讲课转写作为上下文。可以直接把截图粘贴进输入框，或在 PDF 上「框选截图」把题图附在问题里。
         </template>
         <template v-else>
-          在这里提问。这一课程没有视频，问题不会附带视频转写；可以在 PDF 上「框选截图」把题目或段落附在问题里。
+          在这里提问。这一课程没有视频，问题不会附带视频转写；可以把截图粘贴进输入框，或在 PDF 上「框选截图」把题目或段落附在问题里。
         </template>
       </div>
       <div
@@ -465,6 +472,7 @@ watch(followups, async () => {
         rows="2"
         placeholder="向助教提问…(Enter 发送,Shift+Enter 换行)"
         @keydown="onKeydown"
+        @paste="onInputPaste"
       />
       <button
         type="button"

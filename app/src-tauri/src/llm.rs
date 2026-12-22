@@ -540,7 +540,62 @@ pub async fn complete(
     prompt: &str,
     max_tokens: u32,
 ) -> Result<String, String> {
-    post_messages(ep, system, json!(prompt), max_tokens).await
+    complete_with_timeout(ep, system, prompt, max_tokens, ONE_SHOT_TIMEOUT_SECS).await
+}
+
+/// [`complete`] with an explicit client timeout, for slow generations:
+/// a 16-section paper card on a relay can take minutes non-streaming,
+/// and the default [`ONE_SHOT_TIMEOUT_SECS`] aborts mid-generation with a
+/// bare "error sending request".
+pub async fn complete_with_timeout(
+    ep: &ChatEndpoint,
+    system: &str,
+    prompt: &str,
+    max_tokens: u32,
+    timeout_secs: u64,
+) -> Result<String, String> {
+    post_messages(ep, system, json!(prompt), max_tokens, timeout_secs).await
+}
+
+/// Default client timeout for the small one-shot helpers (summaries, frame
+/// analysis): fail fast enough that the UI does not feel hung.
+const ONE_SHOT_TIMEOUT_SECS: u64 = 120;
+
+/// Paper cards ask for a 16-section essay at up to 8000 tokens; slow relays
+/// buffer the whole completion before responding, which blew the old
+/// fixed 120s budget (the 23:5x 研读卡片 failure).
+pub const CARD_TIMEOUT_SECS: u64 = 600;
+
+/// Card generation and other slow, long one-shot outputs. Streams the
+/// completion and returns the joined text: Cloudflare-fronted relays kill
+/// non-streaming requests whose origin buffers past the ~100s edge window
+/// (HTTP 524, the 00:07 研读卡片 failure), while a streaming reply keeps
+/// bytes flowing and is read without a deadline.
+pub async fn complete_streaming(
+    ep: &ChatEndpoint,
+    system: &str,
+    prompt: &str,
+    max_tokens: u32,
+) -> Result<String, String> {
+    let body = json!({
+        "model": ep.model,
+        "max_tokens": max_tokens,
+        "system": system,
+        "messages": [ { "role": "user", "content": prompt } ],
+    });
+    let mut stream = Box::pin(stream_chat_with_body(ep, body, max_tokens).await?);
+    let mut text = String::new();
+    while let Some(event) = stream.next().await {
+        match event? {
+            SseEvent::TextDelta(delta) => text.push_str(&delta),
+            SseEvent::Error(msg) => return Err(msg),
+            _ => {}
+        }
+    }
+    if text.trim().is_empty() {
+        return Err("模型没有返回文本（流式回复为空）".to_string());
+    }
+    Ok(text)
 }
 
 /// Same as [`complete`] but attaches images to the user turn (vision model
@@ -566,7 +621,23 @@ pub async fn complete_with_images(
         })
         .collect();
     content.push(json!({"type": "text", "text": prompt}));
-    post_messages(ep, system, Value::Array(content), max_tokens).await
+    post_messages(ep, system, Value::Array(content), max_tokens, ONE_SHOT_TIMEOUT_SECS).await
+}
+
+/// reqwest's Display is just "error sending request for url (...)"; the
+/// real cause (DNS / connect refused / operation timed out / TLS) lives in
+/// the `source` chain. Flatten the chain so failures are diagnosable.
+pub fn error_chain(err: &(dyn std::error::Error + 'static)) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut source = err.source();
+    while let Some(cause) = source {
+        let text = cause.to_string();
+        if parts.last() != Some(&text) {
+            parts.push(text);
+        }
+        source = cause.source();
+    }
+    parts.join(" ← ")
 }
 
 /// Whether a provider accepts `thinking.type = "disabled"`.
@@ -589,6 +660,7 @@ async fn post_messages(
     system: &str,
     content: Value,
     max_tokens: u32,
+    timeout_secs: u64,
 ) -> Result<String, String> {
     let url = chat_url(ep);
     let mut body = match ep.protocol {
@@ -626,7 +698,7 @@ async fn post_messages(
         }
     };
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(120))
+        .timeout(std::time::Duration::from_secs(timeout_secs))
         .build()
         .map_err(|e| format!("client: {e}"))?;
 
@@ -640,7 +712,7 @@ async fn post_messages(
             .json(&body)
             .send()
             .await
-            .map_err(|e| format!("摘要请求失败: {e}"))?;
+            .map_err(|e| format!("摘要请求失败: {}", error_chain(&e)))?;
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
             let text = resp.text().await.unwrap_or_default();
@@ -1187,7 +1259,102 @@ fn rebuild_openai_stream_body(body: Value) -> Value {
 mod tests {
     use super::*;
     use futures_util::StreamExt;
+    use std::error::Error as StdError;
     use tokio::io::AsyncWriteExt;
+
+    /// Raw-TCP server that answers with an SSE body (content-length framed,
+    /// like the other mock servers here).
+    async fn spawn_sse_server(reply: String) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut reader = tokio::io::BufReader::new(&mut socket);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    break;
+                }
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                reply.len(),
+                reply
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            socket.flush().await.unwrap();
+            let _ = socket.shutdown().await;
+        });
+        format!("http://{addr}")
+    }
+
+    /// The card path must stream: a Cloudflare-fronted relay killed the
+    /// non-streaming card request with HTTP 524 once generation passed the
+    /// edge's ~100s window. Both wire dialects must join their deltas.
+    #[tokio::test]
+    async fn complete_streaming_joins_streamed_text() {
+        let sse = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"卡片\"}}\n\n\
+event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"正文\"}}\n\n\
+event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n".to_string();
+        let base_url = spawn_sse_server(sse).await;
+        let ep = ChatEndpoint {
+            base_url,
+            auth_token: "tok".into(),
+            model: "claude-test".into(),
+            system: String::new(),
+            vision: false,
+            protocol: Protocol::Anthropic,
+        };
+        let out = complete_streaming(&ep, "sys", "prompt", 500).await.unwrap();
+        assert_eq!(out, "卡片正文");
+    }
+
+    #[tokio::test]
+    async fn complete_streaming_works_over_openai_protocol() {
+        let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"世界\"}}]}\n\n\
+data: [DONE]\n\n".to_string();
+        let base_url = spawn_sse_server(sse).await;
+        let ep = ChatEndpoint {
+            base_url,
+            auth_token: "tok".into(),
+            model: "gpt-test".into(),
+            system: String::new(),
+            vision: false,
+            protocol: Protocol::OpenAi,
+        };
+        let out = complete_streaming(&ep, "sys", "prompt", 500).await.unwrap();
+        assert_eq!(out, "你好世界");
+    }
+
+    /// The reqwest-style display hides the real cause; the chain must end
+    /// with it (the 23:5x 研读卡片 "error sending request" diagnosis).
+    #[test]
+    fn error_chain_flattens_the_source_chain() {
+        #[derive(Debug)]
+        struct Wrapper(std::io::Error);
+        impl std::fmt::Display for Wrapper {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "error sending request for url (https://x)")
+            }
+        }
+        impl StdError for Wrapper {
+            fn source(&self) -> Option<&(dyn StdError + 'static)> {
+                Some(&self.0)
+            }
+        }
+        let wrapped = Wrapper(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "operation timed out",
+        ));
+        let text = error_chain(&wrapped);
+        assert!(text.starts_with("error sending request for url (https://x)"));
+        assert!(text.contains("← operation timed out"));
+    }
 
     /// A transient transport error (the 11:20 "error sending request" class)
     /// must be retried once inside `messages_with_tools`; the second attempt

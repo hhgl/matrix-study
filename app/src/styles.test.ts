@@ -83,3 +83,19 @@ describe("paper-mode layout guards", () => {
     expect(template).toContain("{ flex: '1 1 0%', width: 'auto' }");
   });
 });
+
+describe("pdf viewer scroll stability", () => {
+  const viewer = () => readFileSync(join(srcDir, "components/PdfViewer.vue"), "utf8");
+
+  it("reserves the vertical scrollbar so the width-fit cannot oscillate", () => {
+    // Regression: overflow:auto let a classic scrollbar appearing/disappearing
+    // shift clientWidth by its own width; the width fit then resized the page
+    // so its height crossed the viewport edge again, and the scrollbar kept
+    // toggling (a shaking strip beside the page that never settles).
+    const css = viewer();
+    const at = css.indexOf(".canvas-wrap {");
+    expect(at).toBeGreaterThan(0);
+    const block = css.slice(at, css.indexOf("}", at));
+    expect(block).toContain("overflow-y: scroll");
+  });
+});

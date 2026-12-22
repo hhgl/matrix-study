@@ -383,7 +383,7 @@ function exportMarkdown() {
         <p v-if="!visibleDocuments.length" role="status">没有匹配的专题文献。</p>
         <p>本轮问答已选 {{ researchSources.length }} 篇</p>
         <div class="document-grid">
-          <div v-for="source in visibleDocuments" :key="source.id">
+          <div v-for="source in visibleDocuments" :key="source.id" class="document-cell">
             <button class="document-card" type="button" @click="emit('open-source', source.id)">
               <span>{{ source.kind === "paper" ? "论文" : "协议" }}</span>
               <strong>{{ source.title }}</strong>
@@ -467,8 +467,16 @@ h4 { font-size: 16px; }
 .shelf-heading { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; }
 .shelf-heading input { max-width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); }
 .document-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 205px), 1fr)); gap: 12px; margin-top: 10px; }
-.document-card { width: 100%; display: grid; align-content: start; gap: 8px; min-height: 92px; padding: 14px; border-color: var(--line); text-align: left; overflow-wrap: anywhere; }
-.document-card:hover { border-color: var(--accent); background: var(--bg-hover); }
+/* 每格等高：卡片拉伸填满格子，勾选框统一钉在格底，整行对齐。 */
+.document-cell { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.document-cell .document-card { flex: 1; }
+.document-cell label { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 13px; cursor: pointer; }
+.document-card { width: 100%; display: grid; align-content: start; gap: 8px; min-height: 92px; padding: 14px; border-color: var(--line); text-align: left; overflow-wrap: anywhere; box-shadow: 0 1px 3px rgb(0 0 0 / 8%), 0 1px 2px rgb(0 0 0 / 6%); transition: box-shadow .18s ease, transform .18s ease, border-color .18s ease, background .18s ease; }
+.document-card:hover { border-color: var(--accent); background: var(--bg-hover); box-shadow: 0 8px 20px rgb(0 0 0 / 14%), 0 3px 8px rgb(0 0 0 / 10%); transform: translateY(-2px); }
+@media (prefers-reduced-motion: reduce) {
+  .document-card { transition: none; }
+  .document-card:hover { transform: none; }
+}
 .document-card span { color: var(--muted); font-size: 12px; }
 .notebook-main { display: grid; gap: 18px; min-width: 0; }
 .notebook-main > form { min-width: 0; margin: 0; padding: 16px; border: 1px solid var(--line); border-radius: 10px; }

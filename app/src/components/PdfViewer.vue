@@ -1709,7 +1709,14 @@ onBeforeUnmount(() => {
   /* allow the wrap to shrink when the mix pane opens: a flex item defaults to
      min-width:auto and would otherwise push the pane out of the viewport */
   min-width: 0;
-  overflow: auto;
+  /* Always reserve the vertical scrollbar. With `overflow: auto` a classic
+     scrollbar appearing/disappearing changes clientWidth by its width, the
+     fit recomputes for the new width, the page height crosses the viewport
+     edge again and the scrollbar toggles forever (a visible shaking strip
+     next to the page). A permanently present scrollbar keeps the fit width
+     stable; overlay scrollbars cost no width so they are unaffected. */
+  overflow-x: auto;
+  overflow-y: scroll;
   display: block;
   padding: 12px;
   box-sizing: border-box;

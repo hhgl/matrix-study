@@ -1,21 +1,17 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
+import DiaryEditor from "./DiaryEditor.vue";
 import {
   listDiaryMonth,
   readDiary,
   saveDiary,
-  saveDiaryImage,
   diaryAssetsDir,
-  toAssetUrl,
   todayDiaryDraft,
   type DiaryDaySummary,
 } from "../api";
 import {
-  blobToBase64,
   computeStreak,
   daysInMonth,
-  extractImageRefs,
-  imageExtForMime,
   localMidnightMs,
   monthOf,
   shiftDay,
@@ -42,18 +38,10 @@ const saving = ref(false);
 const conflict = ref(false);
 const status = ref("");
 const draft = ref("");
-const editorEl = ref<HTMLTextAreaElement | null>(null);
-const pasting = ref(false);
 const assetsDir = ref("");
-
-/// Images referenced by the current body, for the preview strip.
-const imageRefs = computed(() => extractImageRefs(body.value));
-
-function assetSrc(relativePath: string): string {
-  return assetsDir.value
-    ? toAssetUrl(`${assetsDir.value}/${relativePath}`)
-    : "";
-}
+const assetsReady = ref(false);
+const editorVersion = ref(0);
+const diaryEditorEl = ref<InstanceType<typeof DiaryEditor> | null>(null);
 
 const entryByDate = computed(() => {
   const map = new Map<string, DiaryDaySummary>();
@@ -67,6 +55,11 @@ const monthLabel = computed(() => {
   const [y, m] = month.value.split("-").map(Number);
   return `${y} 年 ${m} 月`;
 });
+
+/// Keying the editor on day + version remounts it whenever the body is
+/// replaced from outside (day switch, conflict reload) — the editor owns
+/// its content while mounted and only emits updates back.
+const editorKey = computed(() => `${selected.value}:${editorVersion.value}`);
 
 interface CalendarCell {
   date: string | null;
@@ -110,6 +103,7 @@ async function loadEntry(date: string): Promise<void> {
     tagsText.value = "";
     baseMtimeNs.value = null;
   }
+  editorVersion.value += 1;
   dirty.value = false;
   conflict.value = false;
   status.value = "";
@@ -158,9 +152,8 @@ async function selectDay(date: string): Promise<void> {
     const ok = await save();
     if (!ok && conflict.value) return; // stay until resolved
   }
+  await loadEntry(date); // body ready before the editor remounts
   selected.value = date;
-  loaded.value = false;
-  await loadEntry(date);
 }
 
 async function shiftMonth(delta: number): Promise<void> {
@@ -176,76 +169,26 @@ async function shiftMonth(delta: number): Promise<void> {
 async function insertDraft(): Promise<void> {
   const text = draft.value;
   if (!text) return;
-  body.value = body.value ? `${text}\n\n${body.value}` : `${text}\n\n`;
+  diaryEditorEl.value?.prependMarkdown(`${text}\n\n`);
   dirty.value = true;
 }
 
-/// Inserts `text` at the editor caret and puts the caret after it.
-function insertAtCursor(text: string): void {
-  const el = editorEl.value;
-  const start = el?.selectionStart ?? body.value.length;
-  const end = el?.selectionEnd ?? start;
-  body.value = body.value.slice(0, start) + text + body.value.slice(end);
+function onEditorBody(value: string): void {
+  body.value = value;
   dirty.value = true;
-  void nextTick(() => {
-    if (el) {
-      const caret = start + text.length;
-      el.selectionStart = caret;
-      el.selectionEnd = caret;
-      el.focus();
-    }
-  });
 }
 
-/// Pastes an image from the clipboard: uploads it into the diary `assets/`
-/// folder and inserts a relative markdown reference at the caret. Plain
-/// text pastes fall through to the textarea's default behaviour.
-async function onEditorPaste(event: ClipboardEvent): Promise<void> {
-  const items = event.clipboardData?.items;
-  if (!items || pasting.value) return;
-  let file: File | null = null;
-  let ext = "png";
-  for (let i = 0; i < items.length; i += 1) {
-    const item = items[i];
-    if (item.kind === "file" && item.type.startsWith("image/")) {
-      const found = item.getAsFile();
-      if (found) {
-        file = found;
-        ext = imageExtForMime(item.type);
-        break;
-      }
-    }
-  }
-  if (!file) return;
-  event.preventDefault();
-  pasting.value = true;
-  status.value = "正在保存图片…";
-  try {
-    const imageBase64 = await blobToBase64(file);
-    const saved = await saveDiaryImage({
-      date: selected.value,
-      imageBase64,
-      ext,
-    });
-    insertAtCursor(`![](${saved.relativePath})\n`);
-    status.value = `已插入图片 ${saved.relativePath}`;
-  } catch (err) {
-    status.value = `图片保存失败：${String(err)}`;
-  } finally {
-    pasting.value = false;
-  }
+function onEditorSave(): void {
+  if (dirty.value) void save();
+}
+
+function onImageError(message: string): void {
+  status.value = `图片保存失败：${message}`;
 }
 
 async function reloadFromDisk(): Promise<void> {
   await loadEntry(selected.value);
   status.value = "已重新加载磁盘版本";
-}
-
-function onEditorKeydown(event: KeyboardEvent): void {
-  if ((event.metaKey || event.ctrlKey) && event.key === "s") {
-    event.preventDefault();
-    if (dirty.value) void save();
-  }
 }
 
 onMounted(async () => {
@@ -255,6 +198,9 @@ onMounted(async () => {
     })
     .catch(() => {
       assetsDir.value = "";
+    })
+    .finally(() => {
+      assetsReady.value = true;
     });
   await loadMonth(month.value);
   await loadEntry(selected.value);
@@ -347,36 +293,22 @@ onMounted(async () => {
             {{ saving ? "保存中…" : "保存" }}
           </button>
         </div>
-        <textarea
-          v-model="body"
-          ref="editorEl"
+        <DiaryEditor
+          v-if="assetsReady"
+          ref="diaryEditorEl"
+          :key="editorKey"
           class="editor-body"
-          data-diary-editor
+          :model-value="body"
+          :date="selected"
+          :assets-dir="assetsDir"
           :placeholder="selected === today ? '今天还没写。从一句话开始……' : `${selected} 还没写。`"
-          spellcheck="false"
-          @input="dirty = true"
-          @keydown="onEditorKeydown"
-          @paste="onEditorPaste"
-        ></textarea>
-        <div v-if="imageRefs.length" class="image-strip" data-diary-images>
-          <figure
-            v-for="ref in imageRefs"
-            :key="ref"
-            class="image-thumb"
-            :title="ref"
-          >
-            <img
-              :src="assetSrc(ref)"
-              :alt="ref"
-              loading="lazy"
-              data-diary-image
-            />
-            <figcaption>{{ ref.replace(/^assets\//, "") }}</figcaption>
-          </figure>
-        </div>
+          @update:model-value="onEditorBody"
+          @save="onEditorSave"
+          @image-error="onImageError"
+        />
+        <div v-else class="editor-body editor-body-loading" data-diary-editor-loading></div>
         <footer class="editor-foot">
           <span data-diary-words>{{ body.length }} 字</span>
-          <span v-if="pasting" data-diary-pasting>正在保存图片…</span>
           <span v-if="status" data-diary-status>{{ status }}</span>
         </footer>
       </section>
@@ -557,51 +489,12 @@ onMounted(async () => {
 }
 .editor-body {
   flex: 1;
-  resize: none;
+  min-height: 0;
+}
+.editor-body-loading {
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--panel);
-  color: var(--text);
-  padding: 14px;
-  font-size: 14px;
-  line-height: 1.7;
-  font-family: inherit;
-  outline: none;
-}
-
-.image-strip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  max-height: 180px;
-  overflow-y: auto;
-}
-
-.image-thumb {
-  margin: 0;
-  max-width: 220px;
-}
-
-.image-thumb img {
-  display: block;
-  max-width: 220px;
-  max-height: 140px;
-  object-fit: contain;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--panel);
-}
-
-.image-thumb figcaption {
-  margin-top: 2px;
-  font-size: 11px;
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.editor-body:focus {
-  border-color: var(--accent);
 }
 .editor-foot {
   display: flex;

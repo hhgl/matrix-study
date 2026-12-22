@@ -910,7 +910,15 @@ impl AppState {
         let mut markdown = None;
         let mut last_error = String::new();
         for budget in [4000u32, 8000] {
-            let raw = crate::llm::complete(endpoint, crate::card::CARD_SYSTEM, &prompt, budget).await?;
+            // 流式：Cloudflare 系中转 ~100s 掐断非流式源站（HTTP 524），
+            // 流式持续出字节不受影响。
+            let raw = crate::llm::complete_streaming(
+                endpoint,
+                crate::card::CARD_SYSTEM,
+                &prompt,
+                budget,
+            )
+            .await?;
             match crate::card::parse_card(&raw) {
                 Ok(parsed) => {
                     markdown = Some(parsed);
@@ -4780,14 +4788,28 @@ mod tests {
         (dir, state)
     }
 
-    fn card_body() -> String {
+    fn card_text() -> String {
         let mut card = String::new();
         for (number, title) in crate::card::SECTIONS {
             card.push_str(&format!("## {number} {title}\n\n"));
             card.push_str(&"本节依据论文原文陈述，未提供的细节写作原文未说明。".repeat(2));
             card.push_str("\n\n");
         }
-        serde_json::json!({"content": [{"type": "text", "text": card}]}).to_string()
+        card
+    }
+
+    fn card_body() -> String {
+        serde_json::json!({"content": [{"type": "text", "text": card_text()}]}).to_string()
+    }
+
+    /// The card path streams now (Cloudflare relays cut ~100s non-streaming
+    /// origins with HTTP 524); the mock must speak SSE for the parser.
+    fn card_sse_body() -> String {
+        let text = serde_json::to_string(&card_text()).unwrap();
+        format!(
+            "event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"delta\":{{\"type\":\"text_delta\",\"text\":{text}}}}}\n\n\
+event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
+        )
     }
 
     fn insights_body() -> String {
@@ -5882,6 +5904,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn research_turn_records_loaded_skills() {
+        use crate::research_history::{STATUS_COMPLETED, run_turn};
+        let (dir, state) = paper_state();
+        let skill_dir = dir.path().join("home/.claude/skills/demo");
+        fs::create_dir_all(&skill_dir).unwrap();
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: demo\ndescription: 演示技能\n---\n\n用三段式阅读法读论文。\n",
+        )
+        .unwrap();
+        let _ = state.skills_sync(None).unwrap();
+        let final_answer = serde_json::json!({
+            "content": [{"type": "text", "text": "用三段式读：方法、证据、结论 [S1]。"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 20, "output_tokens": 8}
+        })
+        .to_string();
+        let good = spawn_mock_json_server_sequence(vec![("200 OK", final_answer)]).await;
+        install_mock_ccswitch(&dir, &good);
+        let mut request = research_request("turn-skills");
+        request.skill = Some("demo".into());
+        let conversation = run_turn(&state, &mut request, &|_| {}).await.unwrap();
+        assert_eq!(conversation.turns[0].status, STATUS_COMPLETED);
+        // The turn records which skills actually loaded (picked or auto),
+        // so the UI can show feedback without digging into agent steps.
+        assert_eq!(conversation.turns[0].skills_loaded, vec!["demo".to_string()]);
+        assert_eq!(conversation.turns[0].skill.as_deref(), Some("demo"));
+    }
+
+    #[tokio::test]
     async fn research_turn_failure_is_persisted_and_retry_replaces_it() {
         use crate::research_history::{
             STATUS_COMPLETED, STATUS_FAILED, run_turn,
@@ -6407,7 +6459,7 @@ mod tests {
     async fn paper_card_is_cached_and_regenerated_on_force() {
         let (_dir, state) = paper_state();
         let endpoint = ChatEndpoint {
-            base_url: spawn_mock_json_server_multi(card_body(), 2).await,
+            base_url: spawn_mock_json_server_multi(card_sse_body(), 2).await,
             auth_token: "token".into(),
             model: "text-model".into(),
             system: "system".into(),

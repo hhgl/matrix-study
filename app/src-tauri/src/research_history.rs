@@ -12,7 +12,7 @@ fn storage_error(err: impl std::fmt::Display) -> String {
     format!("研究对话存储失败：{err}")
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Conversation {
     pub(crate) id: String,
@@ -31,7 +31,7 @@ pub(crate) struct Conversation {
     pub(crate) group_id: Option<String>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Turn {
     #[serde(default)]
@@ -44,6 +44,10 @@ pub(crate) struct Turn {
     /// Skill used for this turn (user-picked or preloaded default), if any.
     #[serde(default)]
     pub(crate) skill: Option<String>,
+    /// Skills actually loaded for this turn — the picked one, the auto
+    /// CloseReading preload, or any the model pulled via load_skill.
+    #[serde(default)]
+    pub(crate) skills_loaded: Vec<String>,
     /// Tool steps the research agent took for this turn.
     #[serde(default)]
     pub(crate) steps: Vec<crate::agent::AgentStep>,
@@ -306,6 +310,7 @@ fn running_turn(request: &ResearchRequest) -> Turn {
         mode: request.mode,
         source_ids: Some(request.source_ids.clone()),
         skill: request.skill.clone(),
+        skills_loaded: Vec::new(),
         steps: Vec::new(),
         agent: request.agent,
         status: STATUS_RUNNING.into(),
@@ -388,19 +393,99 @@ fn demote_stale_runs(history: &mut [Conversation]) -> usize {
     demoted
 }
 
+fn delete(conn: &mut Connection, id: &str) -> Result<(), String> {
+    conn.execute("DELETE FROM research_conversations WHERE id = ?1", params![id])
+        .map_err(storage_error)?;
+    Ok(())
+}
+
+/// NotebookLM 模型：一个文献库只有一条持续累计的对话。把同组的多条历史
+/// 线程并进最新一条（轮次按 created_at 归并、摘要拼接），删掉其余行。
+/// 返回合并掉的线程数。
+fn merge_library_threads(history: &mut Vec<Conversation>) -> usize {
+    let mut groups: Vec<(Option<String>, Vec<usize>)> = Vec::new();
+    for (index, conversation) in history.iter().enumerate() {
+        let key = conversation.group_id.clone();
+        if let Some((_, members)) = groups.iter_mut().find(|(group, _)| *group == key) {
+            members.push(index);
+        } else {
+            groups.push((key, vec![index]));
+        }
+    }
+    let mut removed: Vec<String> = Vec::new();
+    let mut changed: Vec<Conversation> = Vec::new();
+    for (_, members) in groups.iter().filter(|(_, members)| members.len() > 1) {
+        // history 按 updated_at 倒序：members[0] 是最新线程，作为合并目标。
+        let mut target = history[members[0]].clone();
+        let mut turns = target.turns.clone();
+        let mut summaries = Vec::new();
+        if !target.summary.is_empty() {
+            summaries.push(target.summary.clone());
+        }
+        for &index in &members[1..] {
+            let older = &history[index];
+            turns.extend(older.turns.iter().cloned());
+            if !older.summary.is_empty() {
+                summaries.push(older.summary.clone());
+            }
+            removed.push(older.id.clone());
+        }
+        turns.sort_by_key(|turn| turn.created_at);
+        target.turns = turns;
+        target.summary = summaries.join("\n\n");
+        changed.push(target);
+    }
+    if removed.is_empty() {
+        return 0;
+    }
+    for id in &removed {
+        history.retain(|conversation| conversation.id != *id);
+    }
+    for conversation in changed {
+        if let Some(slot) = history.iter_mut().find(|entry| entry.id == conversation.id) {
+            *slot = conversation;
+        }
+    }
+    removed.len()
+}
+
+/// 加载全部会话并落库两类修复：陈旧 running 轮降级、同库多线程合并
+/// （NotebookLM 模型）。返回 (history, merged_thread_count)。
+fn load_and_merge(
+    conn: &mut Connection,
+    legacy: Vec<Conversation>,
+) -> Result<(Vec<Conversation>, usize), String> {
+    let mut history = load(conn, legacy)?;
+    if demote_stale_runs(&mut history) > 0 {
+        for conversation in &history {
+            save(conn, conversation)?;
+        }
+    }
+    let merged = merge_library_threads(&mut history);
+    if merged > 0 {
+        for conversation in &history {
+            save(conn, conversation)?;
+        }
+        let live: Vec<&str> = history.iter().map(|conversation| conversation.id.as_str()).collect();
+        let stale: Vec<String> = {
+            let mut query = conn.prepare("SELECT id FROM research_conversations").map_err(storage_error)?;
+            let rows = query.query_map([], |row| row.get::<_, String>(0)).map_err(storage_error)?;
+            rows.filter_map(Result::ok).filter(|id| !live.contains(&id.as_str())).collect()
+        };
+        for id in &stale {
+            delete(conn, id)?;
+        }
+    }
+    Ok((history, merged))
+}
+
 #[tauri::command]
 pub(crate) fn load_research_history(
     state: State<'_, AppState>,
     legacy: Vec<Conversation>,
 ) -> Result<Vec<Conversation>, String> {
     let mut store = state.open_store()?;
-    let mut history = load(store.conn_mut(), legacy)?;
-    let demoted = demote_stale_runs(&mut history);
-    if demoted > 0 {
-        for conversation in &history {
-            save(store.conn_mut(), conversation)?;
-        }
-    }
+    let (history, _) = load_and_merge(store.conn_mut(), legacy)?;
     Ok(history)
 }
 
@@ -517,50 +602,52 @@ pub(crate) async fn run_turn(
         Vec::new()
     };
 
-    let result: Result<(ResearchAnswer, Vec<crate::agent::AgentStep>), (String, Vec<crate::agent::AgentStep>)> =
-        if let Some(binding) = binding {
-            crate::notebooklm::ask(state, binding, &request.question, &request.source_ids)
-                .await
-                .map(|answer| (answer, Vec::new()))
-                .map_err(|message| (message, context_steps.clone()))
-        } else if request.agent {
-            let on_step = |step: &crate::agent::AgentStep| on_progress(progress_payload(request, step));
-            crate::agent::answer(
-                state,
-                &request.question,
-                request.source_ids.clone(),
-                history,
-                request.mode,
-                notes,
-                request.skill.as_deref(),
-                &request.conversation_id,
-                request.notebook_id.as_deref(),
-                (!history_summary.trim().is_empty()).then_some(history_summary.as_str()),
-                Some(&on_step),
-            )
+    let result: Result<
+        (ResearchAnswer, Vec<crate::agent::AgentStep>, Vec<String>),
+        (String, Vec<crate::agent::AgentStep>),
+    > = if let Some(binding) = binding {
+        crate::notebooklm::ask(state, binding, &request.question, &request.source_ids)
             .await
-            .map(|outcome| (outcome.answer, outcome.steps))
-            .map_err(|failure| {
-                let mut steps = context_steps.clone();
-                steps.extend(failure.steps);
-                (failure.message, steps)
-            })
-        } else {
-            research::answer(
-                state,
-                &request.question,
-                request.source_ids.clone(),
-                history,
-                request.mode,
-                notes,
-            )
-            .await
-            .map(|answer| (answer, Vec::new()))
+            .map(|answer| (answer, Vec::new(), Vec::new()))
             .map_err(|message| (message, context_steps.clone()))
-        };
+    } else if request.agent {
+        let on_step = |step: &crate::agent::AgentStep| on_progress(progress_payload(request, step));
+        crate::agent::answer(
+            state,
+            &request.question,
+            request.source_ids.clone(),
+            history,
+            request.mode,
+            notes,
+            request.skill.as_deref(),
+            &request.conversation_id,
+            request.notebook_id.as_deref(),
+            (!history_summary.trim().is_empty()).then_some(history_summary.as_str()),
+            Some(&on_step),
+        )
+        .await
+        .map(|outcome| (outcome.answer, outcome.steps, outcome.skills))
+        .map_err(|failure| {
+            let mut steps = context_steps.clone();
+            steps.extend(failure.steps);
+            (failure.message, steps)
+        })
+    } else {
+        research::answer(
+            state,
+            &request.question,
+            request.source_ids.clone(),
+            history,
+            request.mode,
+            notes,
+        )
+        .await
+        .map(|answer| (answer, Vec::new(), Vec::new()))
+        .map_err(|message| (message, context_steps.clone()))
+    };
 
-    let (status, error, answer, steps, suggested_questions) = match result {
-        Ok((mut answer, mut steps)) => {
+    let (status, error, answer, steps, suggested_questions, skills_loaded) = match result {
+        Ok((mut answer, mut steps, skills)) => {
             let mut all = context_steps.clone();
             all.append(&mut steps);
             // 研究回答可能带 [[GEN_IMAGE: ...]] 标记（system prompt 教学）。
@@ -589,16 +676,16 @@ pub(crate) async fn run_turn(
             // NotebookLM 式推荐问题：回答完成后基于问答推测 3 个后续问题。
             // 纯 best-effort，生成失败不影响本轮回答。
             let suggested = suggest_questions(state, request, &answer.text).await;
-            (STATUS_COMPLETED, String::new(), answer, all, suggested)
+            (STATUS_COMPLETED, String::new(), answer, all, suggested, skills)
         }
         Err((message, failure_steps)) => {
             let mut all = context_steps.clone();
             all.extend(failure_steps);
             if message.trim() == CANCELLED_MESSAGE || message.trim().starts_with(CANCELLED_MESSAGE)
             {
-                (STATUS_INTERRUPTED, CANCELLED_MESSAGE.into(), empty_answer(), all, Vec::new())
+                (STATUS_INTERRUPTED, CANCELLED_MESSAGE.into(), empty_answer(), all, Vec::new(), Vec::new())
             } else {
-                (STATUS_FAILED, message, empty_answer(), all, Vec::new())
+                (STATUS_FAILED, message, empty_answer(), all, Vec::new(), Vec::new())
             }
         }
     };
@@ -609,6 +696,7 @@ pub(crate) async fn run_turn(
         mode: request.mode,
         source_ids: Some(request.source_ids.clone()),
         skill: request.skill.clone(),
+        skills_loaded,
         steps,
         agent: request.agent,
         status: status.into(),
@@ -772,6 +860,7 @@ mod tests {
                     mode: ResearchMode::General,
                     source_ids: Some(vec!["p2".into()]),
                     skill: None,
+                    skills_loaded: Vec::new(),
                     steps: vec![],
                     agent: false,
                     status: STATUS_COMPLETED.into(),
@@ -791,6 +880,96 @@ mod tests {
         // 新语义：同 requestId 重跑会覆盖旧回答（失败/中断重试）。
         assert_eq!(loaded[0].turns[1].answer.text, "重复请求");
         assert_eq!(loaded[0].turns[1].source_ids.as_ref().unwrap(), &["p2"]);
+    }
+
+    #[test]
+    fn merge_library_threads_consolidates_history_per_library() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("study.db");
+        let mut store = SessionStore::open(&path).unwrap();
+        let mut older = Conversation {
+            id: "conv-old".into(),
+            title: "旧线程".into(),
+            notebook_id: None,
+            source_ids: vec!["p".into()],
+            turns: vec![Turn {
+                id: "t-old".into(),
+                question: "旧问题".into(),
+                mode: ResearchMode::General,
+                source_ids: Some(vec!["p".into()]),
+                skill: None,
+                skills_loaded: Vec::new(),
+                steps: vec![],
+                agent: true,
+                status: STATUS_COMPLETED.into(),
+                error: String::new(),
+                created_at: 1_000,
+                suggested_questions: Vec::new(),
+                answer: ResearchAnswer {
+                    text: "旧回答".into(),
+                    provider: None,
+                    citations: Vec::new(),
+                    evidence: Vec::new(),
+                    context: None,
+                    unavailable: Vec::new(),
+                    coverage: Vec::new(),
+                },
+            }],
+            summary: "旧摘要".into(),
+            summary_upto: 0,
+            group_id: Some("g1".into()),
+        };
+        let mut newer = older.clone();
+        newer.id = "conv-new".into();
+        newer.title = "新线程".into();
+        newer.summary = "新摘要".into();
+        newer.turns = vec![Turn {
+            id: "t-new".into(),
+            question: "新问题".into(),
+            mode: ResearchMode::General,
+            source_ids: Some(vec!["p".into()]),
+            skill: None,
+            skills_loaded: Vec::new(),
+            steps: vec![],
+            agent: true,
+            status: STATUS_COMPLETED.into(),
+            error: String::new(),
+            created_at: 1_250,
+            suggested_questions: Vec::new(),
+            answer: ResearchAnswer {
+                text: "新回答".into(),
+                provider: None,
+                citations: Vec::new(),
+                evidence: Vec::new(),
+                context: None,
+                unavailable: Vec::new(),
+                coverage: Vec::new(),
+            },
+        }];
+        let mut other = newer.clone();
+        other.id = "conv-other".into();
+        other.group_id = Some("g2".into());
+        let mut loose = newer.clone();
+        loose.id = "conv-loose".into();
+        loose.group_id = None;
+        for conversation in [&older, &newer, &other, &loose] {
+            save(store.conn_mut(), conversation).unwrap();
+        }
+        let (history, merged) = load_and_merge(store.conn_mut(), Vec::new()).unwrap();
+        assert_eq!(merged, 1, "只有 g1 组有两条线程需要合并");
+        assert_eq!(history.len(), 3);
+        let g1 = history.iter().find(|c| c.id == "conv-new").unwrap();
+        assert_eq!(g1.title, "新线程");
+        // 轮次按 created_at 跨线程归并：旧轮在前，新轮在后。
+        assert_eq!(g1.turns.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["t-old", "t-new"]);
+        assert!(g1.summary.contains("旧摘要"));
+        assert!(g1.summary.contains("新摘要"));
+        // 合并结果落库：旧线程行已删除。
+        let (reloaded, re_merged) = load_and_merge(store.conn_mut(), Vec::new()).unwrap();
+        assert_eq!(re_merged, 0, "合并幂等");
+        assert_eq!(reloaded.len(), 3);
+        assert!(!reloaded.iter().any(|c| c.id == "conv-old"));
+        drop(store);
     }
 
     #[test]
@@ -835,6 +1014,7 @@ mod tests {
                 mode: ResearchMode::General,
                 source_ids: Some(vec!["p2".into()]),
                 skill: None,
+                skills_loaded: Vec::new(),
                 steps: vec![],
                 agent: false,
                 status: STATUS_COMPLETED.into(),
@@ -885,6 +1065,7 @@ mod tests {
                 mode: ResearchMode::General,
                 source_ids: Some(vec!["p2".into()]),
                 skill: None,
+                skills_loaded: Vec::new(),
                 steps: vec![crate::agent::AgentStep {
                     kind: "tool".into(),
                     name: "search".into(),
@@ -909,6 +1090,7 @@ mod tests {
                 mode: ResearchMode::General,
                 source_ids: Some(vec!["p2".into()]),
                 skill: None,
+                skills_loaded: Vec::new(),
                 steps: vec![],
                 agent: true,
                 status: STATUS_COMPLETED.into(),

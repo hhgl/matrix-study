@@ -11,3 +11,7 @@ book/
 
 # local backup of the previous section index
 app/src/data/index.json.bak
+
+# local secrets / logs
+scripts/mimo/cookies.json
+scripts/mimo/download.log

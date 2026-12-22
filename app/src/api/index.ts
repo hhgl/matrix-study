@@ -1374,6 +1374,8 @@ export interface ResearchTurn extends ResearchAnswer {
   mode?: ResearchMode;
   sourceIds: string[] | null;
   skill?: string | null;
+  /** Skills actually loaded for this turn (picked, auto-preloaded, or pulled by the model). */
+  skillsLoaded?: string[];
   steps?: AgentStep[];
   agent?: boolean;
   status?: ResearchTurnStatus;

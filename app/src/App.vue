@@ -54,6 +54,7 @@ import {
   rowPxFromRatio,
 } from "./lib/subtitles";
 import { askPrompt } from "./lib/paperPrompts";
+import { mainPaneHidden } from "./lib/mainPaneHidden";
 import { DEFAULT_HIGHLIGHT_COLOR, isHighlightColor, type HighlightColor } from "./lib/highlightColors";
 import { withWatchdog, READING_WATCHDOG_MS } from "./lib/watchdog";
 import { loadPaperReadings, readingFor, recordReading, savePaperReadings, type PaperReadingMap } from "./lib/paperReading";
@@ -558,6 +559,11 @@ function onPdfSelectCancel() {
 // Video pane: capture the current video frame as a PNG and queue it for the
 // next chat question (same pending-image queue as PDF box-select).
 const videoPlayerRef = ref<InstanceType<typeof VideoPlayer> | null>(null);
+// 切到专题/研究/日记时主区只是 v-show 隐藏，video 元素还挂着会继续出声；显式暂停。
+// 不自动续播，回来由用户自己点播放。
+watch(mainView, (view) => {
+  if (mainPaneHidden(view)) videoPlayerRef.value?.getVideo()?.pause();
+});
 async function captureVideoFrame() {
   cropError.value = "";
   try {

@@ -9,6 +9,7 @@ import {
 } from "../api";
 import { renderMarkdown, stripCitationMarkers } from "../lib/renderMarkdown";
 import ModelPicker from "./ModelPicker.vue";
+import NoteReader from "./NoteReader.vue";
 import SkillPicker from "./SkillPicker.vue";
 
 const props = defineProps<{ courses: Course[]; paperGroups?: { id: string; name: string; paperIds: string[]; emoji?: string }[] }>();
@@ -18,17 +19,6 @@ const emit = defineEmits<{
 }>();
 const key = "matrixstudy.research-history.v1";
 const history = ref<ResearchConversation[]>([]);
-/// Conversations belong to the open library, like NotebookLM notebooks.
-const visibleHistory = computed(() => {
-  const group = paperGroups.value.find(({ id }) => id === activeGroupId.value);
-  if (!group) return history.value;
-  return history.value.filter(conversation => {
-    if (conversation.groupId) return conversation.groupId === group.id;
-    const ids = new Set(group.paperIds);
-    return (conversation.sourceIds ?? []).length > 0
-      && conversation.sourceIds.every(id => ids.has(id));
-  });
-});
 const selected = ref("");
 const sourceIds = ref<string[]>([]);
 const question = ref("");
@@ -125,8 +115,6 @@ function readPanelFlag(key: string): boolean {
 let pending: ResearchRequest | undefined;
 const scopeNotice = ref("");
 let draftVersion = 0;
-const sourcesOpen = ref(false);
-const sourceSearch = ref("");
 const memoriesOpen = ref(false);
 const memories = ref<AgentMemory[]>([]);
 const memoryError = ref("");
@@ -141,11 +129,23 @@ watch(() => props.paperGroups, (groups) => {
     activeGroupId.value = groups[0].id;
   }
 }, { immediate: true });
+/// NotebookLM model: opening a library opens its single accumulating
+/// conversation directly — there is no thread picker.
+function autoSelectThread(): void {
+  const current = history.value.find(({ id }) => id === selected.value);
+  if (current && (current.groupId ?? null) === (activeGroupId.value || null)) return;
+  const thread = history.value.find(conversation =>
+    (conversation.groupId ?? null) === (activeGroupId.value || null),
+  );
+  if (thread) switchTo(thread);
+}
+
 watch(activeGroupId, (groupId) => {
   const conversation = history.value.find(({ id }) => id === selected.value);
   if (conversation && conversation.groupId && conversation.groupId !== groupId) {
     switchTo();
   }
+  autoSelectThread();
   // Scope the checklist to the open library: selections belonging to other
   // libraries must not linger invisibly (NotebookLM-style per-notebook scope).
   const group = props.paperGroups?.find(({ id }) => id === groupId);
@@ -276,20 +276,6 @@ async function copyTurn(turn: ResearchTurn) {
   }
 }
 
-/// NotebookLM-style separators: 今天 · 14:13 / 昨天 · 09:02 / 12月3日 · 21:40.
-function formatTurnTime(ts?: number): string {
-  if (!ts) return "";
-  const date = new Date(ts);
-  if (Number.isNaN(date.getTime())) return "";
-  const time = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
-  const startOfDay = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
-  const day = 86_400_000;
-  const diff = startOfDay(new Date()) - startOfDay(date);
-  if (diff === 0) return `今天 · ${time}`;
-  if (diff === day) return `昨天 · ${time}`;
-  return `${date.getMonth() + 1}月${date.getDate()}日 · ${time}`;
-}
-
 function onConversationScroll() {
   const el = conversationEl.value;
   if (!el) return;
@@ -347,9 +333,6 @@ const libraryDocs = computed(() => {
   const ids = new Set(group.paperIds);
   return documents.value.filter(({ id }) => ids.has(id));
 });
-/// 只在当前打开的文献库里挑来源：其他库的论文不同步进来，避免混淆。
-const matching = computed(() => libraryDocs.value.filter(({ title }) =>
-  title.toLowerCase().includes(sourceSearch.value.trim().toLowerCase())));
 const active = computed(() => history.value.find(({ id }) => id === selected.value));
 
 async function restoreHistory() {
@@ -358,6 +341,7 @@ async function restoreHistory() {
     const legacy = JSON.parse(localStorage.getItem(key) ?? "[]");
     history.value = await loadResearchHistory(legacy);
     historyReady.value = true;
+    autoSelectThread();
     if (legacy.length) localStorage.removeItem(key);
   } catch (cause) {
     storageError.value = `无法恢复研究对话：${String(cause)}`;
@@ -407,16 +391,20 @@ function switchTo(conversation?: ResearchConversation) {
   skill.value = conversation?.turns[conversation.turns.length - 1]?.skill ?? null;
   question.value = "";
   error.value = "";
-  sourcesOpen.value = false;
-  sourceSearch.value = "";
   void nextTick(() => composer.value?.focus());
 }
 
 function setSources(ids: string[], topicId?: string, initialQuestion?: string, initialMode?: ResearchMode) {
-  switchTo();
+  // NotebookLM behaviour: a library owns ONE accumulating conversation.
+  // Picking sources inside the open library continues that thread instead
+  // of spawning a fresh one every time (fresh thread only when none exists).
+  const owner = props.paperGroups?.find(group => ids.every(id => group.paperIds.includes(id)));
+  const ownerThread = history.value.find(conversation =>
+    (conversation.groupId ?? null) === (owner?.id ?? null),
+  );
+  switchTo(ownerThread);
   notebookId.value = topicId ?? null;
   restoreBinding();
-  const owner = props.paperGroups?.find(group => ids.every(id => group.paperIds.includes(id)));
   if (owner) activeGroupId.value = owner.id;
   sourceIds.value = [...new Set(ids)];
   if (initialMode) mode.value = initialMode;
@@ -494,22 +482,11 @@ function toggleAllSources() {
 }
 
 function onQuestionInput() {
-  const mention = /(?:^|\s)@([^@\s]*)$/.exec(question.value);
-  if (mention) {
-    sourcesOpen.value = true;
-    sourceSearch.value = mention[1];
-  }
   const el = composer.value;
   if (el) {
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
   }
-}
-
-function selectSource(id: string) {
-  toggleSource(id);
-  question.value = question.value.replace(/(^|\s)@[^@\s]*$/, "$1");
-  sourceSearch.value = "";
 }
 
 async function send() {
@@ -524,8 +501,13 @@ async function send() {
   const scope = [...sourceIds.value];
   const chosenSkill = skill.value;
   if (!pending || pending.question !== prompt || pending.mode !== mode.value || (pending.skill ?? null) !== chosenSkill || JSON.stringify(pending.notebooklm) !== JSON.stringify(remote) || JSON.stringify(pending.sourceIds) !== JSON.stringify(scope)) {
+    // No thread selected yet: keep accumulating inside the open library's
+    // existing conversation (NotebookLM-style one thread per notebook).
+    const libraryThread = history.value.find(conversation =>
+      (conversation.groupId ?? null) === (activeGroupId.value || null),
+    );
     pending = {
-      conversationId: selected.value || crypto.randomUUID(),
+      conversationId: selected.value || libraryThread?.id || crypto.randomUUID(),
       requestId: crypto.randomUUID(),
       notebookId: notebookId.value,
       question: prompt,
@@ -539,11 +521,13 @@ async function send() {
   }
   busy.value = true;
   error.value = "";
-  sourcesOpen.value = false;
   liveSteps.value = [];
   running.value = pending;
   try {
     const conversation = await askResearch(pending);
+    // Defensive: the thread lookup relies on groupId — stamp it if an older
+    // backend response omitted it.
+    if (!conversation.groupId) conversation.groupId = pending.groupId;
     if (version === draftVersion) {
       if (remote) {
         try { localStorage.setItem(bindingKey.value, JSON.stringify(remote)); } catch { /* The answer is already saved. */ }
@@ -632,24 +616,34 @@ const studioNotes = computed(() => notebooks.value
   .slice(-8)
   .reverse());
 
-function retryQuestion(turn: ResearchTurn) {
-  if (turn.sourceIds) sourceIds.value = [...turn.sourceIds];
-  mode.value = turn.mode ?? "general";
-  skill.value = turn.skill ?? null;
-  question.value = turn.question;
-  composer.value?.focus();
+/// NotebookLM-style reading view: clicking a saved note opens the note
+/// itself (rendered markdown) instead of jumping to the notebook.
+const readerNote = ref<{ title: string; meta: string; markdown: string; notebookId: string } | null>(null);
+
+function openStudioNote(notebook: { id: string; title: string; sources: string[] }, note: { title: string; text: string }): void {
+  readerNote.value = {
+    title: note.title || "未命名笔记",
+    meta: `${notebook.sources.length} 个来源 · ${notebook.title}`,
+    markdown: note.text,
+    notebookId: notebook.id,
+  };
+}
+
+function closeReader(): void {
+  readerNote.value = null;
+}
+
+function openReaderTopic(): void {
+  if (!readerNote.value) return;
+  const notebookId = readerNote.value.notebookId;
+  closeReader();
+  emit("open-topic", notebookId);
 }
 
 function choosePrompt(prompt: typeof prompts[number]) {
   mode.value = prompt.mode;
   if (!question.value.trim()) question.value = prompt.text;
   composer.value?.focus();
-}
-
-/// Follow-up chips and Studio cards send right away, like NotebookLM.
-function pickConversation(id: string) {
-  const conversation = visibleHistory.value.find(({ id: cid }) => cid === id);
-  switchTo(conversation);
 }
 
 function sendPrompt(prompt: { text: string; mode: ResearchMode }) {
@@ -681,8 +675,6 @@ function sendSuggestion(questionText: string) {
         <option v-for="group in paperGroups" :key="group.id" :value="group.id">{{ group.emoji ? `${group.emoji} ` : "" }}{{ group.name }}</option>
       </select>
       <div class="sources-actions">
-        <button type="button" data-action="add-source" :disabled="busy"
-          @click="sourcesOpen = !sourcesOpen; sourceSearch = ''">＋ 添加来源</button>
         <label class="source-all" data-role="source-all">
           <input type="checkbox" :checked="sourceIds.length > 0
             && libraryDocs.every(item => sourceIds.includes(item.id))"
@@ -702,19 +694,11 @@ function sendSuggestion(questionText: string) {
           </label>
         </li>
       </ul>
-      <p v-if="!libraryDocs.length" class="scope">这个库还没有文献。点击「添加来源」或去论文页导入。</p>
+      <p v-if="!libraryDocs.length" class="scope">这个库还没有文献。去论文页导入。</p>
       </template>
     </aside>
     <section class="research-content">
       <header class="top">
-        <div class="chat-switch">
-          <label class="switch-label" for="conversation-history" data-role="history-label">历史对话</label>
-          <select id="conversation-history" :value="selected ?? ''" aria-label="历史对话" data-role="conversation-select"
-            :disabled="busy" @change="pickConversation(($event.target as HTMLSelectElement).value)">
-            <option value="">＋ 新对话</option>
-            <option v-for="item in visibleHistory" :key="item.id" :value="item.id">{{ item.title }}</option>
-          </select>
-        </div>
         <h1 id="research-title" class="sr-only">研究助手</h1>
         <div class="top-actions">
           <button type="button" :aria-expanded="memoriesOpen" data-role="memory-toggle" @click="toggleMemories">长期记忆</button>
@@ -759,7 +743,6 @@ function sendSuggestion(questionText: string) {
         </div>
         <template v-for="(turn, index) in active?.turns" :key="turn.id">
           <article :ref="el => { if (el && index === active!.turns.length - 1) lastTurn = el as HTMLElement; }">
-            <p v-if="formatTurnTime(turn.createdAt)" class="turn-time">{{ formatTurnTime(turn.createdAt) }}</p>
             <p class="question">{{ turn.question }}</p>
             <p v-if="statusOf(turn) !== 'completed'" class="turn-status" :data-status="statusOf(turn)">
               <template v-if="statusOf(turn) === 'failed'">回答失败<span v-if="turn.error">：{{ turn.error }}</span></template>
@@ -768,29 +751,15 @@ function sendSuggestion(questionText: string) {
               <button v-if="statusOf(turn) === 'failed' || statusOf(turn) === 'interrupted'" type="button"
                 :disabled="busy" data-action="research-retry" @click="retryTurn(turn)">重试</button>
             </p>
-            <p v-if="turn.sourceIds?.length" class="scope">
-              本轮文献：{{ turn.sourceIds.map(id => documents.find(item => item.id === id)?.title ?? id).join("、") }}
-            </p>
-            <details v-if="turn.coverage?.length" class="citation">
-              <summary>证据覆盖 · {{ modeLabels[turn.mode ?? "general"] }}</summary>
-              <ul>
-                <li v-for="item in turn.coverage" :key="item.sourceId">
-                  {{ item.title }} · {{ item.directPassages ? `${item.directPassages} 段规范原文` : item.verifiedQuotes ? `${item.verifiedQuotes} 条核验摘录` : "当前摘录未覆盖" }}
-                </li>
-              </ul>
-            </details>
-            <p v-if="turn.context" class="scope">
-              本轮回答使用 {{ turn.context.documents }} 篇文献 · {{ turn.context.passages }} 段原文 · {{ turn.context.notes }} 条专题笔记<template v-if="turn.context.memories"> · {{ turn.context.memories }} 条长期记忆</template>
-            </p>
-            <p v-if="turn.provider === 'notebooklm'" class="scope">
-              NotebookLM · {{ turn.citations.length ? `${turn.citations.length} 条来源引用` : "未返回可匹配的引用" }}
-            </p>
             <details v-if="turn.steps?.length" class="agent-steps thoughts" data-role="agent-steps">
               <summary><span class="thoughts-dot" aria-hidden="true" />思考过程 · {{ turn.steps.length }} 步</summary>
               <ol>
                 <li v-for="(step, i) in turn.steps" :key="i">
-                  <span class="step-kind">{{ stepLabels[step.kind] ?? step.kind }}</span>
-                  <code>{{ step.name }}</code>
+                  <span class="step-head">
+                    <span class="thoughts-dot" aria-hidden="true" />
+                    <span class="step-kind">{{ stepLabels[step.kind] ?? step.kind }}</span>
+                    <code>{{ step.name }}</code>
+                  </span>
                   <span v-if="step.input" class="step-input">{{ step.input }}</span>
                   <span class="step-summary">{{ step.summary }}</span>
                 </li>
@@ -798,15 +767,24 @@ function sendSuggestion(questionText: string) {
             </details>
             <div class="answer" v-html="renderAnswer(turn)" @click="onAnswerClick" />
             <div class="answer-actions">
-              <button type="button" data-action="copy-answer"
-                :aria-label="copiedId === turn.id ? '已复制' : '复制回答'" @click="copyTurn(turn)">
-                {{ copiedId === turn.id ? "已复制" : "复制" }}
+              <button type="button" class="action-text" :disabled="noteBusy" data-action="save-note" @click="editNote(active!, turn)">
+                <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
+                保存到专题
               </button>
-              <button type="button" data-action="feedback-up" title="有帮助" :aria-pressed="feedbackOf(turn) === 'up'"
-                @click="markFeedback(turn, 'up')">👍</button>
-              <button type="button" data-action="feedback-down" title="没帮助" :aria-pressed="feedbackOf(turn) === 'down'"
-                @click="markFeedback(turn, 'down')">👎</button>
-              <button type="button" :disabled="noteBusy" @click="editNote(active!, turn)">保存到专题</button>
+              <button type="button" class="action-icon" data-action="copy-answer"
+                :aria-label="copiedId === turn.id ? '已复制' : '复制回答'" :title="copiedId === turn.id ? '已复制' : '复制回答'"
+                @click="copyTurn(turn)">
+                <svg v-if="copiedId === turn.id" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>
+                <svg v-else viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5" y="5" width="8" height="9" rx="1.5"/><path d="M3 10.5V3.5A1.5 1.5 0 014.5 2h6" stroke-linecap="round"/></svg>
+              </button>
+              <button type="button" class="action-icon" data-action="feedback-up" title="有帮助" aria-label="有帮助"
+                :aria-pressed="feedbackOf(turn) === 'up'" @click="markFeedback(turn, 'up')">
+                <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 7.5V13M5.5 7.5l2.5-4.8a1.2 1.2 0 012.2.9L9.4 6h3a1.4 1.4 0 011.4 1.7l-.8 4.2a1.8 1.8 0 01-1.8 1.4H5.5m0-6H3a.5.5 0 00-.5.5v5a.5.5 0 00.5.5h2.5"/></svg>
+              </button>
+              <button type="button" class="action-icon" data-action="feedback-down" title="没帮助" aria-label="没帮助"
+                :aria-pressed="feedbackOf(turn) === 'down'" @click="markFeedback(turn, 'down')">
+                <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 8.5V3M10.5 8.5l-2.5 4.8a1.2 1.2 0 01-2.2-.9L6.6 10H3.6a1.4 1.4 0 01-1.4-1.7l.8-4.2a1.8 1.8 0 011.8-1.4h5.7m0 5.8H13a.5.5 0 00.5-.5v-5a.5.5 0 00-.5-.5h-2.5"/></svg>
+              </button>
               <span v-if="savedNote === turn.id" role="status">已保存到专题</span>
             </div>
             <!-- NotebookLM 式推荐问题：回答完成后由模型推测的 3 个后续问题。 -->
@@ -817,10 +795,6 @@ function sendSuggestion(questionText: string) {
                 <span class="enter" aria-hidden="true">↵</span>
               </button>
             </div>
-            <p v-if="turn.unavailable.length" class="notice">无法读取正文：{{ turn.unavailable.join("、") }}</p>
-            <p v-if="turn.evidence?.length" class="notice">回答未标注有效引用，来源仅供参考。</p>
-            <button v-if="turn.coverage?.length && !turn.citations.length" type="button" :disabled="busy"
-              @click="retryQuestion(turn)">重新提问</button>
             <form v-if="noteDraft?.turnId === turn.id" class="save-note" @submit.prevent="submitNote">
               <p v-if="!notebookChoices.length">请先在专题文献库创建专题。</p>
               <template v-else>
@@ -851,11 +825,7 @@ function sendSuggestion(questionText: string) {
             <button type="button" class="tune" aria-label="研究选项" :aria-expanded="optionsOpen"
               data-action="research-options" @click="optionsOpen = !optionsOpen">⚙</button>
             <textarea ref="composer" v-model="question" aria-label="研究问题" maxlength="4000" rows="1"
-              placeholder="提问或创作内容，输入 @ 选择文献" @input="onQuestionInput" />
-            <button type="button" class="chip sources-chip" :aria-expanded="sourcesOpen" :disabled="busy"
-              @click="sourcesOpen = !sourcesOpen; sourceSearch = ''">
-              {{ sourceIds.length ? `${sourceIds.length} 个来源` : "选择文献" }}
-            </button>
+              placeholder="提问或创作内容" @input="onQuestionInput" />
             <button class="send circle" type="submit" aria-label="发送问题"
               :disabled="busy || !historyReady || sourceIds.length < minimumSources || (engine === 'notebooklm' && !bindingValid) || !question.trim()">
               {{ busy ? "…" : "↑" }}
@@ -906,14 +876,6 @@ function sendSuggestion(questionText: string) {
               </select>
             </label>
           </div>
-          <section v-if="sourcesOpen" class="source-picker" aria-label="选择文献">
-            <input v-model="sourceSearch" aria-label="搜索已导入文献" placeholder="搜索已导入文献" />
-            <p v-if="!matching.length">没有匹配的已导入文献。</p>
-            <label v-for="item in matching" :key="item.id">
-              <input type="checkbox" :checked="sourceIds.includes(item.id)"
-                @change="selectSource(item.id)" /> {{ item.title }}
-            </label>
-          </section>
         </form>
         <p class="disclaimer">研究助手可能会出错，请核查引用与原文。</p>
         <div v-if="!active?.turns.length && !busy" class="prompts">
@@ -939,7 +901,7 @@ function sendSuggestion(questionText: string) {
       <p class="panel-title">已保存的笔记</p>
       <ul class="studio-notes" data-role="studio-notes">
         <li v-for="{ notebook, note } in studioNotes" :key="note.id" data-role="studio-note">
-          <button type="button" :title="note.text" @click="emit('open-topic', notebook.id)">
+          <button type="button" :title="note.text" @click="openStudioNote(notebook, note)">
             <strong>{{ note.title || "未命名笔记" }}</strong>
             <span class="scope">{{ notebook.sources.length }} 个来源 · {{ notebook.title }}</span>
           </button>
@@ -960,6 +922,8 @@ function sendSuggestion(questionText: string) {
         <span v-if="imageTip" class="save-tip" data-role="save-tip">{{ imageTip }}</span>
       </div>
     </div>
+  <NoteReader v-if="readerNote" :title="readerNote.title" :meta="readerNote.meta"
+    :markdown="readerNote.markdown" @close="closeReader" @open-topic="openReaderTopic" />
   </main>
 </template>
 
@@ -996,9 +960,6 @@ function sendSuggestion(questionText: string) {
 .history nav [aria-current], .new { background: var(--accent-soft); border-color: var(--line); font-weight: 600; }
 .research-content { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .top { display: flex; justify-content: space-between; align-items: center; padding: 12px 22px; border-bottom: 1px solid var(--line); gap: 12px; }
-.chat-switch { min-width: 0; flex: 1; max-width: 360px; display: flex; align-items: center; gap: 6px; }
-.chat-switch .switch-label { font-size: 12px; color: var(--fg-dim); white-space: nowrap; flex: none; }
-.chat-switch select { min-width: 0; flex: 1; text-overflow: ellipsis; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .top-actions { display: flex; align-items: center; gap: 8px; }
 .memory-panel { padding: 12px 22px; border-bottom: 1px solid var(--line); max-height: 240px; overflow: auto; }
@@ -1033,18 +994,22 @@ button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px
 .send { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .prompts { margin-top: 14px; }
 .prompts button { flex: 1; text-align: left; padding: 12px; }
-.source-picker { margin-top: 14px; max-height: 190px; overflow: auto; border-top: 1px solid var(--line); padding: 8px; }
-.source-picker > input { box-sizing: border-box; width: 100%; padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
-.source-picker label { display: block; margin-top: 8px; }
 article { margin-bottom: 24px; overflow-wrap: anywhere; }
-.turn-time { text-align: center; color: var(--fg-dim); font-size: 12px; margin: 18px 0 10px; }
-.question { padding: 12px 16px; background: var(--accent-soft); border-radius: 14px; white-space: pre-wrap; font-size: 15px; line-height: 1.7; }
-.answer-actions { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
-.answer-actions button { border: 0; background: transparent; padding: 4px 6px; color: var(--fg-dim); font-size: 13px; }
-.answer-actions button:hover { color: var(--fg); }
+/* 对话只保留「问题 + 思考过程 + 回答 + 操作」：问题靠右成气泡，样式对齐 DSH。 */
+.question {
+  width: fit-content; max-width: min(78%, 720px); margin: 0 0 10px auto;
+  padding: 10px 16px; background: var(--bg-elev); border-radius: 18px;
+  white-space: pre-wrap; font-size: 15px; line-height: 1.7;
+}
+.answer-actions { display: flex; gap: 2px; align-items: center; margin-top: 10px; }
+.answer-actions button { border: 0; background: transparent; padding: 4px 6px; color: var(--fg-dim); font-size: 13px; border-radius: 6px; display: inline-flex; align-items: center; gap: 5px; }
+.answer-actions button:hover { color: var(--fg); background: var(--bg-hover); }
 .answer-actions button[aria-pressed="true"] { color: var(--accent); }
-.thoughts summary { display: flex; align-items: center; gap: 8px; cursor: pointer; color: var(--fg-dim); list-style: none; }
+.answer-actions .action-icon { padding: 5px; }
+.thoughts summary { display: flex; align-items: center; gap: 8px; cursor: pointer; color: var(--fg); font-size: 14px; font-weight: 550; list-style: none; }
 .thoughts summary::-webkit-details-marker { display: none; }
+.thoughts summary::after { content: "▾"; margin-left: 2px; font-size: 12px; color: var(--fg-dim); transition: transform .15s ease; transform: rotate(-90deg); }
+.thoughts[open] > summary::after { transform: none; }
 .thoughts-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--fg-dim); display: inline-block; flex: none; }
 .thoughts-dot.pulse { background: var(--accent); animation: thoughts-pulse 1.2s ease-in-out infinite; }
 @keyframes thoughts-pulse { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
@@ -1116,9 +1081,13 @@ blockquote { margin: 10px 0; white-space: pre-wrap; }
 .running-title { display: flex; gap: 10px; align-items: center; font-size: 13px; margin: 0; color: var(--fg-dim); }
 .running-block ol { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; font-size: 12px; color: var(--fg-dim); }
 .running-block code { color: var(--fg); }
-.agent-steps ol { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; }
-.agent-steps li { font-size: 12px; color: var(--fg-dim); }
+.agent-steps { margin: 2px 0 12px; }
+.agent-steps ol { margin: 10px 0 0 3px; padding-left: 22px; list-style: none; display: grid; gap: 12px; border-left: 1px solid var(--line); }
+.agent-steps li { font-size: 13px; color: var(--fg-dim); line-height: 1.6; }
+.agent-steps .step-head { display: flex; align-items: center; gap: 6px; color: var(--fg); font-weight: 550; }
 .agent-steps code { color: var(--fg); }
+.agent-steps .step-input { display: block; color: var(--fg-dim); }
+.agent-steps .step-summary { display: block; color: var(--fg-dim); }
 .step-kind { display: inline-block; min-width: 26px; margin-right: 4px; color: var(--accent, #7c6ee6); }
 .step-input { margin: 0 4px; }
 .step-summary { display: block; }

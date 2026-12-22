@@ -44,6 +44,30 @@ describe("ChatPanel", () => {
     expect(wrapper.find(".ctx-toggle").exists()).toBe(true);
   });
 
+  it("attaches a pasted screenshot to the next message", async () => {
+    const wrapper = mountPanel();
+    const store = useChatStore();
+    const file = new File(["abc"], "shot.png", { type: "image/png" });
+    const textarea = wrapper.get("textarea");
+    textarea.trigger("paste", { clipboardData: { files: [file] } });
+    await flushPromises();
+    expect(store.pendingImages).toEqual([
+      { mediaType: "image/png", dataBase64: btoa("abc") },
+    ]);
+    expect(wrapper.find('[data-test="pending-images"]').exists()).toBe(true);
+  });
+
+  it("keeps text pastes native in the question box", async () => {
+    const wrapper = mountPanel();
+    const store = useChatStore();
+    const textarea = wrapper.get("textarea");
+    textarea.element.value = "";
+    textarea.trigger("paste", { clipboardData: { files: [] } });
+    await flushPromises();
+    expect(store.pendingImages).toEqual([]);
+    expect(wrapper.find('[data-test="pending-images"]').exists()).toBe(false);
+  });
+
   it("uses the spec expert panel for spec reading, without course controls", () => {
     const wrapper = mountPanel({ spec: true, courseTitle: "3GPP TS 38.300" });
     expect(wrapper.find(".chat-title").text()).toBe("规范问答");

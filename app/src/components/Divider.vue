@@ -3,7 +3,7 @@
 // split layout; this component only handles pointer drag and renders a restore
 // chevron when its pane is collapsed to zero.
 
-import { ref, computed } from "vue";
+import { ref, computed, onBeforeUnmount } from "vue";
 import type { SplitLayout, PaneName } from "../composables/useSplitLayout";
 
 const props = defineProps<{
@@ -42,8 +42,42 @@ const dragging = ref(false);
 let startX = 0;
 let startY = 0;
 
+function endDrag(e?: PointerEvent) {
+  if (!dragging.value) return;
+  dragging.value = false;
+  if (e) {
+    try {
+      (e.target as HTMLElement).releasePointerCapture(e.pointerId);
+    } catch {
+      /* already released */
+    }
+  }
+  props.layout.paneDragging.value = false;
+  document.documentElement.classList.remove("pane-dragging");
+  document.body.style.cursor = "";
+  window.removeEventListener("pointerup", onWindowPointerEnd);
+  window.removeEventListener("pointercancel", onWindowPointerEnd);
+  window.removeEventListener("blur", onWindowBlur);
+}
+
+// Ending on window (not only on the handle) is the safety net for when the
+// handle is removed mid-drag (the pane collapses) or pointer capture is lost:
+// otherwise the global resize cursor would stay stuck on every pane.
+function onWindowPointerEnd() {
+  endDrag();
+}
+
+function onWindowBlur() {
+  endDrag();
+}
+
+function onLostCapture() {
+  endDrag();
+}
+
 function onPointerDown(e: PointerEvent) {
   if (collapsed.value) return;
+  if ((e.button ?? 0) !== 0) return;
   // Canceling pointerdown suppresses the compatibility mousedown, which is
   // what starts a native drag-selection in WebKit — without it a drag on the
   // handle paints a selection across the neighbouring pane (the blue wash).
@@ -58,7 +92,14 @@ function onPointerDown(e: PointerEvent) {
   props.layout.paneDragging.value = true;
   document.documentElement.classList.add("pane-dragging");
   document.body.style.cursor = vertical.value ? "col-resize" : "row-resize";
+  window.addEventListener("pointerup", onWindowPointerEnd);
+  window.addEventListener("pointercancel", onWindowPointerEnd);
+  window.addEventListener("blur", onWindowBlur);
 }
+
+onBeforeUnmount(() => {
+  endDrag();
+});
 
 function onPointerMove(e: PointerEvent) {
   if (!dragging.value) return;
@@ -72,19 +113,6 @@ function onPointerMove(e: PointerEvent) {
   // dragging smooth even when applyDelta clamps the value.
   startX = e.clientX;
   startY = e.clientY;
-}
-
-function endDrag(e: PointerEvent) {
-  if (!dragging.value) return;
-  dragging.value = false;
-  try {
-    (e.target as HTMLElement).releasePointerCapture(e.pointerId);
-  } catch {
-    /* already released */
-  }
-  props.layout.paneDragging.value = false;
-  document.documentElement.classList.remove("pane-dragging");
-  document.body.style.cursor = "";
 }
 
 function restore() {
@@ -144,6 +172,7 @@ const chevron = computed(() => {
       @pointermove="onPointerMove"
       @pointerup="endDrag"
       @pointercancel="endDrag"
+      @lostpointercapture="onLostCapture"
     />
   </div>
 </template>

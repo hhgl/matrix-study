@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
+import { defineComponent } from "vue";
 import { mount, flushPromises } from "@vue/test-utils";
 import DiaryView from "./DiaryView.vue";
 import { todayIso, shiftDay } from "../lib/diary";
@@ -14,14 +15,46 @@ vi.mock("../api", () => ({
   todayDiaryDraft: vi.fn(),
 }));
 
+/// The real DiaryEditor mounts Milkdown/Crepe, which does not work under
+/// happy-dom; the tests drive this faithful stub instead (same props,
+/// emits and exposed prependMarkdown contract).
+vi.mock("./DiaryEditor.vue", () => ({
+  default: defineComponent({
+    name: "DiaryEditor",
+    props: {
+      modelValue: { type: String, default: "" },
+      date: { type: String, required: true },
+      assetsDir: { type: String, default: "" },
+      placeholder: { type: String, default: "" },
+    },
+    emits: ["update:modelValue", "save", "image-error"],
+    methods: {
+      prependMarkdown(text: string) {
+        this.$emit("update:modelValue", `${text}${this.modelValue}`);
+      },
+    },
+    template: `
+      <div>
+        <textarea
+          data-diary-editor
+          :value="modelValue"
+          @input="$emit('update:modelValue', $event.target.value)"
+        />
+        <button data-diary-editor-save @click="$emit('save')" />
+        <button data-diary-editor-image-error @click="$emit('image-error', '磁盘已满')" />
+      </div>
+    `,
+  }),
+}));
+
 import {
   listDiaryMonth,
   readDiary,
   saveDiary,
-  saveDiaryImage,
   diaryAssetsDir,
   todayDiaryDraft,
 } from "../api";
+import DiaryEditor from "./DiaryEditor.vue";
 
 const TODAY = todayIso();
 const YESTERDAY = shiftDay(TODAY, -1);
@@ -41,9 +74,6 @@ beforeEach(() => {
   vi.mocked(saveDiary).mockImplementation(async (input) =>
     doc(input.date, input.body),
   );
-  vi.mocked(saveDiaryImage).mockResolvedValue({
-    relativePath: "assets/2026-12-21-1f2a3b.png",
-  });
   vi.mocked(diaryAssetsDir).mockResolvedValue(
     "/Users/u/Documents/MatrixStudy-Diary/assets",
   );
@@ -74,21 +104,24 @@ describe("DiaryView", () => {
     wrapper.unmount();
   });
 
-  it("loads an existing entry into the editor", async () => {
+  it("wires the rich editor to the loaded entry, day and assets dir", async () => {
     vi.mocked(readDiary).mockResolvedValue(doc(TODAY, "今天的思考"));
     const wrapper = await mountView();
-    expect(wrapper.find("[data-diary-editor]").element as HTMLTextAreaElement).toBeTruthy();
-    expect(
-      (wrapper.find("[data-diary-editor]").element as HTMLTextAreaElement).value,
-    ).toBe("今天的思考");
-    expect(wrapper.find("[data-diary-mood]").element as HTMLSelectElement).toBeTruthy();
+    const editor = wrapper.findComponent(DiaryEditor);
+    expect(editor.props("modelValue")).toBe("今天的思考");
+    expect(editor.props("date")).toBe(TODAY);
+    expect(editor.props("assetsDir")).toBe(
+      "/Users/u/Documents/MatrixStudy-Diary/assets",
+    );
+    expect((wrapper.find("[data-diary-editor]").element as HTMLTextAreaElement).value).toBe(
+      "今天的思考",
+    );
     wrapper.unmount();
   });
 
   it("saves mood, tags and body through saveDiary", async () => {
     const wrapper = await mountView();
-    const editor = wrapper.find("[data-diary-editor]");
-    await editor.setValue("写点什么");
+    await wrapper.find("[data-diary-editor]").setValue("写点什么");
     await wrapper.find("[data-diary-tags]").setValue("V2X, 强化学习");
     await wrapper.find("[data-diary-mood]").setValue("好");
     await wrapper.find("[data-diary-save]").trigger("click");
@@ -125,7 +158,7 @@ describe("DiaryView", () => {
     wrapper.unmount();
   });
 
-  it("inserts the today recap draft", async () => {
+  it("inserts the today recap draft at the top of the editor", async () => {
     vi.mocked(todayDiaryDraft).mockResolvedValue("> **今日学习回顾**");
     const wrapper = await mountView();
     expect(wrapper.find("[data-diary-draft]").exists()).toBe(true);
@@ -158,95 +191,22 @@ describe("DiaryView", () => {
     wrapper.unmount();
   });
 
-  describe("image paste", () => {
-    function pasteEvent(images: unknown[], text = false): Record<string, unknown> {
-      const items = [
-        ...(text ? [{ kind: "string", type: "text/plain" }] : []),
-        ...images,
-      ];
-      return { clipboardData: { items } };
-    }
+  it("saves when the editor reports ⌘S", async () => {
+    const wrapper = await mountView();
+    await wrapper.find("[data-diary-editor]").setValue("快捷键保存");
+    await wrapper.find("[data-diary-editor-save]").trigger("click");
+    await flushPromises();
+    expect(saveDiary).toHaveBeenCalledWith(
+      expect.objectContaining({ date: TODAY, body: "快捷键保存" }),
+    );
+    wrapper.unmount();
+  });
 
-    function pngItem(): unknown {
-      return {
-        kind: "file",
-        type: "image/png",
-        getAsFile: () =>
-          new File([new Uint8Array([1, 2, 3])], "shot.png", { type: "image/png" }),
-      };
-    }
-
-    /// blob.arrayBuffer() resolves on a macrotask in happy-dom; give the
-    /// paste handler's await chain a real turn before flushing microtasks.
-    async function tick(): Promise<void> {
-      await new Promise((r) => setTimeout(r, 0));
-      await flushPromises();
-    }
-
-    it("uploads a pasted image and inserts the relative markdown at the caret", async () => {
-      const wrapper = await mountView();
-      const editor = wrapper.find("[data-diary-editor]");
-      await editor.setValue("abc");
-      (editor.element as HTMLTextAreaElement).setSelectionRange(1, 1);
-      await editor.trigger("paste", pasteEvent([pngItem()]));
-      await tick();
-      expect(saveDiaryImage).toHaveBeenCalledWith({
-        date: TODAY,
-        imageBase64: btoa(String.fromCharCode(1, 2, 3)),
-        ext: "png",
-      });
-      expect(
-        (editor.element as HTMLTextAreaElement).value,
-      ).toBe("a![](assets/2026-12-21-1f2a3b.png)\nbc");
-      // insertion marks the entry dirty so ⌘S / day switch persists it
-      expect(wrapper.find("[data-diary-save]").attributes("disabled")).toBeUndefined();
-      wrapper.unmount();
-    });
-
-    it("falls through to the default behaviour for text-only pastes", async () => {
-      const wrapper = await mountView();
-      await wrapper.find("[data-diary-editor]").trigger("paste", pasteEvent([], true));
-      await flushPromises();
-      expect(saveDiaryImage).not.toHaveBeenCalled();
-      wrapper.unmount();
-    });
-
-    it("reports upload failures in the status line", async () => {
-      vi.mocked(saveDiaryImage).mockRejectedValueOnce("磁盘已满");
-      const wrapper = await mountView();
-      await wrapper
-        .find("[data-diary-editor]")
-        .trigger("paste", pasteEvent([pngItem()]));
-      await tick();
-      expect(wrapper.find("[data-diary-status]").text()).toContain("图片保存失败");
-      expect(wrapper.find("[data-diary-status]").text()).toContain("磁盘已满");
-      wrapper.unmount();
-    });
-
-    it("renders a thumbnail strip for the images referenced by the body", async () => {
-      vi.mocked(readDiary).mockResolvedValue(
-        doc(TODAY, "看图：\n\n![](assets/2026-12-21-a.png)\n\n![](assets/b.webp)"),
-      );
-      const wrapper = await mountView();
-      const thumbs = wrapper.findAll("[data-diary-image]");
-      expect(thumbs).toHaveLength(2);
-      expect(thumbs[0].attributes("src")).toBe(
-        `asset://test/${encodeURIComponent(
-          "/Users/u/Documents/MatrixStudy-Diary/assets/assets/2026-12-21-a.png",
-        )}`,
-      );
-      wrapper.unmount();
-    });
-
-    it("shows the freshly pasted image in the strip right away", async () => {
-      const wrapper = await mountView();
-      const editor = wrapper.find("[data-diary-editor]");
-      await editor.trigger("paste", pasteEvent([pngItem()]));
-      await tick();
-      const thumbs = wrapper.findAll("[data-diary-image]");
-      expect(thumbs).toHaveLength(1);
-      expect(wrapper.find("[data-diary-images]").exists()).toBe(true);
-      wrapper.unmount();
-    });
+  it("surfaces image upload failures in the status line", async () => {
+    const wrapper = await mountView();
+    await wrapper.find("[data-diary-editor-image-error]").trigger("click");
+    expect(wrapper.find("[data-diary-status]").text()).toContain("图片保存失败");
+    expect(wrapper.find("[data-diary-status]").text()).toContain("磁盘已满");
+    wrapper.unmount();
   });
 });
