@@ -1448,6 +1448,24 @@ impl AppState {
         cfg.save(&self.image_gen_path())
     }
 
+    fn preferences_path(&self) -> PathBuf {
+        self.app_data_dir.join("preferences.json")
+    }
+
+    /// 用户偏好；缺文件/坏文件都按全关处理（跨会话回忆默认关闭）。
+    pub fn preferences(&self) -> crate::settings::UserPreferences {
+        crate::settings::UserPreferences::load(&self.preferences_path())
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    pub fn set_cross_session_recall(&self, enabled: bool) -> Result<crate::settings::UserPreferences, String> {
+        let prefs = crate::settings::UserPreferences { cross_session_recall: enabled };
+        prefs.save(&self.preferences_path())?;
+        Ok(prefs)
+    }
+
     /// Directory for generated images, created lazily by the caller.
     pub fn generated_dir(&self) -> PathBuf {
         self.app_data_dir.join("generated")
@@ -3512,6 +3530,16 @@ mod tests {
         assert!(state.remove_course("a").is_err());
         state.remove_course("b").unwrap();
         assert_eq!(state.library().unwrap().courses.len(), 1);
+    }
+
+    #[test]
+    fn cross_session_recall_toggle_persists_and_defaults_off() {
+        let (_dir, state) = two_course_state();
+        assert!(!state.preferences().cross_session_recall);
+        state.set_cross_session_recall(true).unwrap();
+        assert!(state.preferences().cross_session_recall);
+        state.set_cross_session_recall(false).unwrap();
+        assert!(!state.preferences().cross_session_recall);
     }
 
     #[test]

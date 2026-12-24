@@ -57,6 +57,8 @@ P3.1 记忆类型与生命周期已交付：`AgentMemory` 增加 `kind`（prefer
 
 P3.2 资料撤销 → 记忆失效已交付：删除论文（`remove_course`）后，scope=`paper:{id}` 或 source_ids 精确包含该 id（json_each 精确比较，"p1" 不误伤 "p10"）的记忆统一标记失效，原因「资料已移除：{标题}」；已失效记录保留原纠正原因不被覆盖。删除专题笔记本（`delete_paper_notebook`）只失效 scope=`notebook:{id}` 的记忆（「笔记本已删除：{标题}」），论文本体仍在故论文范围不动。失效记忆带原因留在面板中（纠正历史可见），不再进入召回。Rust 库 719 通过。
 
+P3.3 跨会话回忆开关已交付：`preferences.json` 新增 `UserPreferences{crossSessionRecall}`（camelCase serde，缺文件/坏文件/空对象都按关处理——跨会话是显式开启的功能，未授权时其它会话记忆绝不进入请求）。开启后 run_agent 的召回池扩展其它会话 scope（`memory::cross_session_scopes` + `store.distinct_conversation_scopes`），来源授权过滤不变：引用未加载论文的旧记忆仍被排除，无来源旧条目按 P0 口径继续不注入（未知来源不是通用偏好）。记忆面板顶部有开关（读取偏好回显，切换即持久化）。Rust 库 723 通过，Vitest 872 通过，vue-tsc 通过。
+
 ## 交付与回退
 
 每个行为先见失败再修复，使用临时库和本地假模型核对最终请求。阶段完成运行 Rust 库与集成测试、Vitest、vue-tsc，检查差异；不操作真实用户库。新增存储优先附加式迁移，旧摘要不兼容则从原文重建。若策略异常，关闭可选召回并保留范围校验，禁止回退到无过滤请求。未打勾项均未验收。

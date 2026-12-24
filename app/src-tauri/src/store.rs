@@ -1088,6 +1088,24 @@ impl SessionStore {
             .map_err(e)
     }
 
+    /// 所有其它会话的记忆 scope（跨会话回忆开关用），不含 `exclude` 本身。
+    pub fn distinct_conversation_scopes(&self, exclude: &str) -> Result<Vec<String>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT DISTINCT scope FROM agent_memories
+                  WHERE scope LIKE 'conversation:%' AND scope != ?1
+                  ORDER BY scope",
+            )
+            .map_err(e)?;
+        let rows = stmt.query_map(params![exclude], |row| row.get::<_, String>(0)).map_err(e)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(e)?);
+        }
+        Ok(out)
+    }
+
     /// Studio artifacts, newest first. `notebook_id = None` lists every
     /// notebook (the research view has no open notebook in standalone mode).
     pub fn studio_artifacts(

@@ -191,6 +191,47 @@ impl ManualOverride {
     }
 }
 
+/// 用户级偏好（`preferences.json`）。缺省即关闭：跨会话回忆是显式开启的功能，
+/// 未授权时其它会话的记忆绝不进入当前请求。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UserPreferences {
+    /// 开启后，召回池扩展到其它会话的记忆（仍受来源授权过滤）。
+    #[serde(default)]
+    pub cross_session_recall: bool,
+}
+
+impl Default for UserPreferences {
+    fn default() -> Self {
+        Self { cross_session_recall: false }
+    }
+}
+
+impl UserPreferences {
+    /// `None` when the file is missing entirely: callers treat that the same
+    /// as the default (all toggles off).
+    pub fn load(path: &Path) -> Result<Option<Self>, String> {
+        match std::fs::read_to_string(path) {
+            Ok(s) => serde_json::from_str(&s)
+                .map(Some)
+                .map_err(|e| format!("invalid preferences: {e}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("cannot read preferences: {e}")),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create preferences dir: {e}"))?;
+        }
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| format!("cannot serialize preferences: {e}"))?;
+        std::fs::write(path, json).map_err(|e| format!("cannot write preferences: {e}"))?;
+        Ok(())
+    }
+}
+
 #[cfg(unix)]
 fn set_user_only_perms(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
@@ -386,5 +427,31 @@ mod tests {
         assert_eq!(loaded.quality, "high");
         assert!(loaded.is_configured());
         assert!(!ImageGenConfig::default().is_configured());
+    }
+
+    #[test]
+    fn user_preferences_default_to_cross_session_recall_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        assert_eq!(UserPreferences::load(&path).unwrap(), None);
+        assert!(!UserPreferences::default().cross_session_recall);
+        // 空 JSON 文件（旧版本或手写）也按全关处理。
+        std::fs::write(&path, "{}").unwrap();
+        let loaded = UserPreferences::load(&path).unwrap().unwrap();
+        assert!(!loaded.cross_session_recall);
+    }
+
+    #[test]
+    fn user_preferences_roundtrip_the_cross_session_toggle() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        let prefs = UserPreferences { cross_session_recall: true };
+        prefs.save(&path).unwrap();
+        let loaded = UserPreferences::load(&path).unwrap().unwrap();
+        assert!(loaded.cross_session_recall);
+        assert_eq!(
+            serde_json::to_value(&loaded).unwrap(),
+            serde_json::json!({ "crossSessionRecall": true })
+        );
     }
 }

@@ -90,6 +90,16 @@ pub(crate) fn scopes(
     out
 }
 
+/// 跨会话回忆开关开启时的附加范围：其它会话的记忆 scope（不含当前会话）。
+/// 返回空即「没有可跨会话召回的内容」；来源授权过滤在 recall 内照常生效，
+/// 所以引用未加载论文的旧会话记忆不会因此漏进来。
+pub(crate) fn cross_session_scopes(
+    store: &SessionStore,
+    conversation_id: &str,
+) -> Result<Vec<String>, String> {
+    store.distinct_conversation_scopes(&scope_conversation(conversation_id))
+}
+
 /// Where `save_memory` writes by default.
 pub(crate) fn primary_scope(
     conversation_id: &str,
@@ -539,6 +549,35 @@ mod tests {
         let all = list(&store, None).unwrap();
         assert_eq!(all.iter().find(|m| m.title == "专题记忆").unwrap().state, "invalidated");
         assert_eq!(all.iter().find(|m| m.title == "论文记忆").unwrap().state, "active");
+    }
+
+    #[test]
+    fn cross_session_recall_only_when_opted_in_and_still_source_filtered() {
+        let store = store();
+        // 其它会话的记忆：引用 p1（当前已加载）、引用 p3（未加载）、无来源（按
+        // P0 口径「未知来源不是通用偏好」永远不注入）。
+        remember(&store, "conversation:cA", "滑窗定义", "sliding window = 滑动窗口", &["p1".into()], "").unwrap();
+        remember(&store, "conversation:cA", "未授权结论", "引用未加载论文", &["p3".into()], "").unwrap();
+        remember(&store, "conversation:cA", "无来源旧条目", "管理界面可见但不注入", &[], "").unwrap();
+        // 本会话记忆。
+        remember(&store, "conversation:cB", "本会话记录", "局部结论", &["p1".into()], "").unwrap();
+
+        // 关（默认）：只召回本会话范围。
+        let base = scopes("cB", None, &["p1".into()]);
+        let hits = recall(&store, &base, "滑窗", RECALL_LIMIT).unwrap();
+        assert!(hits.iter().all(|hit| hit.scope == "conversation:cB"), "{hits:?}");
+
+        // 开：扩展到其它会话 scope；引用当前已加载论文的可召回。
+        let extended = cross_session_scopes(&store, "cB").unwrap();
+        assert_eq!(extended, vec!["conversation:cA".to_string()]);
+        let mut all_scopes = base.clone();
+        all_scopes.extend(extended);
+        let hits = recall(&store, &all_scopes, "滑窗", RECALL_LIMIT).unwrap();
+        assert_eq!(hits.len(), 1, "只召回引用已加载论文的跨会话记忆");
+        assert_eq!(hits[0].title, "滑窗定义");
+
+        // 自己的会话 scope 不会出现在跨会话列表里；反向看只含 cB。
+        assert_eq!(cross_session_scopes(&store, "cA").unwrap(), vec!["conversation:cB".to_string()]);
     }
 
     #[test]

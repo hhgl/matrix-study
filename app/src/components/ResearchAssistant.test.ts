@@ -11,6 +11,8 @@ let progressHandlers: ((progress: ResearchProgress) => void)[] = [];
 const listSkillsMock = vi.fn();
 const listMindsMock = vi.fn();
 const deleteMindMock = vi.fn();
+const prefsMock = vi.fn();
+const setPrefsMock = vi.fn();
 const loadNotebooksMock = vi.fn();
 const saveNoteMock = vi.fn();
 const listArtifactsMock = vi.fn();
@@ -115,6 +117,8 @@ vi.mock("../api", async (importOriginal) => {
     reviseStudioArtifact: (...a: unknown[]) => reviseArtifactMock(...a),
     setAgentMemoryState: (...a: unknown[]) => stateMemoryMock(...a),
     setAgentMemoryPinned: (...a: unknown[]) => pinMemoryMock(...a),
+    getUserPreferences: (...a: unknown[]) => prefsMock(...a),
+    setCrossSessionRecall: (...a: unknown[]) => setPrefsMock(...a),
   };
 });
 
@@ -146,6 +150,8 @@ beforeEach(() => {
   listSkillsMock.mockReset().mockResolvedValue(CATALOG);
   listMindsMock.mockReset().mockResolvedValue([]);
   deleteMindMock.mockReset().mockResolvedValue(true);
+  prefsMock.mockReset().mockResolvedValue({ crossSessionRecall: false });
+  setPrefsMock.mockReset().mockImplementation(async (enabled: boolean) => ({ crossSessionRecall: enabled }));
   loadNotebooksMock.mockReset().mockResolvedValue([]);
   saveNoteMock.mockReset().mockResolvedValue(undefined);
   listArtifactsMock.mockReset().mockResolvedValue([]);
@@ -705,6 +711,23 @@ describe("ResearchAssistant memory", () => {
     await items[0].get('[data-action="confirm-invalidate"]').trigger("click");
     await flushPromises();
     expect(stateMemoryMock).toHaveBeenCalledWith("mem-1", "invalidated", "结论被新论文推翻");
+    w.unmount();
+  });
+
+  it("toggles cross-session recall from the memory panel, defaulting to off", async () => {
+    loadHistoryMock.mockResolvedValue([]);
+    listMindsMock.mockResolvedValue([]);
+    prefsMock.mockResolvedValue({ crossSessionRecall: false });
+    const w = mountAssistant();
+    await flushPromises();
+    await w.get('[data-role="memory-toggle"]').trigger("click");
+    await flushPromises();
+    const toggle = w.get('[data-role="cross-session-toggle"] input[type="checkbox"]');
+    expect((toggle.element as HTMLInputElement).checked).toBe(false);
+    await toggle.setValue(true);
+    await flushPromises();
+    expect(setPrefsMock).toHaveBeenCalledWith(true);
+    expect((w.get('[data-role="cross-session-toggle"] input[type="checkbox"]').element as HTMLInputElement).checked).toBe(true);
     w.unmount();
   });
 });

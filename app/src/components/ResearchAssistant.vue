@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from "vue";
 import { feedbackKey, loadFeedback, saveFeedback, toggleFeedback, type FeedbackMap, type FeedbackValue } from "../lib/researchFeedback";
 import {
-  askResearch, cancelResearch, deleteAgentMemory, deleteStudioArtifact, exportStudioArtifact, listAgentMemories, listNotebookLmNotebooks, listStudioArtifacts,
+  askResearch, cancelResearch, deleteAgentMemory, deleteStudioArtifact, exportStudioArtifact, getUserPreferences, listAgentMemories, listNotebookLmNotebooks, listStudioArtifacts, setCrossSessionRecall,
   reviseStudioArtifact, setAgentMemoryPinned, setAgentMemoryState,
   loginNotebookLm, loadPaperNotebooks, loadResearchHistory, onResearchProgress, openStudioArtifactPage, renameStudioArtifact, saveGeneratedImage, saveResearchNote,
   saveStudioArtifact,
@@ -317,10 +317,27 @@ async function toggleMemories() {
   memoryError.value = "";
   try {
     memories.value = await listAgentMemories();
+    crossSessionRecall.value = (await getUserPreferences()).crossSessionRecall;
   } catch (cause) {
     memoryError.value = String(cause);
   } finally {
     memoryLoading.value = false;
+  }
+}
+/// 跨会话回忆开关（默认关）：开启后其它会话的记忆可进入召回池，
+/// 仍受来源授权过滤——引用未加载论文的旧记忆不会漏进来。
+const crossSessionRecall = ref(false);
+const recallToggling = ref(false);
+async function toggleCrossSessionRecall() {
+  if (recallToggling.value) return;
+  recallToggling.value = true;
+  const next = !crossSessionRecall.value;
+  try {
+    crossSessionRecall.value = (await setCrossSessionRecall(next)).crossSessionRecall;
+  } catch (cause) {
+    memoryError.value = String(cause);
+  } finally {
+    recallToggling.value = false;
   }
 }
 /// 记忆生命周期：置顶、暂停/恢复、标记失效（带原因，保留纠正历史）。
@@ -1192,6 +1209,11 @@ function sendSuggestion(questionText: string) {
         </div>
       </header>
       <section v-if="memoriesOpen" class="memory-panel" data-role="memory-panel" aria-label="长期记忆">
+        <label class="memory-recall-toggle" data-role="cross-session-toggle">
+          <input type="checkbox" :checked="crossSessionRecall" :disabled="recallToggling" @change="toggleCrossSessionRecall" />
+          跨会话回忆
+          <span class="scope">开启后其它会话的记忆可进入召回（引用未加载论文的仍被排除）</span>
+        </label>
         <p v-if="memoryLoading">读取中…</p>
         <p v-else-if="memoryError" role="alert">{{ memoryError }}</p>
         <p v-else-if="!memories.length" class="scope">还没有长期记忆。研究过程中让助手「记住」的笔记会出现在这里。</p>
@@ -1579,6 +1601,7 @@ function sendSuggestion(questionText: string) {
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .top-actions { display: flex; align-items: center; gap: 8px; }
 .memory-panel { padding: 12px 22px; border-bottom: 1px solid var(--line); max-height: 240px; overflow: auto; }
+.memory-recall-toggle { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; font-size: 12px; }
 .memory-panel ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
 .memory-panel li { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
 .memory-panel li.memory-item--dim { opacity: 0.6; }

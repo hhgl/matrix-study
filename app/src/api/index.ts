@@ -1368,6 +1368,19 @@ export function deleteAgentMemory(id: string): Promise<boolean> {
   return invoke<boolean>("delete_agent_memory", { id });
 }
 
+/** 用户级偏好（preferences.json）。缺省全关：跨会话回忆是显式开启的功能。 */
+export interface UserPreferences {
+  crossSessionRecall: boolean;
+}
+
+export function getUserPreferences(): Promise<UserPreferences> {
+  return invoke<UserPreferences>("get_user_preferences");
+}
+
+export function setCrossSessionRecall(enabled: boolean): Promise<UserPreferences> {
+  return invoke<UserPreferences>("set_cross_session_recall", { enabled });
+}
+
 export function setAgentMemoryState(
   id: string,
   newState: "active" | "paused" | "invalidated",

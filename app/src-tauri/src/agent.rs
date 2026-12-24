@@ -1509,7 +1509,13 @@ pub(crate) async fn answer(
     }
 
     let store = state.open_store().map_err(AgentFailure::new)?;
-    let recall_scopes = memory::scopes(conversation_id, notebook_id, &source_ids);
+    let mut recall_scopes = memory::scopes(conversation_id, notebook_id, &source_ids);
+    // 跨会话回忆是显式开启的偏好（默认关）；开启后其它会话的记忆进入候选池，
+    // 但来源授权过滤不变：引用未加载论文的旧记忆依旧不会漏进来。
+    if state.preferences().cross_session_recall {
+        let extra = memory::cross_session_scopes(&store, conversation_id).map_err(AgentFailure::new)?;
+        recall_scopes.extend(extra);
+    }
     let write_scope = allow_memory_write
         .then(|| memory::primary_scope(conversation_id, notebook_id, &source_ids));
     let recalled = memory::recall(&store, &recall_scopes, question, memory::RECALL_LIMIT)

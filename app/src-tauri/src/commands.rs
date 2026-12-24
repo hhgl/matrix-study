@@ -545,6 +545,19 @@ pub fn get_image_gen_config(state: State<'_, AppState>) -> crate::settings::Imag
     state.image_gen_config()
 }
 
+#[tauri::command]
+pub fn get_user_preferences(state: State<'_, AppState>) -> crate::settings::UserPreferences {
+    state.preferences()
+}
+
+#[tauri::command]
+pub fn set_cross_session_recall(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<crate::settings::UserPreferences, String> {
+    state.set_cross_session_recall(enabled)
+}
+
 /// Saves image-generation settings. An empty key disables the feature in
 /// chat: markers are replaced with a hint instead of an API call.
 #[tauri::command]

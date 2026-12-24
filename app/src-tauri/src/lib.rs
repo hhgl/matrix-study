@@ -132,6 +132,8 @@ pub fn run() {
             commands::save_generated_image,
             commands::get_image_gen_config,
             commands::save_image_gen_config,
+            commands::get_user_preferences,
+            commands::set_cross_session_recall,
             commands::test_llm_connection,
             commands::load_transcript_lines,
             commands::list_courses,
