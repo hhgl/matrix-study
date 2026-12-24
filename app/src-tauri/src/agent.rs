@@ -605,7 +605,8 @@ impl<'a> Toolbox<'a> {
         let content = input["content"].as_str().unwrap_or("");
         let source_ids: Vec<String> = self.sources.iter().map(|source| source.id.clone()).collect();
         let scope = self.write_scope.as_deref().ok_or("Studio 任务不能写入长期记忆。")?;
-        let memory = memory::remember(&self.store, scope, title, content, &source_ids)?;
+        let kind = input["kind"].as_str().unwrap_or("");
+        let memory = memory::remember(&self.store, scope, title, content, &source_ids, kind)?;
         self.memory_seen.insert(memory.id.clone());
         Ok((
             format!("已保存到长期记忆（{}）：[{}] {}", memory.scope, memory.id, memory.title),
@@ -907,7 +908,8 @@ fn tool_defs() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "title": {"type": "string", "description": "简短标题（不超过 80 字）"},
-                    "content": {"type": "string", "description": "要记住的内容（不超过 1200 字）"}
+                    "content": {"type": "string", "description": "要记住的内容（不超过 1200 字）"},
+                    "kind": {"type": "string", "enum": ["preference", "learning", "hypothesis", "verified"], "description": "preference=用户明确偏好、learning=学习记录、hypothesis=待验证假设、verified=有引文核实的结论；缺省 learning"}
                 },
                 "required": ["content"]
             }

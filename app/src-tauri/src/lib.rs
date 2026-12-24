@@ -214,6 +214,8 @@ pub fn run() {
             studio::open_studio_artifact_page,
             memory::list_agent_memories,
             memory::delete_agent_memory,
+            memory::set_agent_memory_state,
+            memory::set_agent_memory_pinned,
             paper_notebooks::load_paper_notebooks,
             paper_notebooks::queue_notebook_papers,
             paper_notebooks::import_notebook_paper,

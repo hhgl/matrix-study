@@ -20,6 +20,13 @@ const renameArtifactMock = vi.fn();
 const exportArtifactMock = vi.fn();
 const openArtifactPageMock = vi.fn();
 const reviseArtifactMock = vi.fn();
+const stateMemoryMock = vi.fn();
+const pinMemoryMock = vi.fn();
+const items0fixture = {
+  id: "mem-1", scope: "notebook:n1", title: "公式约定", content: "R = A·B",
+  sourceIds: ["paper-demo"], createdAt: 1, updatedAt: 2,
+  kind: "verified", state: "active", pinned: true,
+};
 
 const CATALOG: SkillCatalog = {
   skills: [
@@ -106,6 +113,8 @@ vi.mock("../api", async (importOriginal) => {
     exportStudioArtifact: (...a: unknown[]) => exportArtifactMock(...a),
     openStudioArtifactPage: (...a: unknown[]) => openArtifactPageMock(...a),
     reviseStudioArtifact: (...a: unknown[]) => reviseArtifactMock(...a),
+    setAgentMemoryState: (...a: unknown[]) => stateMemoryMock(...a),
+    setAgentMemoryPinned: (...a: unknown[]) => pinMemoryMock(...a),
   };
 });
 
@@ -150,6 +159,8 @@ beforeEach(() => {
   exportArtifactMock.mockReset().mockResolvedValue("已导出 PDF 文档：/tmp/deck.pdf (10 bytes)");
   openArtifactPageMock.mockReset().mockResolvedValue("/tmp/deck.html");
   reviseArtifactMock.mockReset();
+  stateMemoryMock.mockReset();
+  pinMemoryMock.mockReset();
 });
 
 describe("ResearchAssistant skills", () => {
@@ -649,6 +660,51 @@ describe("ResearchAssistant memory", () => {
     await flushPromises();
     expect(deleteMindMock).toHaveBeenCalledWith("mem-1");
     expect(w.find('[data-role="memory-item"]').exists()).toBe(false);
+    w.unmount();
+  });
+
+  it("shows memory kinds and lifecycle actions with pinned/paused/invalidated handling", async () => {
+    loadHistoryMock.mockResolvedValue([]);
+    listMindsMock.mockResolvedValue([
+      {
+        id: "mem-1", scope: "notebook:n1", title: "公式约定", content: "R = A·B",
+        sourceIds: ["paper-demo"], createdAt: 1, updatedAt: 2,
+        kind: "verified", state: "active", pinned: true,
+      },
+      {
+        id: "mem-2", scope: "notebook:n1", title: "待验证", content: "猜想 B 优于 A",
+        sourceIds: ["paper-demo"], createdAt: 3, updatedAt: 4,
+        kind: "hypothesis", state: "invalidated", stateReason: "用户纠正：结论有误",
+      },
+    ]);
+    const w = mountAssistant();
+    await flushPromises();
+    await openConversation(w);
+    await w.get('[data-role="memory-toggle"]').trigger("click");
+    await flushPromises();
+    const panel = w.get('[data-role="memory-panel"]');
+    expect(panel.get('[data-role="memory-kind"]').text()).toContain("已核实结论");
+    expect(panel.get('[data-role="memory-state-reason"]').text()).toContain("用户纠正");
+    // 失效记录不提供暂停/置顶等操作
+    const items = panel.findAll('[data-role="memory-item"]');
+    expect(items[1].find('[data-action="pause-memory"]').exists()).toBe(false);
+    // 置顶态按钮为取消置顶
+    expect(items[0].get('[data-action="pin-memory"]').text()).toContain("取消置顶");
+    pinMemoryMock.mockResolvedValue({ ...items0fixture, pinned: false });
+    await items[0].get('[data-action="pin-memory"]').trigger("click");
+    await flushPromises();
+    expect(pinMemoryMock).toHaveBeenCalledWith("mem-1", false);
+    // 暂停 → 后端调用
+    stateMemoryMock.mockResolvedValue({});
+    await items[0].get('[data-action="pause-memory"]').trigger("click");
+    await flushPromises();
+    expect(stateMemoryMock).toHaveBeenCalledWith("mem-1", "paused", "");
+    // 标记失效：输入原因后确认
+    await items[0].get('[data-action="invalidate-memory"]').trigger("click");
+    await items[0].get('[data-role="memory-invalidate-reason"]').setValue("结论被新论文推翻");
+    await items[0].get('[data-action="confirm-invalidate"]').trigger("click");
+    await flushPromises();
+    expect(stateMemoryMock).toHaveBeenCalledWith("mem-1", "invalidated", "结论被新论文推翻");
     w.unmount();
   });
 });

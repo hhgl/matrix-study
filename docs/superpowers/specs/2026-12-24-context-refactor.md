@@ -53,6 +53,8 @@ Studio 修订已交付：NoteReader 新增「AI 修订」入口（`revisable`，
 
 区分用户明确偏好、学习记录、研究假设与已核实结论。提供来源、失效、置顶、暂停和纠正；不从一次答错自动推断长期能力。按章节/条款精确定位优先，再用 FTS5 召回；资料更新使旧证据失效。以稳定轮次与任务 ID 保存检查点，重启恢复，不自动重放有副作用操作。验收：资料撤销、纠正历史、跨会话回忆开关、退出重开、未授权日记不入请求。
 
+P3.1 记忆类型与生命周期已交付：`AgentMemory` 增加 `kind`（preference/learning/hypothesis/verified，缺省 learning）、`state`（active/paused/invalidated，缺省 active）、`state_reason`、`pinned`，全部 serde default 向后兼容；迁移 v24 附加四列。`remember` 校验 kind（非法报「不支持的记忆类型」），`save_memory` 工具可声明 kind；新命令 `set_agent_memory_state(id,newState,reason)` 与 `set_agent_memory_pinned(id,pinned)`。召回过滤：paused/invalidated 不进池，置顶优先、其后按词频评分与更新时间；prompt_block 行带类型标签（用户偏好/学习记录/研究假设/已核实结论）。记忆面板显示类型徽标、暂停/失效原因（保留纠正历史），按状态出操作：暂停/标记失效（带原因输入）/置顶切换/恢复/删除。不从答错自动推断——记忆只能由显式 save_memory 或用户面板操作产生。Rust 库 716 通过，Vitest 871 通过，vue-tsc 通过。
+
 ## 交付与回退
 
 每个行为先见失败再修复，使用临时库和本地假模型核对最终请求。阶段完成运行 Rust 库与集成测试、Vitest、vue-tsc，检查差异；不操作真实用户库。新增存储优先附加式迁移，旧摘要不兼容则从原文重建。若策略异常，关闭可选召回并保留范围校验，禁止回退到无过滤请求。未打勾项均未验收。

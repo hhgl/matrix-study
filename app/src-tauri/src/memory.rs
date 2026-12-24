@@ -30,6 +30,29 @@ pub struct AgentMemory {
     pub source_ids: Vec<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// preference | learning | hypothesis | verified（缺省 learning）。
+    #[serde(default)]
+    pub kind: String,
+    /// active | paused | invalidated（缺省 active）。
+    #[serde(default)]
+    pub state: String,
+    /// 进入 paused/invalidated 时的原因（用户纠正、来源失效等）。
+    #[serde(default)]
+    pub state_reason: String,
+    #[serde(default)]
+    pub pinned: bool,
+}
+
+pub(crate) const KINDS: [&str; 4] = ["preference", "learning", "hypothesis", "verified"];
+pub(crate) const STATES: [&str; 3] = ["active", "paused", "invalidated"];
+
+pub(crate) fn kind_label(kind: &str) -> &'static str {
+    match kind {
+        "preference" => "用户偏好",
+        "hypothesis" => "研究假设",
+        "verified" => "已核实结论",
+        _ => "学习记录",
+    }
 }
 
 pub(crate) fn scope_conversation(conversation_id: &str) -> String {
@@ -133,8 +156,10 @@ pub(crate) fn remember(
     title: &str,
     content: &str,
     source_ids: &[String],
+    kind: &str,
 ) -> Result<AgentMemory, String> {
     let (title, content) = checked(title, content)?;
+    let kind = normalize_kind(kind)?;
     let stamp = next_stamp(store)?;
     let existing = store
         .agent_memories(Some(scope))?
@@ -142,6 +167,7 @@ pub(crate) fn remember(
         .find(|memory| memory.title.eq_ignore_ascii_case(&title));
     let memory = if let Some(mut existing) = existing {
         existing.content = content;
+        existing.kind = kind;
         for id in source_ids {
             if !existing.source_ids.contains(id) {
                 existing.source_ids.push(id.clone());
@@ -158,6 +184,10 @@ pub(crate) fn remember(
             source_ids: source_ids.to_vec(),
             created_at: stamp,
             updated_at: stamp,
+            kind,
+            state: "active".into(),
+            state_reason: String::new(),
+            pinned: false,
         }
     };
     store.save_agent_memory(&memory)?;
@@ -173,6 +203,57 @@ pub(crate) fn list(
 
 pub(crate) fn forget(store: &SessionStore, id: &str) -> Result<bool, String> {
     store.delete_agent_memory(id.trim())
+}
+
+fn normalize_kind(kind: &str) -> Result<String, String> {
+    let kind = kind.trim();
+    if kind.is_empty() {
+        return Ok("learning".into());
+    }
+    if !KINDS.contains(&kind) {
+        return Err(format!(
+            "不支持的记忆类型：{kind}（可选：preference、learning、hypothesis、verified）"
+        ));
+    }
+    Ok(kind.to_string())
+}
+
+fn find(store: &SessionStore, id: &str) -> Result<AgentMemory, String> {
+    store
+        .agent_memories(None)?
+        .into_iter()
+        .find(|memory| memory.id == id.trim())
+        .ok_or_else(|| "记忆不存在。".to_string())
+}
+
+/// 更新生命周期状态：active（恢复）、paused（暂停）、invalidated（失效/纠正）。
+/// 失效记录保留原文与原因，作为纠正历史，不再进入召回。
+pub(crate) fn set_state(
+    store: &SessionStore,
+    id: &str,
+    state: &str,
+    reason: &str,
+) -> Result<AgentMemory, String> {
+    let state = state.trim();
+    if !STATES.contains(&state) {
+        return Err(format!(
+            "不支持的记忆状态：{state}（可选：active、paused、invalidated）"
+        ));
+    }
+    let mut memory = find(store, id)?;
+    memory.state = state.to_string();
+    memory.state_reason = reason.trim().to_string();
+    memory.updated_at = next_stamp(store)?;
+    store.save_agent_memory(&memory)?;
+    Ok(memory)
+}
+
+pub(crate) fn set_pinned(store: &SessionStore, id: &str, pinned: bool) -> Result<AgentMemory, String> {
+    let mut memory = find(store, id)?;
+    memory.pinned = pinned;
+    memory.updated_at = next_stamp(store)?;
+    store.save_agent_memory(&memory)?;
+    Ok(memory)
 }
 
 /// Relevant memories from the given scopes, ranked by term overlap.
@@ -199,9 +280,13 @@ pub(crate) fn recall(
             }
         }
     }
+    pool.retain(|memory| memory.state == "active");
     let query = query.trim();
+    let rank = |memory: &AgentMemory, score: usize| {
+        (!memory.pinned, std::cmp::Reverse(score), std::cmp::Reverse(memory.updated_at))
+    };
     if query.is_empty() {
-        pool.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        pool.sort_by(|a, b| rank(a, 0).cmp(&rank(b, 0)));
         pool.truncate(limit);
         return Ok(pool);
     }
@@ -220,7 +305,7 @@ pub(crate) fn recall(
             (score > 0).then_some((score, memory))
         })
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.updated_at.cmp(&a.1.updated_at)));
+    scored.sort_by(|a, b| rank(&a.1, a.0).cmp(&rank(&b.1, b.0)));
     Ok(scored.into_iter().take(limit).map(|(_, memory)| memory).collect())
 }
 
@@ -237,8 +322,12 @@ pub(crate) fn prompt_block(memories: &[AgentMemory]) -> String {
         let content: String = memory.content.chars().take(RECALL_IN_PROMPT_CHARS).collect();
         let ellipsis = if length > RECALL_IN_PROMPT_CHARS { "…" } else { "" };
         out.push_str(&format!(
-            "- [{}] {}：{}{}\n",
-            memory.id, memory.title, content, ellipsis
+            "- [{}] [{}] {}：{}{}\n",
+            memory.id,
+            kind_label(&memory.kind),
+            memory.title,
+            content,
+            ellipsis
         ));
     }
     out
@@ -260,6 +349,30 @@ pub fn delete_agent_memory(
     forget(&state.open_store()?, &id)
 }
 
+#[tauri::command]
+pub fn set_agent_memory_state(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    new_state: String,
+    reason: Option<String>,
+) -> Result<AgentMemory, String> {
+    set_state(
+        &state.open_store()?,
+        &id,
+        &new_state,
+        reason.as_deref().unwrap_or(""),
+    )
+}
+
+#[tauri::command]
+pub fn set_agent_memory_pinned(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    pinned: bool,
+) -> Result<AgentMemory, String> {
+    set_pinned(&state.open_store()?, &id, pinned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,6 +380,22 @@ mod tests {
     fn store() -> SessionStore {
         let dir = tempfile::tempdir().unwrap();
         SessionStore::open(&dir.path().join("study.db")).unwrap()
+    }
+
+    fn lifecycle_fixture() -> AgentMemory {
+        AgentMemory {
+            id: "mem-x".into(),
+            scope: "paper:p1".into(),
+            title: "标题".into(),
+            content: "内容".into(),
+            source_ids: vec![],
+            created_at: 1,
+            updated_at: 1,
+            kind: "learning".into(),
+            state: "active".into(),
+            state_reason: String::new(),
+            pinned: false,
+        }
     }
 
     #[test]
@@ -287,8 +416,8 @@ mod tests {
     #[test]
     fn remember_updates_the_same_title_in_place_and_bounds_the_text() {
         let store = store();
-        let first = remember(&store, "paper:p1", "损失函数", "对比损失", &["p1".into()]).unwrap();
-        let second = remember(&store, "paper:p1", "损失函数", "对比损失，温度 0.1", &["p2".into()]).unwrap();
+        let first = remember(&store, "paper:p1", "损失函数", "对比损失", &["p1".into()], "").unwrap();
+        let second = remember(&store, "paper:p1", "损失函数", "对比损失，温度 0.1", &["p2".into()], "").unwrap();
         assert_eq!(first.id, second.id);
         assert_eq!(second.created_at, first.created_at);
         assert!(second.updated_at > first.updated_at);
@@ -296,16 +425,16 @@ mod tests {
         assert_eq!(second.source_ids, vec!["p1".to_string(), "p2".to_string()]);
         assert_eq!(list(&store, Some("paper:p1")).unwrap().len(), 1);
 
-        assert!(remember(&store, "paper:p1", "x", "  ", &[]).is_err());
-        assert!(remember(&store, "paper:p1", "x", &"字".repeat(MAX_CONTENT_CHARS + 1), &[]).is_err());
+        assert!(remember(&store, "paper:p1", "x", "  ", &[], "").is_err());
+        assert!(remember(&store, "paper:p1", "x", &"字".repeat(MAX_CONTENT_CHARS + 1), &[], "").is_err());
     }
 
     #[test]
     fn recall_stays_inside_the_requested_scopes_and_ranks_title_matches_first() {
         let store = store();
-        remember(&store, "paper:p1", "训练目标", "交叉熵损失", &["p1".into()]).unwrap();
-        remember(&store, "paper:p1", "数据", "训练集有 800 万条", &["p1".into()]).unwrap();
-        remember(&store, "paper:p2", "训练目标", "另一篇论文的目标", &["p2".into()]).unwrap();
+        remember(&store, "paper:p1", "训练目标", "交叉熵损失", &["p1".into()], "").unwrap();
+        remember(&store, "paper:p1", "数据", "训练集有 800 万条", &["p1".into()], "").unwrap();
+        remember(&store, "paper:p2", "训练目标", "另一篇论文的目标", &["p2".into()], "").unwrap();
 
         let hits = recall(&store, &["paper:p1".into()], "这篇论文的训练目标是什么", RECALL_LIMIT).unwrap();
         assert!(!hits.is_empty());
@@ -320,9 +449,9 @@ mod tests {
         let scope = "notebook:n";
         let a = vec!["a".into()];
         let both = vec!["a".into(), "b".into()];
-        remember(&store, scope, "原文", "训练目标", &a).unwrap();
-        remember(&store, scope, "训练目标", "混合结论", &both).unwrap();
-        remember(&store, scope, "训练目标未知", "旧记录", &[]).unwrap();
+        remember(&store, scope, "原文", "训练目标", &a, "").unwrap();
+        remember(&store, scope, "训练目标", "混合结论", &both, "").unwrap();
+        remember(&store, scope, "训练目标未知", "旧记录", &[], "").unwrap();
         for query in ["训练目标", ""] {
             let hits = recall(&store, &scopes("c", Some("n"), &a), query, 1).unwrap();
             assert_eq!(hits[0].title, "原文");
@@ -334,16 +463,11 @@ mod tests {
     fn prompt_block_lists_memories_and_truncates_long_content() {
         assert!(prompt_block(&[]).is_empty());
         let memory = AgentMemory {
-            id: "mem-1".into(),
-            scope: "paper:p1".into(),
-            title: "方法".into(),
             content: "长".repeat(RECALL_IN_PROMPT_CHARS + 20),
-            source_ids: vec![],
-            created_at: 1,
-            updated_at: 1,
+            ..lifecycle_fixture()
         };
         let block = prompt_block(&[memory]);
-        assert!(block.contains("[mem-1] 方法："));
+        assert!(block.contains("[mem-x] [学习记录] 标题："));
         assert!(block.contains('…'));
         assert!(block.contains("不能当作原文引用"));
     }
@@ -351,8 +475,61 @@ mod tests {
     #[test]
     fn forget_removes_a_memory_and_reports_whether_it_existed() {
         let store = store();
-        let memory = remember(&store, "conversation:c1", "t", "content", &[]).unwrap();
+        let memory = remember(&store, "conversation:c1", "t", "content", &[], "").unwrap();
         assert!(forget(&store, &memory.id).unwrap());
         assert!(!forget(&store, &memory.id).unwrap());
+    }
+
+    #[test]
+    fn remember_validates_kind_and_defaults_to_learning() {
+        let store = store();
+        let memory = remember(&store, "paper:p1", "术语", "内容", &[], "").unwrap();
+        assert_eq!(memory.kind, "learning");
+        let preference = remember(&store, "paper:p1", "偏好", "深色界面", &[], "preference").unwrap();
+        assert_eq!(preference.kind, "preference");
+        for kind in ["cat", "结论"] {
+            let err = remember(&store, "paper:p1", "x", "内容", &[], kind).unwrap_err();
+            assert!(err.contains("不支持的记忆类型"), "{err}");
+        }
+    }
+
+    #[test]
+    fn lifecycle_updates_state_and_pinned_and_recall_respects_them() {
+        let store = store();
+        let plain = remember(&store, "paper:p1", "结论甲", "验证过的结论", &["p1".into()], "verified").unwrap();
+        let pinned = remember(&store, "paper:p1", "结论乙", "另一条结论", &["p1".into()], "verified").unwrap();
+        set_pinned(&store, &pinned.id, true).unwrap();
+
+        let hits = recall(&store, &["paper:p1".into()], "结论", RECALL_LIMIT).unwrap();
+        assert_eq!(hits[0].id, pinned.id, "pinned first");
+
+        set_state(&store, &pinned.id, "paused", "等资料更新").unwrap();
+        set_state(&store, &plain.id, "invalidated", "用户纠正：结论有误").unwrap();
+        let rest = recall(&store, &["paper:p1".into()], "结论", RECALL_LIMIT).unwrap();
+        assert!(rest.is_empty(), "paused and invalidated leave recall");
+
+        set_state(&store, &pinned.id, "active", "").unwrap();
+        let resumed = recall(&store, &["paper:p1".into()], "结论", RECALL_LIMIT).unwrap();
+        assert_eq!(resumed.len(), 1);
+        assert_eq!(resumed[0].id, pinned.id);
+
+        let err = set_state(&store, &pinned.id, "gone", "").unwrap_err();
+        assert!(err.contains("不支持的记忆状态"), "{err}");
+        assert!(set_pinned(&store, "mem-x", true).is_err(), "unknown id");
+    }
+
+    #[test]
+    fn prompt_block_labels_memory_kinds() {
+        let preference = AgentMemory {
+            kind: "preference".into(),
+            ..lifecycle_fixture()
+        };
+        let hypothesis = AgentMemory {
+            kind: "hypothesis".into(),
+            ..lifecycle_fixture()
+        };
+        let block = prompt_block(&[preference, hypothesis]);
+        assert!(block.contains("[用户偏好]"), "{block}");
+        assert!(block.contains("[研究假设]"), "{block}");
     }
 }

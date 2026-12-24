@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 23;
+pub const SCHEMA_VERSION: i64 = 24;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -423,6 +423,34 @@ impl SessionStore {
             }
             conn.execute_batch("PRAGMA user_version = 23; COMMIT;")
                 .map_err(e)?;
+        }
+        if version < 24 {
+            // 记忆生命周期：类型（preference/learning/hypothesis/verified）、
+            // 状态（active/paused/invalidated）+ 原因、置顶。
+            let mut alters = String::new();
+            {
+                let mut stmt = conn.prepare("PRAGMA table_info(agent_memories)").map_err(e)?;
+                let rows = stmt
+                    .query_map([], |row| row.get::<_, String>(1))
+                    .map_err(e)?;
+                let have: Vec<String> = rows.filter_map(|r| r.ok()).collect();
+                for (column, ddl) in [
+                    ("kind", "ALTER TABLE agent_memories ADD COLUMN kind TEXT NOT NULL DEFAULT 'learning';"),
+                    ("state", "ALTER TABLE agent_memories ADD COLUMN state TEXT NOT NULL DEFAULT 'active';"),
+                    ("state_reason", "ALTER TABLE agent_memories ADD COLUMN state_reason TEXT NOT NULL DEFAULT '';"),
+                    ("pinned", "ALTER TABLE agent_memories ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;"),
+                ] {
+                    if !have.iter().any(|name| name == column) {
+                        alters.push_str(ddl);
+                        alters.push('\n');
+                    }
+                }
+            }
+            conn.execute_batch("BEGIN IMMEDIATE;").map_err(e)?;
+            if !alters.is_empty() {
+                conn.execute_batch(&alters).map_err(e)?;
+            }
+            conn.execute_batch("PRAGMA user_version = 24; COMMIT;").map_err(e)?;
         }
         Ok(Self { conn })
     }
@@ -929,10 +957,11 @@ impl SessionStore {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, scope, title, content, source_ids, created_at, updated_at
+                "SELECT id, scope, title, content, source_ids, created_at, updated_at,
+                        kind, state, state_reason, pinned
                    FROM agent_memories
                   WHERE (?1 IS NULL OR scope = ?1)
-                  ORDER BY updated_at DESC, id DESC",
+                  ORDER BY pinned DESC, updated_at DESC, id DESC",
             )
             .map_err(e)?;
         let rows = stmt
@@ -945,12 +974,16 @@ impl SessionStore {
                     row.get::<_, String>(4)?,
                     row.get::<_, i64>(5)?,
                     row.get::<_, i64>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, String>(8)?,
+                    row.get::<_, String>(9)?,
+                    row.get::<_, i64>(10)? != 0,
                 ))
             })
             .map_err(e)?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, scope, title, content, source_ids, created_at, updated_at) =
+            let (id, scope, title, content, source_ids, created_at, updated_at, kind, state, state_reason, pinned) =
                 row.map_err(e)?;
             out.push(crate::memory::AgentMemory {
                 id,
@@ -960,6 +993,10 @@ impl SessionStore {
                 source_ids: serde_json::from_str(&source_ids).unwrap_or_default(),
                 created_at,
                 updated_at,
+                kind,
+                state,
+                state_reason,
+                pinned,
             });
         }
         Ok(out)
@@ -972,14 +1009,18 @@ impl SessionStore {
         let source_ids = serde_json::to_string(&memory.source_ids).map_err(e)?;
         self.conn
             .execute(
-                "INSERT INTO agent_memories (id, scope, title, content, source_ids, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                "INSERT INTO agent_memories (id, scope, title, content, source_ids, created_at, updated_at, kind, state, state_reason, pinned)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT(id) DO UPDATE SET
                    scope = excluded.scope,
                    title = excluded.title,
                    content = excluded.content,
                    source_ids = excluded.source_ids,
-                   updated_at = excluded.updated_at",
+                   updated_at = excluded.updated_at,
+                   kind = excluded.kind,
+                   state = excluded.state,
+                   state_reason = excluded.state_reason,
+                   pinned = excluded.pinned",
                 params![
                     memory.id,
                     memory.scope,
@@ -987,7 +1028,11 @@ impl SessionStore {
                     memory.content,
                     source_ids,
                     memory.created_at,
-                    memory.updated_at
+                    memory.updated_at,
+                    memory.kind,
+                    memory.state,
+                    memory.state_reason,
+                    memory.pinned
                 ],
             )
             .map_err(e)?;

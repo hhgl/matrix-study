@@ -6418,8 +6418,8 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
         let mut req = research_request("memory-check");
         let store = state.open_store().unwrap();
         let scope = crate::memory::scope_conversation(&req.conversation_id);
-        crate::memory::remember(&store, &scope, "实验", "REFERENCE_ONLY_42", &req.source_ids).unwrap();
-        crate::memory::remember(&store, &scope, "实验对比", "MIXED_43", &["paper-demo".into(), "other".into()]).unwrap();
+        crate::memory::remember(&store, &scope, "实验", "REFERENCE_ONLY_42", &req.source_ids, "").unwrap();
+        crate::memory::remember(&store, &scope, "实验对比", "MIXED_43", &["paper-demo".into(), "other".into()], "").unwrap();
         let (url, captured) = spawn_recording_mock_server(serde_json::json!({
             "content": [{"type": "text", "text": "测试结果"}], "stop_reason": "end_turn"
         }).to_string()).await;

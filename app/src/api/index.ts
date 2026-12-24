@@ -1351,6 +1351,13 @@ export interface AgentMemory {
   sourceIds: string[];
   createdAt: number;
   updatedAt: number;
+  /** preference | learning | hypothesis | verified（旧库缺省 learning）。 */
+  kind?: "preference" | "learning" | "hypothesis" | "verified";
+  /** active | paused | invalidated（旧库缺省 active）。 */
+  state?: "active" | "paused" | "invalidated";
+  /** 进入 paused/invalidated 时的原因（纠正历史）。 */
+  stateReason?: string;
+  pinned?: boolean;
 }
 
 export function listAgentMemories(scope?: string): Promise<AgentMemory[]> {
@@ -1359,6 +1366,18 @@ export function listAgentMemories(scope?: string): Promise<AgentMemory[]> {
 
 export function deleteAgentMemory(id: string): Promise<boolean> {
   return invoke<boolean>("delete_agent_memory", { id });
+}
+
+export function setAgentMemoryState(
+  id: string,
+  newState: "active" | "paused" | "invalidated",
+  reason = "",
+): Promise<AgentMemory> {
+  return invoke("set_agent_memory_state", { id, newState, reason });
+}
+
+export function setAgentMemoryPinned(id: string, pinned: boolean): Promise<AgentMemory> {
+  return invoke("set_agent_memory_pinned", { id, pinned });
 }
 
 export interface AgentStep {

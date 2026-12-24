@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch
 import { feedbackKey, loadFeedback, saveFeedback, toggleFeedback, type FeedbackMap, type FeedbackValue } from "../lib/researchFeedback";
 import {
   askResearch, cancelResearch, deleteAgentMemory, deleteStudioArtifact, exportStudioArtifact, listAgentMemories, listNotebookLmNotebooks, listStudioArtifacts,
-  reviseStudioArtifact,
+  reviseStudioArtifact, setAgentMemoryPinned, setAgentMemoryState,
   loginNotebookLm, loadPaperNotebooks, loadResearchHistory, onResearchProgress, openStudioArtifactPage, renameStudioArtifact, saveGeneratedImage, saveResearchNote,
   saveStudioArtifact,
   type AgentMemory, type AgentStep, type Course, type PaperNotebook, type ResearchConversation, type ResearchMode,
@@ -323,6 +323,55 @@ async function toggleMemories() {
     memoryLoading.value = false;
   }
 }
+/// 记忆生命周期：置顶、暂停/恢复、标记失效（带原因，保留纠正历史）。
+const MEMORY_KIND_LABELS: Record<string, string> = {
+  preference: "用户偏好", learning: "学习记录", hypothesis: "研究假设", verified: "已核实结论",
+};
+const invalidatingId = ref<string | null>(null);
+const invalidateReason = ref("");
+
+function kindLabel(memory: AgentMemory): string {
+  return MEMORY_KIND_LABELS[memory.kind ?? "learning"] ?? "学习记录";
+}
+
+function isActive(memory: AgentMemory): boolean {
+  return (memory.state ?? "active") === "active";
+}
+
+function replaceMemory(updated: AgentMemory): void {
+  memories.value = memories.value.map(item => (item.id === updated.id ? updated : item));
+}
+
+async function updateMemoryState(memory: AgentMemory, newState: "active" | "paused" | "invalidated", reason = "") {
+  memoryError.value = "";
+  try {
+    replaceMemory(await setAgentMemoryState(memory.id, newState, reason));
+  } catch (cause) {
+    memoryError.value = `更新记忆状态失败：${String(cause)}`;
+  }
+}
+
+async function togglePinned(memory: AgentMemory) {
+  memoryError.value = "";
+  try {
+    replaceMemory(await setAgentMemoryPinned(memory.id, !(memory.pinned ?? false)));
+  } catch (cause) {
+    memoryError.value = `更新置顶失败：${String(cause)}`;
+  }
+}
+
+function beginInvalidate(memory: AgentMemory): void {
+  invalidatingId.value = memory.id;
+  invalidateReason.value = "";
+}
+
+function confirmInvalidate(memory: AgentMemory): void {
+  const reason = invalidateReason.value.trim() || "用户标记失效";
+  invalidatingId.value = null;
+  invalidateReason.value = "";
+  void updateMemoryState(memory, "invalidated", reason);
+}
+
 async function removeMemory(memory: AgentMemory) {
   memoryError.value = "";
   try {
@@ -1147,13 +1196,33 @@ function sendSuggestion(questionText: string) {
         <p v-else-if="memoryError" role="alert">{{ memoryError }}</p>
         <p v-else-if="!memories.length" class="scope">还没有长期记忆。研究过程中让助手「记住」的笔记会出现在这里。</p>
         <ul v-else>
-          <li v-for="memory in memories" :key="memory.id" data-role="memory-item">
+          <li v-for="memory in memories" :key="memory.id" data-role="memory-item"
+            :class="{ 'memory-item--dim': !isActive(memory) }">
             <div>
               <strong>{{ memory.title || "未命名记忆" }}</strong>
               <span class="scope">{{ memory.scope }}</span>
+              <span data-role="memory-kind" class="memory-kind">{{ kindLabel(memory) }}</span>
+              <span v-if="memory.pinned" class="memory-kind">📌 置顶</span>
               <p>{{ memory.content }}</p>
+              <p v-if="!isActive(memory)" data-role="memory-state-reason" class="scope">
+                {{ (memory.state ?? "active") === "paused" ? "已暂停" : "已失效" }}{{ memory.stateReason ? `：${memory.stateReason}` : "" }}
+              </p>
+              <form v-if="invalidatingId === memory.id" class="memory-invalidate" @submit.prevent="confirmInvalidate(memory)">
+                <input v-model="invalidateReason" data-role="memory-invalidate-reason" type="text"
+                  placeholder="失效原因（如：结论被新论文推翻）" aria-label="失效原因" />
+                <button type="submit" data-action="confirm-invalidate">确认失效</button>
+              </form>
             </div>
-            <button type="button" data-action="delete-memory" @click="removeMemory(memory)">删除</button>
+            <div class="memory-actions">
+              <template v-if="isActive(memory)">
+                <button type="button" data-action="pause-memory" @click="updateMemoryState(memory, 'paused')">暂停</button>
+                <button type="button" data-action="invalidate-memory" @click="beginInvalidate(memory)">标记失效</button>
+                <button type="button" data-action="pin-memory" @click="togglePinned(memory)">{{ memory.pinned ? "取消置顶" : "置顶" }}</button>
+              </template>
+              <button v-else-if="(memory.state ?? 'active') === 'paused'" type="button"
+                data-action="resume-memory" @click="updateMemoryState(memory, 'active')">恢复</button>
+              <button type="button" data-action="delete-memory" @click="removeMemory(memory)">删除</button>
+            </div>
           </li>
         </ul>
       </section>
@@ -1512,6 +1581,11 @@ function sendSuggestion(questionText: string) {
 .memory-panel { padding: 12px 22px; border-bottom: 1px solid var(--line); max-height: 240px; overflow: auto; }
 .memory-panel ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
 .memory-panel li { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+.memory-panel li.memory-item--dim { opacity: 0.6; }
+.memory-kind { display: inline-block; margin-left: 8px; padding: 0 6px; border-radius: 8px; font-size: 11px; background: var(--bg-elev); }
+.memory-actions { display: flex; flex-direction: column; gap: 4px; }
+.memory-invalidate { display: flex; gap: 6px; margin-top: 6px; }
+.memory-invalidate input { flex: 1; min-width: 0; }
 .memory-panel p { margin: 4px 0 0; white-space: pre-wrap; }
 h1 { margin: 0; font-size: 18px; }
 .conversation { flex: 1; min-height: 0; overflow: auto; padding: 20px clamp(14px, 5vw, 60px) 32px; }
