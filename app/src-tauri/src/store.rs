@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 24;
+pub const SCHEMA_VERSION: i64 = 25;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -451,6 +451,38 @@ impl SessionStore {
                 conn.execute_batch(&alters).map_err(e)?;
             }
             conn.execute_batch("PRAGMA user_version = 24; COMMIT;").map_err(e)?;
+        }
+        if version < 25 {
+            // 记忆召回升级为 FTS5（bigram 分词，独立表手动同步 rowid）。
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 CREATE VIRTUAL TABLE IF NOT EXISTS agent_memories_fts USING fts5(
+                   bigrams, tokenize='unicode61'
+                 );
+                 PRAGMA user_version = 25;
+                 COMMIT;",
+            )
+            .map_err(e)?;
+            // 重建存量行的索引（大字串分词在 Rust 侧完成）
+            let mut stmt = conn
+                .prepare("SELECT id, title, content FROM agent_memories")
+                .map_err(e)?;
+            let rows: Vec<(String, String, String)> = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .map_err(e)?
+                .filter_map(|r| r.ok())
+                .collect();
+            drop(stmt);
+            for (id, title, content) in rows {
+                let bigrams =
+                    crate::retrieval::index_text(&format!("{title} {content}"));
+                conn.execute(
+                    "INSERT OR REPLACE INTO agent_memories_fts (rowid, bigrams)
+                     VALUES ((SELECT rowid FROM agent_memories WHERE id = ?1), ?2)",
+                    params![id, bigrams],
+                )
+                .map_err(e)?;
+            }
         }
         Ok(Self { conn })
     }
@@ -1036,10 +1068,71 @@ impl SessionStore {
                 ],
             )
             .map_err(e)?;
+        self.sync_memory_fts(&memory.id, &memory.title, &memory.content)?;
         Ok(())
     }
 
+    /// 让 agent_memories_fts 与一条记忆保持同步（独立 fts5 表，手动 rowid）。
+    fn sync_memory_fts(&self, id: &str, title: &str, content: &str) -> Result<(), String> {
+        let bigrams = crate::retrieval::index_text(&format!("{title} {content}"));
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO agent_memories_fts (rowid, bigrams)
+                 VALUES ((SELECT rowid FROM agent_memories WHERE id = ?1), ?2)",
+                params![id, bigrams],
+            )
+            .map_err(e)?;
+        Ok(())
+    }
+
+    /// FTS5 命中的记忆 id，按 bm25 相关度升序（越小越相关）。
+    /// scope 过滤在 SQL 内完成；查询式由调用方用 retrieval::match_expr 生成。
+    pub fn search_agent_memory_ids(
+        &self,
+        scopes: &[String],
+        match_expr: &str,
+    ) -> Result<Vec<String>, String> {
+        if scopes.is_empty() || match_expr.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = scopes
+            .iter()
+            .enumerate()
+            .map(|(i, _)| format!("?{}", i + 2))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT m.id FROM agent_memories_fts f
+              JOIN agent_memories m ON m.rowid = f.rowid
+             WHERE agent_memories_fts MATCH ?1 AND m.scope IN ({placeholders})
+             ORDER BY bm25(agent_memories_fts)"
+        );
+        let mut stmt = self.conn.prepare(&sql).map_err(e)?;
+        let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> =
+            vec![Box::new(match_expr.to_string())];
+        for scope in scopes {
+            params_vec.push(Box::new(scope.clone()));
+        }
+        let refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|p| p.as_ref()).collect();
+        let rows = stmt
+            .query_map(refs.as_slice(), |row| row.get::<_, String>(0))
+            .map_err(e)?;
+        let mut ids = Vec::new();
+        for row in rows {
+            ids.push(row.map_err(e)?);
+        }
+        Ok(ids)
+    }
+
     pub fn delete_agent_memory(&self, id: &str) -> Result<bool, String> {
+        // 先取 rowid 清理 fts（删除后 rowid 无从查起）
+        self.conn
+            .execute(
+                "DELETE FROM agent_memories_fts
+                  WHERE rowid IN (SELECT rowid FROM agent_memories WHERE id = ?1)",
+                params![id],
+            )
+            .map_err(e)?;
         self.conn
             .execute("DELETE FROM agent_memories WHERE id = ?1", params![id])
             .map_err(e)

@@ -59,6 +59,8 @@ P3.2 资料撤销 → 记忆失效已交付：删除论文（`remove_course`）�
 
 P3.3 跨会话回忆开关已交付：`preferences.json` 新增 `UserPreferences{crossSessionRecall}`（camelCase serde，缺文件/坏文件/空对象都按关处理——跨会话是显式开启的功能，未授权时其它会话记忆绝不进入请求）。开启后 run_agent 的召回池扩展其它会话 scope（`memory::cross_session_scopes` + `store.distinct_conversation_scopes`），来源授权过滤不变：引用未加载论文的旧记忆仍被排除，无来源旧条目按 P0 口径继续不注入（未知来源不是通用偏好）。记忆面板顶部有开关（读取偏好回显，切换即持久化）。Rust 库 723 通过，Vitest 872 通过，vue-tsc 通过。
 
+P3.4 记忆召回升级 FTS5 已交付：`agent_memories_fts`（独立 fts5 表，bigram 分词 `unicode61`，手动同步 rowid——agent_memories.id 是 TEXT 主键，不能用外部内容表）。迁移 v25 建表并用 `retrieval::index_text` 重建存量行；`store.save_agent_memory` 后置 `sync_memory_fts`，`delete_agent_memory` 先按 rowid 清 fts 再删行；新增 `store.search_agent_memory_ids(scopes, match_expr)`（scope 动态占位符 IN + `ORDER BY bm25`）。`memory::recall` 非空查询改走 FTS：bm25 次序 + 置顶优先（`(!pinned, bm25序)`），FTS 异常或零命中回退原词项扫描，空查询仍走置顶+时间序。授权过滤不变（FTS 命中先与已授权 pool 求交）。测试：重启后 fts 可召回（`memory_recall_is_fts_backed_after_reopen_and_sync`）、bm25 相关度+置顶次序（`fts_recall_orders_by_relevance_and_keeps_pinned_first`）、v24 手工库迁移重建（`migration_rebuilds_fts_for_memories_created_before_v25`）。Rust 库 726 通过。
+
 ## 交付与回退
 
 每个行为先见失败再修复，使用临时库和本地假模型核对最终请求。阶段完成运行 Rust 库与集成测试、Vitest、vue-tsc，检查差异；不操作真实用户库。新增存储优先附加式迁移，旧摘要不兼容则从原文重建。若策略异常，关闭可选召回并保留范围校验，禁止回退到无过滤请求。未打勾项均未验收。

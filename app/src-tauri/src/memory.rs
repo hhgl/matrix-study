@@ -323,6 +323,29 @@ pub(crate) fn recall(
         pool.truncate(limit);
         return Ok(pool);
     }
+    // FTS5 召回：bm25 相关度 + 置顶优先。索引缺失/查询异常时回退词项扫描。
+    let expr = crate::retrieval::match_expr(query);
+    if !expr.is_empty() {
+        if let Ok(ids) = store.search_agent_memory_ids(scopes, &expr) {
+            if !ids.is_empty() {
+                let by_id: std::collections::HashMap<&str, &AgentMemory> =
+                    pool.iter().map(|m| (m.id.as_str(), m)).collect();
+                let mut ordered: Vec<(bool, usize, &AgentMemory)> = ids
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(order, id)| {
+                        by_id.get(id.as_str()).map(|m| (!m.pinned, order, *m))
+                    })
+                    .collect();
+                ordered.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+                return Ok(ordered
+                    .into_iter()
+                    .take(limit)
+                    .map(|(_, _, memory)| memory.clone())
+                    .collect());
+            }
+        }
+    }
     let terms = crate::agent::terms_of(query);
     let mut scored: Vec<(usize, AgentMemory)> = pool
         .into_iter()
@@ -536,6 +559,73 @@ mod tests {
         assert_eq!(by_title("相似前缀").state, "active");
         assert_eq!(by_title("其它论文").state, "active");
         assert_eq!(by_title("已失效").state_reason, "用户纠正", "已有失效原因不被覆盖");
+    }
+
+    #[test]
+    fn memory_recall_is_fts_backed_after_reopen_and_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("study.db");
+        let store = crate::store::SessionStore::open(&path).unwrap();
+        remember(&store, "paper:p1", "滑动窗口", "SlidingWindow 机制要点", &["p1".into()], "").unwrap();
+        drop(store);
+
+        // 全新连接（模拟重启后）：迁移重建出的 fts 仍可命中
+        let store = crate::store::SessionStore::open(&path).unwrap();
+        let hit = recall(&store, &["paper:p1".into()], "sliding window", 5).unwrap();
+        assert_eq!(hit.len(), 1, "重启后 FTS 重建仍可召回");
+        assert_eq!(hit[0].title, "滑动窗口");
+
+        // 新增/删除记忆保持 fts 同步
+        remember(&store, "paper:p1", "谱定理", "spectral theorem 推论", &["p1".into()], "").unwrap();
+        let hit = recall(&store, &["paper:p1".into()], "spectral", 5).unwrap();
+        assert_eq!(hit.len(), 1);
+        assert_eq!(hit[0].title, "谱定理");
+
+        let id = hit[0].id.clone();
+        forget(&store, &id).unwrap();
+        let hit = recall(&store, &["paper:p1".into()], "spectral", 5).unwrap();
+        assert!(hit.is_empty(), "删除后 fts 不再命中");
+    }
+
+    #[test]
+    fn fts_recall_orders_by_relevance_and_keeps_pinned_first() {
+        let store = store();
+        remember(&store, "paper:p1", "矩阵", "矩阵分解的相关笔记", &["p1".into()], "").unwrap();
+        remember(&store, "paper:p1", "谱定理", "矩阵 矩阵 矩阵 谱定理详述", &["p1".into()], "").unwrap();
+        let pinned = remember(&store, "paper:p1", "置顶但相关度低", "矩阵一提", &["p1".into()], "").unwrap();
+        set_pinned(&store, &pinned.id, true).unwrap();
+
+        let hit = recall(&store, &["paper:p1".into()], "矩阵", 5).unwrap();
+        assert!(hit.len() >= 3);
+        assert_eq!(hit[0].id, pinned.id, "置顶永远最前");
+        assert_eq!(hit[1].title, "谱定理", "bm25 相关度次序");
+        assert_eq!(hit[2].title, "矩阵");
+    }
+
+    #[test]
+    fn migration_rebuilds_fts_for_memories_created_before_v25() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("study.db");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE agent_memories (
+                    id TEXT PRIMARY KEY, scope TEXT NOT NULL, title TEXT NOT NULL DEFAULT '',
+                    content TEXT NOT NULL, source_ids TEXT NOT NULL DEFAULT '[]',
+                    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'learning', state TEXT NOT NULL DEFAULT 'active',
+                    state_reason TEXT NOT NULL DEFAULT '', pinned INTEGER NOT NULL DEFAULT 0);
+                 INSERT INTO agent_memories (id, scope, title, content, source_ids, created_at, updated_at)
+                   VALUES ('m1', 'paper:p1', '滑动窗口', 'SlidingWindow 机制要点', '[\"p1\"]', 1, 2);
+                 PRAGMA user_version = 24;",
+            )
+            .unwrap();
+        }
+        let store = crate::store::SessionStore::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), crate::store::SCHEMA_VERSION);
+        let hit = recall(&store, &["paper:p1".into()], "sliding window", 5).unwrap();
+        assert_eq!(hit.len(), 1, "迁移重建后 FTS 可召回存量记忆");
+        assert_eq!(hit[0].id, "m1");
     }
 
     #[test]
