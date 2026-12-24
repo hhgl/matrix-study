@@ -61,6 +61,17 @@ P3.3 跨会话回忆开关已交付：`preferences.json` 新增 `UserPreferences
 
 P3.4 记忆召回升级 FTS5 已交付：`agent_memories_fts`（独立 fts5 表，bigram 分词 `unicode61`，手动同步 rowid——agent_memories.id 是 TEXT 主键，不能用外部内容表）。迁移 v25 建表并用 `retrieval::index_text` 重建存量行；`store.save_agent_memory` 后置 `sync_memory_fts`，`delete_agent_memory` 先按 rowid 清 fts 再删行；新增 `store.search_agent_memory_ids(scopes, match_expr)`（scope 动态占位符 IN + `ORDER BY bm25`）。`memory::recall` 非空查询改走 FTS：bm25 次序 + 置顶优先（`(!pinned, bm25序)`），FTS 异常或零命中回退原词项扫描，空查询仍走置顶+时间序。授权过滤不变（FTS 命中先与已授权 pool 求交）。测试：重启后 fts 可召回（`memory_recall_is_fts_backed_after_reopen_and_sync`）、bm25 相关度+置顶次序（`fts_recall_orders_by_relevance_and_keeps_pinned_first`）、v24 手工库迁移重建（`migration_rebuilds_fts_for_memories_created_before_v25`）。Rust 库 726 通过。
 
+P3.5 Studio 生成任务检查点已交付：store 迁移 v26 建 `studio_tasks`（id/kind/mode/question/source_ids JSON/notebook_id/status/error/created_at/updated_at，索引 status+updated_at DESC）。`ResearchRequest.artifact_kind`（camelCase `artifactKind`）；run_turn 的 studio 分支开头落 running 检查点、收尾按 turn.status 映射 completed/interrupted/failed 写回，studio 轮次仍不进对话表。恢复视图只暴露 running+failed（completed/interrupted 不打扰）；命令 `list_studio_tasks` / `delete_studio_task`。前端：send() 的 studio 请求透传 `artifactKind`；Studio 面板顶部横幅列出未完成任务（"上次退出时被打断/上次生成失败" + 产物类型），重试以同一任务 ID 重建 studio 请求（conversationId 换新，mode/question/source_ids 从检查点还原，成功保存产物后刷新），忽略即删除检查点。测试：store roundtrip/过滤/删除（`studio_task_checkpoints_roundtrip_filter_and_delete`）、service 失败→failed+kind 保留、成功→completed 出恢复视图（`studio_generation_leaves_recoverable_checkpoints`）、RA 横幅重试/忽略交互。Rust 729、Vitest 873 通过，vue-tsc 通过。提交 23d0cce。
+
+## 验收记录（2026-12-24）
+
+- 资料撤销 → 记忆失效：`remove_paper_invalidates_dependent_memories` 等测试覆盖（P3.2）。
+- 纠正历史：暂停/失效带原因保留、不被覆盖（P3.1/P3.2 测试）。
+- 跨会话回忆开关：默认关闭、开启才扩池（P3.3 测试）；未授权日记不入请求：`diary_content_is_never_included_in_research_requests`。
+- 退出重开：dev 应用实测——注入 failed 检查点 → 重启 → Studio 横幅显示"上次生成失败：报告"与重试/忽略 → 点忽略后横幅消失且 `studio_tasks` 清空（P3.5）；store/service 层 roundtrip 与状态过滤测试兜底重试路径。
+- 阶段回归：Rust 库 729、集成 3，Vitest 873，vue-tsc 干净。
+- P4（agent 循环/联网搜索）按方案不做。
+
 ## 交付与回退
 
 每个行为先见失败再修复，使用临时库和本地假模型核对最终请求。阶段完成运行 Rust 库与集成测试、Vitest、vue-tsc，检查差异；不操作真实用户库。新增存储优先附加式迁移，旧摘要不兼容则从原文重建。若策略异常，关闭可选召回并保留范围校验，禁止回退到无过滤请求。未打勾项均未验收。
