@@ -1046,6 +1046,48 @@ impl SessionStore {
             .map(|rows| rows > 0)
     }
 
+    /// 一篇论文被移除：scope=paper:{id} 或 source_ids 精确包含 {id} 的记忆标记失效。
+    /// source_ids 是 JSON 数组，用 json_each 精确比较，避免 "p1" 误伤 "p10"。
+    /// 已失效记录不覆盖（保留原纠正原因）；返回新失效条数。
+    pub fn invalidate_agent_memories_for_course(
+        &self,
+        course_id: &str,
+        reason: &str,
+    ) -> Result<usize, String> {
+        self.conn
+            .execute(
+                "UPDATE agent_memories
+                    SET state = 'invalidated',
+                        state_reason = ?2,
+                        updated_at = ?3
+                  WHERE state != 'invalidated'
+                    AND (scope = 'paper:' || ?1
+                         OR EXISTS (SELECT 1 FROM json_each(agent_memories.source_ids)
+                                     WHERE json_each.value = ?1))",
+                params![course_id, reason, now_millis()],
+            )
+            .map_err(e)
+    }
+
+    /// 一个专题笔记本被删除：只失效 scope=notebook:{id} 的记忆。
+    pub fn invalidate_agent_memories_for_notebook(
+        &self,
+        notebook_id: &str,
+        reason: &str,
+    ) -> Result<usize, String> {
+        self.conn
+            .execute(
+                "UPDATE agent_memories
+                    SET state = 'invalidated',
+                        state_reason = ?2,
+                        updated_at = ?3
+                  WHERE state != 'invalidated'
+                    AND scope = 'notebook:' || ?1",
+                params![notebook_id, reason, now_millis()],
+            )
+            .map_err(e)
+    }
+
     /// Studio artifacts, newest first. `notebook_id = None` lists every
     /// notebook (the research view has no open notebook in standalone mode).
     pub fn studio_artifacts(

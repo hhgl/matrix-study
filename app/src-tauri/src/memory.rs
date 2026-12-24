@@ -205,6 +205,29 @@ pub(crate) fn forget(store: &SessionStore, id: &str) -> Result<bool, String> {
     store.delete_agent_memory(id.trim())
 }
 
+/// 资料撤销：一篇论文（课程）被移除后，引用它的记忆全部标记失效。
+/// 命中范围：scope = paper:{id}，或 source_ids 精确包含该 id（不做前缀近似）。
+/// 已失效的记忆保留原失效原因（纠正历史不被覆盖）。
+pub(crate) fn invalidate_for_course(
+    store: &SessionStore,
+    course_id: &str,
+    title: &str,
+) -> Result<usize, String> {
+    let reason = format!("资料已移除：{title}");
+    store.invalidate_agent_memories_for_course(course_id.trim(), &reason)
+}
+
+/// 专题笔记本被删除时，只失效该笔记本范围内的记忆；论文本体仍在，论文范围不动。
+pub(crate) fn invalidate_for_notebook(
+    store: &SessionStore,
+    notebook_id: &str,
+    title: &str,
+) -> Result<usize, String> {
+    let reason = format!("笔记本已删除：{title}");
+    store.invalidate_agent_memories_for_notebook(notebook_id.trim(), &reason)
+}
+
+
 fn normalize_kind(kind: &str) -> Result<String, String> {
     let kind = kind.trim();
     if kind.is_empty() {
@@ -478,6 +501,44 @@ mod tests {
         let memory = remember(&store, "conversation:c1", "t", "content", &[], "").unwrap();
         assert!(forget(&store, &memory.id).unwrap());
         assert!(!forget(&store, &memory.id).unwrap());
+    }
+
+    #[test]
+    fn course_withdrawal_invalidates_dependent_memories_with_exact_id_match() {
+        let store = store();
+        remember(&store, "paper:p1", "论文记忆", "结论", &["p1".into()], "").unwrap();
+        remember(&store, "conversation:c1", "对话记忆", "结论", &["p1".into()], "").unwrap();
+        remember(&store, "paper:p10", "相似前缀", "无关", &["p10".into()], "").unwrap();
+        remember(&store, "paper:p2", "其它论文", "无关", &["p2".into()], "").unwrap();
+        let already = remember(&store, "paper:p1", "已失效", "旧证据", &["p1".into()], "").unwrap();
+        set_state(&store, &already.id, "invalidated", "用户纠正").unwrap();
+
+        let hit = invalidate_for_course(&store, "p1", "论文A").unwrap();
+        assert_eq!(hit, 2, "paper scope + source_ids, 前缀相似与其它论文不算");
+
+        let all = list(&store, None).unwrap();
+        let by_title = |t: &str| all.iter().find(|m| m.title == t).unwrap();
+        for title in ["论文记忆", "对话记忆"] {
+            let memory = by_title(title);
+            assert_eq!(memory.state, "invalidated", "{title}");
+            assert!(memory.state_reason.contains("论文A"), "{title}: {}", memory.state_reason);
+        }
+        assert_eq!(by_title("相似前缀").state, "active");
+        assert_eq!(by_title("其它论文").state, "active");
+        assert_eq!(by_title("已失效").state_reason, "用户纠正", "已有失效原因不被覆盖");
+    }
+
+    #[test]
+    fn notebook_withdrawal_only_hits_that_notebook_scope() {
+        let store = store();
+        remember(&store, "notebook:nb1", "专题记忆", "结论", &[], "").unwrap();
+        remember(&store, "paper:p1", "论文记忆", "结论", &[], "").unwrap();
+
+        let hit = invalidate_for_notebook(&store, "nb1", "专题X").unwrap();
+        assert_eq!(hit, 1);
+        let all = list(&store, None).unwrap();
+        assert_eq!(all.iter().find(|m| m.title == "专题记忆").unwrap().state, "invalidated");
+        assert_eq!(all.iter().find(|m| m.title == "论文记忆").unwrap().state, "active");
     }
 
     #[test]

@@ -1199,8 +1199,18 @@ impl AppState {
             return Err("不能删除当前正在使用的课程".to_string());
         }
         let mut library = self.library()?;
+        let title = library
+            .courses
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| c.title.clone())
+            .unwrap_or_else(|| id.to_string());
         library.remove(id)?;
-        self.persist_library(&library)
+        self.persist_library(&library)?;
+        // 资料撤销：引用该论文的长期记忆全部失效（保留纠正历史）。
+        let store = self.open_store()?;
+        crate::memory::invalidate_for_course(&store, id, &title)?;
+        Ok(())
     }
 
     /// Moves a course into a sidebar group (`None` = 未分组) and persists it.
@@ -3502,6 +3512,28 @@ mod tests {
         assert!(state.remove_course("a").is_err());
         state.remove_course("b").unwrap();
         assert_eq!(state.library().unwrap().courses.len(), 1);
+    }
+
+    #[test]
+    fn removing_a_course_invalidates_memories_that_cite_it() {
+        let (_dir, state) = two_course_state();
+        let store = state.open_store().unwrap();
+        crate::memory::remember(&store, "paper:b", "论文记忆", "结论", &["b".into()], "").unwrap();
+        crate::memory::remember(&store, "conversation:c1", "对话记忆", "结论", &["b".into()], "").unwrap();
+        drop(store);
+
+        state.remove_course("b").unwrap();
+
+        let store = state.open_store().unwrap();
+        for title in ["论文记忆", "对话记忆"] {
+            let memory = crate::memory::list(&store, None)
+                .unwrap()
+                .into_iter()
+                .find(|m| m.title == title)
+                .unwrap();
+            assert_eq!(memory.state, "invalidated", "{title}");
+            assert!(memory.state_reason.contains("课程B"), "{}: {}", title, memory.state_reason);
+        }
     }
 
     #[test]

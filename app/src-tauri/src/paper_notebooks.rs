@@ -411,14 +411,24 @@ pub(crate) fn save_paper_notebook(
 
 /// Removes a notebook and its payload. Evidence notes contributed by the
 /// research agent keep living in their conversation sessions; only the
-/// notebook card and its stored copy go away.
+/// notebook card and its stored copy go away. Notebook-scoped memories are
+/// marked invalidated (with reason) so the memory panel keeps the history.
 #[tauri::command]
 pub(crate) fn delete_paper_notebook(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let mut store = state.open_store()?;
+    let title: String = store
+        .conn()
+        .query_row(
+            "SELECT title FROM paper_notebooks WHERE id = ?1",
+            [&id],
+            |row| row.get(0),
+        )
+        .unwrap_or_else(|_| id.clone());
     store
         .conn_mut()
-        .execute("DELETE FROM paper_notebooks WHERE id = ?1", [id])
+        .execute("DELETE FROM paper_notebooks WHERE id = ?1", [&id])
         .map_err(|err| err.to_string())?;
+    crate::memory::invalidate_for_notebook(&store, &id, &title)?;
     Ok(())
 }
 
