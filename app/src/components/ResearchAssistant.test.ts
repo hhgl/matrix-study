@@ -16,6 +16,8 @@ const setPrefsMock = vi.fn();
 const loadNotebooksMock = vi.fn();
 const saveNoteMock = vi.fn();
 const listArtifactsMock = vi.fn();
+const listTasksMock = vi.fn();
+const deleteTaskMock = vi.fn();
 const saveArtifactMock = vi.fn();
 const deleteArtifactMock = vi.fn();
 const renameArtifactMock = vi.fn();
@@ -109,6 +111,8 @@ vi.mock("../api", async (importOriginal) => {
     listModels: vi.fn(() => Promise.resolve([])),
     saveResearchNote: (...a: unknown[]) => saveNoteMock(...a),
     listStudioArtifacts: (...a: unknown[]) => listArtifactsMock(...a),
+    listStudioTasks: (...a: unknown[]) => listTasksMock(...a),
+    deleteStudioTask: (...a: unknown[]) => deleteTaskMock(...a),
     saveStudioArtifact: (...a: unknown[]) => saveArtifactMock(...a),
     deleteStudioArtifact: (...a: unknown[]) => deleteArtifactMock(...a),
     renameStudioArtifact: (...a: unknown[]) => renameArtifactMock(...a),
@@ -155,6 +159,8 @@ beforeEach(() => {
   loadNotebooksMock.mockReset().mockResolvedValue([]);
   saveNoteMock.mockReset().mockResolvedValue(undefined);
   listArtifactsMock.mockReset().mockResolvedValue([]);
+  listTasksMock.mockReset().mockResolvedValue([]);
+  deleteTaskMock.mockReset().mockResolvedValue(true);
   saveArtifactMock.mockReset().mockImplementation(async (artifact: Omit<StudioArtifact, "id" | "createdAt">) => ({
     id: "artifact-1",
     createdAt: Date.now(),
@@ -782,6 +788,43 @@ describe("ResearchAssistant panel collapse", () => {
 });
 
 describe("ResearchAssistant Studio artifacts", () => {
+  it("surfaces interrupted studio generations with retry and dismiss", async () => {
+    loadHistoryMock.mockResolvedValue([]);
+    listTasksMock.mockResolvedValue([{
+      id: "task-1", kind: "report", mode: "closeReading", question: "生成综述",
+      sourceIds: ["paper-demo"], notebookId: "", status: "failed",
+      error: "上游 500", createdAt: 1, updatedAt: 2,
+    }]);
+    const w = mountAssistant();
+    await flushPromises();
+    const banner = w.get('[data-role="studio-task"]');
+    expect(banner.text()).toContain("上次生成失败");
+    expect(banner.text()).toContain("报告");
+
+    // 重试：同一任务 ID 重发 studio 请求，artifactKind/mode 透传
+    askMock.mockResolvedValue(structuredClone(CONVERSATION));
+    await w.get('[data-role="studio-task-retry"]').trigger("click");
+    await flushPromises();
+    expect(askMock).toHaveBeenCalledWith(expect.objectContaining({
+      requestId: "task-1",
+      studio: true,
+      artifactKind: "report",
+      mode: "closeReading",
+    }));
+    expect(listTasksMock.mock.calls.length).toBeGreaterThanOrEqual(2);
+
+    // 重试成功会打开产物阅读器；关闭后回到任务面板
+    await w.get('[data-action="close-reader"]').trigger("click");
+    await flushPromises();
+
+    // 忽略：删除检查点并从面板移除
+    await w.get('[data-role="studio-task-dismiss"]').trigger("click");
+    await flushPromises();
+    expect(deleteTaskMock).toHaveBeenCalledWith("task-1");
+    expect(w.find('[data-role="studio-task"]').exists()).toBe(false);
+    w.unmount();
+  });
+
   it("lists Studio artifacts and opens each kind in its own viewer", async () => {
     const artifact: StudioArtifact = {
       id: "art-1",

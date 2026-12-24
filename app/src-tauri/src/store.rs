@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 25;
+pub const SCHEMA_VERSION: i64 = 26;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -483,6 +483,30 @@ impl SessionStore {
                 )
                 .map_err(e)?;
             }
+        }
+        if version < 26 {
+            // Studio 生成任务检查点：稳定任务 ID（=requestId）保存发起时的
+            // 重建字段，退出重开后可展示中断任务并手动重试（不自动重放）。
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 CREATE TABLE IF NOT EXISTS studio_tasks (
+                    id TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL DEFAULT '',
+                    mode TEXT NOT NULL DEFAULT '',
+                    question TEXT NOT NULL DEFAULT '',
+                    source_ids TEXT NOT NULL DEFAULT '[]',
+                    notebook_id TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'running',
+                    error TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_studio_tasks_status
+                    ON studio_tasks(status, updated_at DESC);
+                 PRAGMA user_version = 26;
+                 COMMIT;",
+            )
+            .map_err(e)?;
         }
         Ok(Self { conn })
     }
@@ -1197,6 +1221,111 @@ impl SessionStore {
             out.push(row.map_err(e)?);
         }
         Ok(out)
+    }
+
+    /// Studio 生成任务检查点：发起时落 running，完成/失败/中断后更新状态。
+    /// 行内保留重建请求所需字段（kind/mode/question/source_ids/notebook），
+    /// 重启后由用户手动重试——绝不自动重放。
+    pub fn upsert_studio_task(&self, task: &crate::studio::StudioTask) -> Result<(), String> {
+        let source_ids = serde_json::to_string(&task.source_ids).map_err(e)?;
+        self.conn
+            .execute(
+                "INSERT INTO studio_tasks (id, kind, mode, question, source_ids, notebook_id, status, error, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT(id) DO UPDATE SET
+                   kind = excluded.kind,
+                   mode = excluded.mode,
+                   question = excluded.question,
+                   source_ids = excluded.source_ids,
+                   notebook_id = excluded.notebook_id,
+                   status = excluded.status,
+                   error = excluded.error,
+                   updated_at = excluded.updated_at",
+                params![
+                    task.id,
+                    task.kind,
+                    task.mode,
+                    task.question,
+                    source_ids,
+                    task.notebook_id,
+                    task.status,
+                    task.error,
+                    task.created_at,
+                    task.updated_at,
+                ],
+            )
+            .map_err(e)?;
+        Ok(())
+    }
+
+    pub fn set_studio_task_status(&self, id: &str, status: &str, error: &str) -> Result<bool, String> {
+        self.conn
+            .execute(
+                "UPDATE studio_tasks SET status = ?2, error = ?3, updated_at = ?4 WHERE id = ?1",
+                params![id, status, error, now_millis()],
+            )
+            .map_err(e)
+            .map(|rows| rows > 0)
+    }
+
+    /// 按 status 过滤（None = 全部），最新在前。
+    pub fn studio_tasks(&self, statuses: Option<&[&str]>) -> Result<Vec<crate::studio::StudioTask>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, kind, mode, question, source_ids, notebook_id, status, error, created_at, updated_at
+                   FROM studio_tasks
+                  ORDER BY updated_at DESC, id DESC",
+            )
+            .map_err(e)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, i64>(8)?,
+                    row.get::<_, i64>(9)?,
+                ))
+            })
+            .map_err(e)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, kind, mode, question, source_ids, notebook_id, status, error, created_at, updated_at) =
+                row.map_err(e)?;
+            if let Some(wanted) = statuses {
+                if !wanted.contains(&status.as_str()) {
+                    continue;
+                }
+            }
+            let source_ids: Vec<String> =
+                serde_json::from_str(&source_ids).unwrap_or_default();
+            out.push(crate::studio::StudioTask {
+                id,
+                kind,
+                mode,
+                question,
+                source_ids,
+                notebook_id,
+                status,
+                error,
+                created_at,
+                updated_at,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn delete_studio_task(&self, id: &str) -> Result<bool, String> {
+        self.conn
+            .execute("DELETE FROM studio_tasks WHERE id = ?1", params![id])
+            .map_err(e)
+            .map(|rows| rows > 0)
     }
 
     /// Studio artifacts, newest first. `notebook_id = None` lists every
@@ -2674,6 +2803,46 @@ mod tests {
             },
             model: "deepseek".into(),
         }
+    }
+
+    #[test]
+    fn studio_task_checkpoints_roundtrip_filter_and_delete() {
+        let (_dir, store) = store();
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+        let task = crate::studio::StudioTask {
+            id: "t1".into(),
+            kind: "report".into(),
+            mode: "closeReading".into(),
+            question: "生成综述报告".into(),
+            source_ids: vec!["p1".into(), "p2".into()],
+            notebook_id: "nb1".into(),
+            status: "running".into(),
+            error: String::new(),
+            created_at: 100,
+            updated_at: 100,
+        };
+        store.upsert_studio_task(&task).unwrap();
+        // 同 ID 重复发起：覆盖为最新状态
+        let mut again = task.clone();
+        again.status = "failed".into();
+        again.error = "上游 500".into();
+        again.updated_at = 200;
+        store.upsert_studio_task(&again).unwrap();
+
+        let all = store.studio_tasks(None).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].status, "failed");
+        assert_eq!(all[0].error, "上游 500");
+        assert_eq!(all[0].source_ids, vec!["p1".to_string(), "p2".to_string()]);
+
+        // 恢复视图只收 running/failed
+        assert_eq!(store.studio_tasks(Some(&["running", "failed"])).unwrap().len(), 1);
+        assert_eq!(store.studio_tasks(Some(&["completed"])).unwrap().len(), 0);
+        store.set_studio_task_status("t1", "completed", "").unwrap();
+        assert_eq!(store.studio_tasks(Some(&["running", "failed"])).unwrap().len(), 0);
+        assert!(store.delete_studio_task("t1").unwrap());
+        assert!(store.studio_tasks(None).unwrap().is_empty());
+        assert!(!store.delete_studio_task("t1").unwrap());
     }
 
     #[test]

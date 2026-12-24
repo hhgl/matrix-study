@@ -1451,8 +1451,32 @@ export interface ResearchRequest {
   skill?: string | null;
   agent?: boolean;
   studio?: boolean;
+  /** Studio 产物类型（检查点行用它支持重启后重建请求）。 */
+  artifactKind?: string;
   /** Library (paper group) the conversation belongs to; null = all documents. */
   groupId?: string | null;
+}
+
+/** Studio 生成任务检查点：重启后展示未完成任务并允许手动重试。 */
+export interface StudioTask {
+  id: string;
+  kind: string;
+  mode: ResearchMode | string;
+  question: string;
+  sourceIds: string[];
+  notebookId: string;
+  status: string;
+  error: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export function listStudioTasks(): Promise<StudioTask[]> {
+  return invoke("list_studio_tasks");
+}
+
+export function deleteStudioTask(id: string): Promise<boolean> {
+  return invoke("delete_studio_task", { id });
 }
 
 export function loadResearchHistory(legacy: unknown[]): Promise<ResearchConversation[]> {

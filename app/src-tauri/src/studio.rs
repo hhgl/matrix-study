@@ -14,6 +14,25 @@ use crate::store::SessionStore;
 pub(crate) const KINDS: [&str; 5] = ["report", "mindmap", "flashcards", "quiz", "html"];
 pub(crate) const MAX_TITLE_CHARS: usize = 80;
 
+/// Studio 生成任务检查点：一次产物生成的稳定任务 ID（=requestId）与重建字段。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioTask {
+    pub id: String,
+    pub kind: String,
+    pub mode: String,
+    pub question: String,
+    #[serde(default)]
+    pub source_ids: Vec<String>,
+    #[serde(default)]
+    pub notebook_id: String,
+    pub status: String,
+    #[serde(default)]
+    pub error: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioArtifact {
@@ -158,6 +177,20 @@ pub(crate) fn list(
 
 pub(crate) fn forget(store: &SessionStore, id: &str) -> Result<bool, String> {
     store.delete_studio_artifact(id.trim())
+}
+
+/// 重启恢复视图：只列出可操作的检查点——running（应用退出时被打断）
+/// 与 failed（生成失败）。completed/interrupted（用户主动取消）不展示。
+#[tauri::command]
+pub fn list_studio_tasks(state: tauri::State<'_, AppState>) -> Result<Vec<StudioTask>, String> {
+    state
+        .open_store()?
+        .studio_tasks(Some(&["running", "failed"]))
+}
+
+#[tauri::command]
+pub fn delete_studio_task(state: tauri::State<'_, AppState>, id: String) -> Result<bool, String> {
+    state.open_store()?.delete_studio_task(id.trim())
 }
 
 /// 单次小节改写的系统提示：只输出目标小节，标题行逐字保留。

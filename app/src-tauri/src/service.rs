@@ -6304,6 +6304,7 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
             group_id: None,
             agent: true,
             studio: false,
+            artifact_kind: None,
         }
     }
 
@@ -6662,6 +6663,71 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
         assert!(!raw.contains("INLINE_ONLY_SENTINEL"));
         assert!(raw.contains("Mistral 7B") && raw.contains("做了什么实验"));
         assert!(body["tools"].is_array());
+    }
+
+    /// P3 验收：日记默认隔离——磁盘上存在含私密标记的日记时，
+    /// 研究请求（system + 全部消息体）绝不包含日记内容。
+    #[tokio::test]
+    async fn diary_content_is_never_included_in_research_requests() {
+        let (dir, state) = paper_state();
+        let diary = crate::diary::Diary::at_root(dir.path().join("diary-root"));
+        diary
+            .save(
+                "2026-12-24",
+                None,
+                &[],
+                "物理密钥 DIARY_SECRET_MARKER 私人内容",
+                None,
+                true,
+            )
+            .unwrap();
+        let (url, captured) = spawn_recording_mock_server(serde_json::json!({
+            "content": [{"type": "text", "text": "测试结果"}], "stop_reason": "end_turn"
+        }).to_string()).await;
+        install_mock_ccswitch(&dir, &url);
+        let mut req = research_request("diary-isolated");
+        crate::research_history::run_turn(&state, &mut req, &|_| {}).await.unwrap();
+        let raw = captured.lock().unwrap();
+        assert!(!raw.contains("DIARY_SECRET_MARKER"), "日记内容不得进入研究请求");
+    }
+
+    /// P3 验收：Studio 生成以稳定任务 ID 落检查点（running → completed/failed），
+    /// 行内保留重建字段；失败任务出现在恢复视图，重启后由用户手动重试。
+    #[tokio::test]
+    async fn studio_generation_leaves_recoverable_checkpoints() {
+        let (dir, state) = paper_state();
+        let fail_url = spawn_mock_json_server_sequence(vec![("500 Err", "{}".into())]).await;
+        install_mock_ccswitch(&dir, &fail_url);
+        let mut req = research_request("studio-task-1");
+        req.studio = true;
+        req.artifact_kind = Some("report".into());
+        let result = crate::research_history::run_turn(&state, &mut req, &|_| {}).await;
+        assert!(result.is_err());
+        let tasks = state.open_store().unwrap().studio_tasks(None).unwrap();
+        assert_eq!(tasks.len(), 1);
+        let task = &tasks[0];
+        assert_eq!(task.id, "studio-task-1");
+        assert_eq!(task.status, "failed");
+        assert_eq!(task.kind, "report");
+        assert_eq!(task.mode, "closeReading");
+        assert_eq!(task.source_ids, vec!["paper-demo".to_string()]);
+        assert!(!task.error.is_empty(), "失败原因随检查点保存");
+
+        // 成功路径：标记 completed，不再出现在恢复视图
+        let (ok_url, _) = spawn_recording_mock_server(serde_json::json!({
+            "content": [{"type": "text", "text": "报告正文"}], "stop_reason": "end_turn"
+        }).to_string()).await;
+        install_mock_ccswitch(&dir, &ok_url);
+        let mut req2 = research_request("studio-task-2");
+        req2.studio = true;
+        req2.artifact_kind = Some("report".into());
+        crate::research_history::run_turn(&state, &mut req2, &|_| {}).await.unwrap();
+        let store = state.open_store().unwrap();
+        let recoverable = store.studio_tasks(Some(&["running", "failed"])).unwrap();
+        assert!(recoverable.iter().all(|task| task.id != "studio-task-2"), "completed 不进恢复视图");
+        assert!(recoverable.iter().any(|task| task.id == "studio-task-1"), "failed 仍在恢复视图");
+        let done = store.studio_tasks(None).unwrap().into_iter().find(|task| task.id == "studio-task-2").unwrap();
+        assert_eq!(done.status, "completed");
     }
 
     #[tokio::test]

@@ -153,6 +153,10 @@ pub(crate) struct ResearchRequest {
     /// Generate a Studio artifact without appending to the research thread.
     #[serde(default)]
     pub(crate) studio: bool,
+    /// Studio 任务的产物类型（report/mindmap/flashcards/quiz/deck/html），
+    /// 检查点行用它支持重启后重建请求。旧前端不传时缺省为空。
+    #[serde(default)]
+    pub(crate) artifact_kind: Option<String>,
     /// Library (paper group) the conversation belongs to; empty = all documents.
     #[serde(default)]
     pub(crate) group_id: Option<String>,
@@ -738,7 +742,27 @@ pub(crate) async fn run_turn(
     }
 
     // 先落一条「运行中」占位：应用中途退出时也能看到被中断的一轮。
-    if !request.studio {
+    // Studio 任务走独立的检查点表（稳定任务 ID + 重建字段），轮次不进对话。
+    if request.studio {
+        let now = i64::try_from(now_millis()).unwrap_or(0);
+        state
+            .open_store()?
+            .upsert_studio_task(&crate::studio::StudioTask {
+                id: request.request_id.clone(),
+                kind: request.artifact_kind.clone().unwrap_or_default(),
+                mode: serde_json::to_value(request.mode)
+                    .ok()
+                    .and_then(|value| value.as_str().map(str::to_string))
+                    .unwrap_or_default(),
+                question: request.question.clone(),
+                source_ids: request.source_ids.clone(),
+                notebook_id: request.notebook_id.clone().unwrap_or_default(),
+                status: STATUS_RUNNING.into(),
+                error: String::new(),
+                created_at: now,
+                updated_at: now,
+            })?;
+    } else {
         upsert_turn(state.open_store()?.conn_mut(), request, running_turn(request))?;
     }
 
@@ -866,6 +890,16 @@ pub(crate) async fn run_turn(
         answer,
     };
     if request.studio {
+        let task_status = if turn.status == STATUS_COMPLETED {
+            "completed"
+        } else if turn.status == STATUS_INTERRUPTED {
+            "interrupted"
+        } else {
+            "failed"
+        };
+        let _ = state
+            .open_store()?
+            .set_studio_task_status(&request.request_id, task_status, &turn.error);
         if turn.status != STATUS_COMPLETED {
             return Err(turn.error);
         }
@@ -945,6 +979,7 @@ mod tests {
             group_id: None,
             agent: false,
             studio: false,
+            artifact_kind: None,
         }
     }
 

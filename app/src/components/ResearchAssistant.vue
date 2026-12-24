@@ -2,12 +2,12 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from "vue";
 import { feedbackKey, loadFeedback, saveFeedback, toggleFeedback, type FeedbackMap, type FeedbackValue } from "../lib/researchFeedback";
 import {
-  askResearch, cancelResearch, deleteAgentMemory, deleteStudioArtifact, exportStudioArtifact, getUserPreferences, listAgentMemories, listNotebookLmNotebooks, listStudioArtifacts, setCrossSessionRecall,
+  askResearch, cancelResearch, deleteAgentMemory, deleteStudioArtifact, deleteStudioTask, exportStudioArtifact, getUserPreferences, listAgentMemories, listNotebookLmNotebooks, listStudioArtifacts, listStudioTasks, setCrossSessionRecall,
   reviseStudioArtifact, setAgentMemoryPinned, setAgentMemoryState,
   loginNotebookLm, loadPaperNotebooks, loadResearchHistory, onResearchProgress, openStudioArtifactPage, renameStudioArtifact, saveGeneratedImage, saveResearchNote,
   saveStudioArtifact,
   type AgentMemory, type AgentStep, type Course, type PaperNotebook, type ResearchConversation, type ResearchMode,
-  type ResearchProgress, type ResearchRequest, type ResearchTurn, type StudioArtifact, type StudioArtifactKind,
+  type ResearchProgress, type ResearchRequest, type ResearchTurn, type StudioArtifact, type StudioArtifactKind, type StudioTask,
 } from "../api";
 import { renderMarkdown, stripCitationMarkers } from "../lib/renderMarkdown";
 import { buildDeckOutlinePrompt, buildDeckPrompt, buildFlashcardsPrompt, buildMindmapPrompt, buildQuizPrompt, buildReportPrompt, DEFAULT_REPORT_TEMPLATE, deriveArtifactTitle, isCompleteHtmlDocument, KIND_ICONS, KIND_LABELS, looksLikeHtmlDocument, STUDIO_CARDS, type DeckFormat, type ReportFormat } from "../lib/studio";
@@ -436,6 +436,67 @@ async function loadArtifacts() {
   } catch {
     // Studio artifacts are best-effort; generation errors are reported.
   }
+  await loadStudioTasks();
+}
+
+// ---- Studio 生成任务检查点（重启恢复） ----
+const studioTasks = ref<StudioTask[]>([]);
+const retryingTask = ref(false);
+
+async function loadStudioTasks() {
+  try {
+    studioTasks.value = await listStudioTasks();
+  } catch {
+    // 检查点读取失败不阻塞主界面
+  }
+}
+
+const STUDIO_TASK_STATUS_LABELS: Record<string, string> = {
+  running: "上次退出时被打断",
+  failed: "上次生成失败",
+};
+
+async function retryStudioTask(task: StudioTask) {
+  if (busy.value || retryingTask.value) return;
+  const request: ResearchRequest = {
+    conversationId: crypto.randomUUID(),
+    requestId: task.id,
+    notebookId: task.notebookId || null,
+    question: task.question,
+    sourceIds: task.sourceIds,
+    mode: task.mode as ResearchMode,
+    agent: true,
+    studio: true,
+    artifactKind: task.kind,
+  };
+  const version = draftVersion;
+  busy.value = true;
+  retryingTask.value = true;
+  error.value = "";
+  liveSteps.value = [];
+  running.value = request;
+  try {
+    const conversation = await askResearch(request);
+    const answerTurn = conversation.turns.find(({ id }) => id === task.id)
+      ?? conversation.turns[conversation.turns.length - 1];
+    if (version === draftVersion && answerTurn?.text) {
+      await saveArtifact(task.kind as StudioArtifactKind, answerTurn, request, version);
+    }
+    await loadStudioTasks();
+  } catch (cause) {
+    if (version === draftVersion) error.value = String(cause);
+    await loadStudioTasks();
+  } finally {
+    busy.value = false;
+    retryingTask.value = false;
+    running.value = undefined;
+    liveSteps.value = [];
+  }
+}
+
+async function dismissStudioTask(task: StudioTask) {
+  try { await deleteStudioTask(task.id); } catch { /* 忽略失败不提示 */ }
+  studioTasks.value = studioTasks.value.filter(({ id }) => id !== task.id);
 }
 
 onMounted(async () => {
@@ -614,7 +675,7 @@ async function send(options?: { artifact?: StudioArtifactKind; outlineStep?: boo
       notebooklm: remote,
       skill: chosenSkill,
       agent: true,
-      ...(studio ? { studio: true } : {}),
+      ...(studio ? { studio: true, artifactKind: options?.artifact } : {}),
       groupId: activeGroupId.value || null,
     };
   }
@@ -650,6 +711,7 @@ async function send(options?: { artifact?: StudioArtifactKind; outlineStep?: boo
     if (options?.artifact && answerTurn?.text) {
       await saveArtifact(options.artifact, answerTurn, sentRequest, version);
     }
+    if (studio) await loadStudioTasks();
     await nextTick();
     if (!studio && version === draftVersion) lastTurn.value?.scrollIntoView?.({ block: "start" });
   } catch (cause) {
@@ -1428,6 +1490,15 @@ function sendSuggestion(questionText: string) {
         @close="closeReader" @open-topic="openReaderTopic" @delete="removeReaderArtifact"
         @toggle-fullscreen="toggleReaderFullscreen" @revise="reviseReaderArtifact" />
       <template v-else>
+      <div v-if="studioPanelOpen && studioTasks.length" class="studio-tasks" data-role="studio-tasks">
+        <p v-for="task in studioTasks" :key="task.id" class="studio-task" data-role="studio-task">
+          <span class="studio-task-label">{{ STUDIO_TASK_STATUS_LABELS[task.status] ?? task.status }}：{{ KIND_LABELS[task.kind as StudioArtifactKind] ?? task.kind }}</span>
+          <span class="studio-task-actions">
+            <button type="button" data-role="studio-task-retry" :disabled="busy" @click="retryStudioTask(task)">重试</button>
+            <button type="button" data-role="studio-task-dismiss" @click="dismissStudioTask(task)">忽略</button>
+          </span>
+        </p>
+      </div>
       <button type="button" class="panel-head" :aria-expanded="studioPanelOpen"
         data-role="studio-collapse" @click="toggleStudioPanel">
         <span class="panel-title">Studio</span>
@@ -1616,6 +1687,10 @@ h1 { margin: 0; font-size: 18px; }
 .intro { padding-top: clamp(22px, 10vh, 85px); margin-bottom: 24px; }
 h2 { font-size: clamp(26px, 4vw, 40px); margin: 0 0 10px; }
 .intro p, .notice { color: var(--fg-dim); }
+.studio-tasks { display: grid; gap: 6px; margin: 0 0 10px; }
+.studio-task { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0; padding: 7px 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 13px; }
+.studio-task-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.studio-task-actions button { border: 1px solid var(--line); border-radius: 8px; background: var(--bg-elev); padding: 3px 10px; font-size: 12px; }
 .composer { border: 1px solid var(--line); border-radius: 24px; padding: 6px 10px; width: min(100%, 1040px); margin-inline: auto; box-sizing: border-box; }
 .composer-pill { display: flex; align-items: flex-end; gap: 8px; }
 .composer-pill textarea { flex: 1; min-height: 36px; max-height: 160px; padding: 8px 4px; resize: none; border: 0; background: transparent; }
