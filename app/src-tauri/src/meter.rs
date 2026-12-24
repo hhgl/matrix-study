@@ -4,6 +4,24 @@
 //! calibrated from the provider's own reported usage when it is available, and a
 //! fixed heuristic otherwise (Chinese is ~1.6 characters per token).
 
+/// Stable local namespace for each gateway and model. Ignore URL user info,
+/// query and fragment; those are not part of the calibration identity.
+pub(crate) fn calibration_key(base_url: &str, model: &str) -> String {
+    let gateway = reqwest::Url::parse(base_url).ok().map(|mut url| {
+        let _ = url.set_username("");
+        let _ = url.set_password(None);
+        url.set_query(None);
+        url.set_fragment(None);
+        url.to_string()
+    }).unwrap_or_default();
+    // FNV-1a is a stable namespace hash, not a security or integrity check.
+    let hash = gateway.trim_end_matches('/').bytes().chain([0]).chain(model.bytes())
+        .fold(0xcbf29ce484222325u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+        });
+    format!("chars_per_token.v1.{hash:016x}")
+}
+
 /// Fallback ratio for Chinese text when the provider has not reported usage yet.
 pub const DEFAULT_CHARS_PER_TOKEN: f64 = 1.6;
 

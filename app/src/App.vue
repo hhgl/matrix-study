@@ -147,6 +147,7 @@ let resizeObserver: ResizeObserver | null = null;
 chat.setPlayback(() => ({
   episodeId: linkage.currentEpisodeId,
   currentTime: linkage.currentTime,
+  pdfPage: linkage.pdfPage,
 }));
 
 const pdfSrc = ref("");
@@ -1988,7 +1989,6 @@ async function reloadLlm() {
       :topic-library-open="onTopics"
       :research-open="onResearch"
       :diary-open="onDiary"
-      @open-research="openResearch()"
       @open-settings="settingsOpen = true"
       @library="toggleLibrary"
       @open-topic-library="mainView = 'topics'"

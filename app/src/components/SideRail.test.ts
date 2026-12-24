@@ -4,15 +4,15 @@ import SideRail from "./SideRail.vue";
 
 type Focus = "course" | "paper" | "spec";
 function mountRail(
-  props: Partial<{ papersPage: boolean; libraryOpen: boolean; libraryFocus: Focus; topicLibraryOpen: boolean }> = {},
+  props: Partial<{ papersPage: boolean; libraryOpen: boolean; libraryFocus: Focus; topicLibraryOpen: boolean; researchOpen: boolean }> = {},
 ) {
   return mount(SideRail, { props: { papersPage: false, libraryOpen: false, libraryFocus: "course", ...props } });
 }
 
 describe("SideRail", () => {
-  it("lists the three document columns, topic library, research assistant and diary", () => {
+  it("lists the three document columns, topic library and diary", () => {
     const w = mountRail();
-    expect(w.findAll("[data-rail]").map((b) => b.attributes("data-rail"))).toEqual(["paper", "spec", "course", "topic-library", "research", "diary"]);
+    expect(w.findAll("[data-rail]").map((b) => b.attributes("data-rail"))).toEqual(["paper", "spec", "course", "topic-library", "diary"]);
     expect(w.find('[data-rail="paper"]').attributes("title")).toBe("我导入的论文");
     expect(w.find('[data-rail="spec"]').attributes("title")).toBe("我导入的 3GPP 协议");
     expect(w.find('[data-rail="course"]').attributes("title")).toBe("我的课程");
@@ -27,6 +27,13 @@ describe("SideRail", () => {
     await w.setProps({ topicLibraryOpen: true });
     expect(entry.attributes("aria-current")).toBe("page");
     expect(w.get('[data-rail="paper"]').attributes("aria-pressed")).toBe("false");
+  });
+
+  it("lights the topic library while the research assistant (reached from it) is open", () => {
+    const w = mountRail({ libraryOpen: true, libraryFocus: "course", researchOpen: true });
+    expect(w.find('[data-rail="research"]').exists()).toBe(false);
+    expect(w.get('[data-rail="topic-library"]').attributes("aria-current")).toBe("page");
+    expect(w.get('[data-rail="course"]').attributes("aria-pressed")).toBe("false");
   });
 
   it("marks 论文 active while the full-page arXiv 探索 is showing", () => {

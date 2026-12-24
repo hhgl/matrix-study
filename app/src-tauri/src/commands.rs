@@ -311,8 +311,37 @@ pub struct ChatRequest {
     pub session_id: Option<String>,
     #[serde(default)]
     pub transcript_context: Option<String>,
+    /// Live playhead (episode + seconds) so retrieval and the transcript
+    /// header follow the video the student is actually watching.
+    #[serde(default)]
+    pub playback: Option<PlaybackContext>,
+    /// Current PDF page of an open paper, for the reading header and
+    /// page-biased retrieval. Ignored outside paper courses.
+    #[serde(default)]
+    pub paper: Option<PaperPosition>,
     #[serde(default)]
     pub images: Vec<ImageInput>,
+    #[serde(default)]
+    pub attachment_ref: Option<AttachmentRef>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaperPosition {
+    pub page: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackContext {
+    pub episode_id: String,
+    pub position_sec: f64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AttachmentRef {
+    seq: i64,
+    index: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -464,7 +493,7 @@ fn parse_attachments(images_json: Option<&str>) -> Vec<AttachmentView> {
 fn load_session_view(state: &AppState, session_id: Option<&str>) -> Result<SessionView, String> {
     let store = state.open_store()?;
     let session = match session_id {
-        Some(id) => store.session(id)?,
+        Some(id) => store.session(id, &state.course().id)?,
         None => store.latest_session(&state.course().id)?,
     };
     let Some(session) = session else {
@@ -594,12 +623,16 @@ enum ChatEvent {
     /// A new conversation was created (or the existing one resumed); the UI
     /// stores this id and sends it back on the next turn.
     #[serde(rename_all = "camelCase")]
-    SessionStarted { session_id: String },
+    SessionStarted { session_id: String, user_seq: i64 },
     /// A finished generated image, ready to splice into the answer.
     /// `markdown` replaces the `[[GEN_IMAGE: ...]]` marker in the bubble
     /// and is what gets persisted, so it renders after a restart.
     #[serde(rename_all = "camelCase")]
     Image { markdown: String },
+    /// Local request-budget estimate for the turn just fitted: approximate
+    /// input tokens and the per-request caps for this endpoint.
+    #[serde(rename_all = "camelCase")]
+    Budget { used: usize, input_cap: usize, output_cap: usize },
     Done,
     Error { message: String },
 }
@@ -648,12 +681,41 @@ fn session_title(question: &str) -> String {
 /// Resolves the conversation, trims the stored history to the prompt budget and
 /// records the user turn *before* any network call — a failed answer must not
 /// lose the question. Extracted from the command so it is unit-testable.
-fn prepare_turn(state: &AppState, request: ChatRequest) -> Result<(String, ChatInput), String> {
+fn referenced_image(
+    state: &AppState, store: &crate::store::SessionStore, session_id: &str, reference: &AttachmentRef,
+) -> Result<Image, String> {
+    use base64::Engine as _;
+    use std::io::Read as _;
+    const MAX_BYTES: u64 = 8 * 1024 * 1024;
+    let missing = || "所选历史截图已不可用，请重新附图。".to_string();
+    let row = store.load_messages(session_id)?.into_iter()
+        .find(|row| row.seq == reference.seq && row.role == "user").ok_or_else(missing)?;
+    let attachments = parse_attachments(row.images_json.as_deref());
+    let attachment = attachments.get(reference.index).ok_or_else(missing)?;
+    if !matches!(attachment.media_type.as_str(), "image/png" | "image/jpeg" | "image/webp" | "image/gif") {
+        return Err(missing());
+    }
+    let root = state.attachments_dir().canonicalize().map_err(|_| missing())?;
+    let dir = root.join(session_id);
+    let path = std::path::Path::new(attachment.path.as_deref().ok_or_else(missing)?)
+        .canonicalize().map_err(|_| missing())?;
+    if path.parent() != Some(dir.as_path()) || !path.is_file() { return Err(missing()); }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).map_err(|_| missing())?.take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes).map_err(|_| missing())?;
+    if bytes.is_empty() || bytes.len() as u64 > MAX_BYTES { return Err(missing()); }
+    Ok(Image { media_type: attachment.media_type.clone(), data_base64: base64::engine::general_purpose::STANDARD.encode(bytes) })
+}
+
+fn prepare_turn(state: &AppState, request: ChatRequest) -> Result<(String, ChatInput, i64), String> {
     let mut store = state.open_store()?;
     let session_id = match request.session_id.as_deref() {
-        Some(id) if store.session(id)?.is_some() => id.to_string(),
+        Some(id) if store.session(id, &state.course().id)?.is_some() => id.to_string(),
+        _ if request.attachment_ref.is_some() => return Err("历史截图不属于当前会话。".into()),
         _ => store.create_session(&state.course().id, &session_title(&request.question))?,
     };
+    let reference_image = request.attachment_ref.as_ref()
+        .map(|reference| referenced_image(state, &store, &session_id, reference)).transpose()?;
     // Only the post-compaction tail is replayed verbatim; older turns live on as
     // a summary (their originals stay in the DB and remain searchable).
     let latest = store.latest_compaction(&session_id)?;
@@ -663,29 +725,50 @@ fn prepare_turn(state: &AppState, request: ChatRequest) -> Result<(String, ChatI
     let history = crate::history::trim(&rows, HISTORY_BUDGET_CHARS, HISTORY_MAX_TURNS);
     // Persist the screenshots next to the session so restores can show them.
     let images_json = save_attachments(state, &session_id, &request.images);
-    store.append_message(&session_id, "user", &request.question, images_json.as_deref(), None)?;
+    let seq = store.append_message(&session_id, "user", &request.question, images_json.as_deref(), None)?;
     // Cross-session recall: earlier exchanges that share terms with the question.
     let recall_terms = crate::retrieval::query_terms(&request.question);
     let past_qa = store
         .search_message_history(&state.course().id, &recall_terms, Some(&session_id), 3)
         .unwrap_or_default();
 
+    let paper_label = match request.paper.as_ref() {
+        Some(p) => state.paper_reading_label(p.page).ok(),
+        None => None,
+    };
+    let playback_label = match request.playback.as_ref() {
+        Some(pb) => Some(state.playback_label(&pb.episode_id, pb.position_sec)?),
+        None => None,
+    };
     let mut input = ChatInput {
         question: request.question,
         history,
         transcript_context: request.transcript_context,
+        playback_label,
+        paper_label,
         retrieved: Vec::new(),
         compaction_summary: summary,
         past_qa,
-        images: request.images.into_iter().map(Into::into).collect(),
+        images: reference_image.into_iter().chain(request.images.into_iter().map(Image::from)).collect(),
     };
-    // P2: quote the best course passages so the answer can cite them.
+    // P2: quote the best course passages so the answer can cite them. With a
+    // live playhead, ranking follows the episode being watched.
     if request.use_retrieval {
-        if let Ok(hits) = state.search_course(&input.question, RETRIEVAL_TOP_K) {
+        let hits = match (
+            request.playback.as_ref(),
+            request.paper.as_ref().filter(|_| state.course().kind == "paper"),
+        ) {
+            (Some(pb), _) => {
+                state.search_course_near(&input.question, &pb.episode_id, pb.position_sec, RETRIEVAL_TOP_K)
+            }
+            (None, Some(p)) => state.search_course_page_near(&input.question, p.page, RETRIEVAL_TOP_K),
+            (None, None) => state.search_course(&input.question, RETRIEVAL_TOP_K),
+        };
+        if let Ok(hits) = hits {
             input.retrieved = hits;
         }
     }
-    Ok((session_id, input))
+    Ok((session_id, input, seq))
 }
 
 /// Appends the finished answer. Called once, right before emitting `Done`.
@@ -735,7 +818,7 @@ pub async fn chat(
 ) -> Result<(), String> {
     let mut max_attempts = state.effective_providers().len().max(1);
 
-    let (session_id, input) = prepare_turn(&state, request)?;
+    let (session_id, input, user_seq) = prepare_turn(&state, request)?;
     // Snapshot the course prompt: the spawned task below cannot borrow `state`.
     // Paper sessions advance the guided stage BEFORE this point (prepare_turn
     // already stored the user's message), so 「进入阶段二」 typed now takes
@@ -743,11 +826,7 @@ pub async fn chat(
     let stage = state.paper_stage_for_session(&session_id);
     let system_prompt = state.system_prompt_for_stage(stage);
     let session_for_task = session_id.clone();
-    let _ = app.emit("chat://event", ChatEvent::SessionStarted { session_id });
-    if !input.retrieved.is_empty() {
-        let citations: Vec<Citation> = input.retrieved.iter().map(Citation::from).collect();
-        let _ = app.emit("chat://event", ChatEvent::Citations { citations });
-    }
+    let _ = app.emit("chat://event", ChatEvent::SessionStarted { session_id, user_seq });
 
     // The retry loop lives in a spawned task. We re-acquire the managed
     // state inside the task via `app.state::<AppState>()` because the
@@ -756,10 +835,13 @@ pub async fn chat(
     // valid for the rest of the spawned future.
     tokio::spawn(async move {
         let mut last_err: Option<String> = None;
-        let mut any_succeeded = false;
         let mut attempted: Vec<String> = Vec::new();
 
-        'outer_attempt: for attempt in 0..max_attempts {
+        let mut attempt = 0;
+        let mut overflow_retried = false;
+        let mut protocol_retried = false;
+        'outer_attempt: while attempt < max_attempts {
+            attempt += 1;
             let endpoint = {
                 let state = app.state::<AppState>();
                 match state.next_endpoint() {
@@ -774,7 +856,7 @@ pub async fn chat(
             attempted.push(format!("{}({})", endpoint.provider_name, endpoint.model));
 
             // If this isn't the first attempt, announce the switch to the UI.
-            if attempt > 0 {
+            if attempt > 1 {
                 let _ = app.emit(
                     "chat://event",
                     ChatEvent::Switched {
@@ -791,132 +873,179 @@ pub async fn chat(
                     .unwrap_or_else(|| crate::config::guess_vision(&endpoint.model))
             };
 
-            let stream = match llm::stream_chat(
-                &ChatEndpoint {
-                    base_url: endpoint.base_url.clone(),
-                    auth_token: endpoint.auth_token.clone(),
-                    model: endpoint.model.clone(),
-                    system: system_prompt.clone(),
-                    vision,
-                    protocol: endpoint.protocol,
-                },
-                &input,
-            )
-            .await
-            {
-                Ok(s) => s,
-                Err(e) => {
-                    let state = app.state::<AppState>();
-                    // A dispatch-permission refusal means this endpoint only
-                    // speaks OpenAI chat-completions; learn it and retry the
-                    // same provider with the corrected protocol.
-                    if state
-                        .learn_protocol(&endpoint.base_url, endpoint.protocol, &e)
-                        .is_some()
-                    {
-                        last_err = Some(format!(
-                            "{e}（已记住：该服务使用 OpenAI 协议，正在自动重试）"
-                        ));
-                        max_attempts += 1;
-                        continue;
-                    }
-                    last_err = Some(format!("{e}"));
-                    if let Ok((_, idx, _)) = state.next_endpoint() {
-                        state.mark_failed(idx);
-                    }
-                    continue;
-                }
+            let (input_cap, output_cap, ratio) = {
+                let state = app.state::<AppState>();
+                let window = state.context_window(&endpoint.base_url, &endpoint.model);
+                let (input_cap, output_cap) = crate::context_budget::limits(
+                    window, crate::context_budget::CHAT_TARGET, crate::context_budget::CHAT_OUTPUT,
+                );
+                (input_cap, output_cap, state.chars_per_token_for(&endpoint.base_url, &endpoint.model))
             };
-
-            // Stream is open; record this as the live selection.
-            app.state::<AppState>().set_last_selection(endpoint.clone());
-            any_succeeded = true;
-
-            let mut had_success = false;
-            let mut answer = String::new();
-            let request_chars = llm::input_chars(&input);
-            futures_util::pin_mut!(stream);
-            use futures_util::StreamExt;
-            while let Some(item) = stream.next().await {
-                let event = match item {
-                    Ok(SseEvent::TextDelta(text)) => {
-                        answer.push_str(&text);
-                        ChatEvent::Chunk { text }
-                    }
-                    Ok(SseEvent::Usage(tokens)) => {
-                        // Calibrate the local estimate from the provider's own count.
-                        app.state::<AppState>().record_usage(request_chars, tokens);
-                        continue;
-                    }
-                    Ok(SseEvent::Truncated) => ChatEvent::Truncated,
-                    Ok(SseEvent::Done) => ChatEvent::Done,
-                    Ok(SseEvent::Error(message)) => ChatEvent::Error { message },
-                    Err(message) => ChatEvent::Error { message },
-                };
-
-                // Mid-stream Error: record failure, mark provider, and continue to next provider.
-                // Dispatch-permission errors are learned as a protocol switch first.
-                if let ChatEvent::Error { ref message } = event {
-                    let state = app.state::<AppState>();
-                    if state
-                        .learn_protocol(&endpoint.base_url, endpoint.protocol, message)
-                        .is_some()
-                    {
-                        last_err = Some(format!(
-                            "{message}（已记住：该服务使用 OpenAI 协议，正在自动重试）"
-                        ));
-                        max_attempts += 1;
+            let mut retry_cap = input_cap;
+            'same_endpoint: loop {
+                let mut input = input.clone();
+                if let Err(error) = crate::context_budget::fit_chat(&mut input, &system_prompt, ratio, retry_cap) {
+                    // A local budget rejection is not a provider failure.
+                    let _ = app.emit("chat://event", ChatEvent::Error { message: error });
+                    return;
+                }
+                let used = llm::chat_input_tokens(&input, &system_prompt, ratio);
+                let _ = app.emit(
+                    "chat://event",
+                    ChatEvent::Budget { used, input_cap, output_cap: output_cap as usize },
+                );
+                let stream = match llm::stream_chat_budgeted(
+                    &ChatEndpoint {
+                        base_url: endpoint.base_url.clone(),
+                        auth_token: endpoint.auth_token.clone(),
+                        model: endpoint.model.clone(),
+                        system: system_prompt.clone(),
+                        vision,
+                        protocol: endpoint.protocol,
+                    },
+                    &input,
+                    output_cap,
+                )
+                .await
+                {
+                    Ok(s) => s,
+                    Err(e) => {
+                        if let Some(smaller) = crate::context_budget::overflow_retry_cap(&e, used, retry_cap, false, overflow_retried) {
+                            overflow_retried = true;
+                            retry_cap = smaller;
+                            continue 'same_endpoint;
+                        }
+                        if crate::context_budget::is_context_overflow(&e) {
+                            let _ = app.emit("chat://event", ChatEvent::Error { message: e });
+                            return;
+                        }
+                        let state = app.state::<AppState>();
+                        // A dispatch-permission refusal means this endpoint only
+                        // speaks OpenAI chat-completions; learn it and retry the
+                        // same provider with the corrected protocol.
+                        if !protocol_retried && state
+                            .learn_protocol(&endpoint.base_url, endpoint.protocol, &e)
+                            .is_some()
+                        {
+                            protocol_retried = true;
+                            max_attempts += 1;
+                            last_err = Some(format!(
+                                "{e}（已记住：该服务使用 OpenAI 协议，正在自动重试）"
+                            ));
+                            continue 'outer_attempt;
+                        }
+                        last_err = Some(format!("{e}"));
+                        if let Ok((_, idx, _)) = state.next_endpoint() {
+                            state.mark_failed(idx);
+                        }
                         continue 'outer_attempt;
                     }
-                    last_err = Some(message.clone());
+                };
+
+                // Stream is open; record this as the live selection.
+                app.state::<AppState>().set_last_selection(endpoint.clone());
+                let citations = input.retrieved.iter().map(Citation::from).collect();
+                let _ = app.emit("chat://event", ChatEvent::Citations { citations });
+
+                let mut had_success = false;
+                let mut answer = String::new();
+                let request_chars = llm::input_chars(&input) + system_prompt.chars().count();
+                futures_util::pin_mut!(stream);
+                use futures_util::StreamExt;
+                while let Some(item) = stream.next().await {
+                    let event = match item {
+                        Ok(SseEvent::TextDelta(text)) => {
+                            answer.push_str(&text);
+                            ChatEvent::Chunk { text }
+                        }
+                        Ok(SseEvent::Usage(tokens)) => {
+                            // Calibrate the local estimate from the provider's own count.
+                            if input.images.is_empty() {
+                                app.state::<AppState>().record_usage_for(&endpoint.base_url, &endpoint.model, request_chars, tokens);
+                            }
+                            continue;
+                        }
+                        Ok(SseEvent::Truncated) => ChatEvent::Truncated,
+                        Ok(SseEvent::Done) => ChatEvent::Done,
+                        Ok(SseEvent::Error(message)) => ChatEvent::Error { message },
+                        Err(message) => ChatEvent::Error { message },
+                    };
+
+                    // Mid-stream Error: record failure, mark provider, and continue to next provider.
+                    // Dispatch-permission errors are learned as a protocol switch first.
+                    if let ChatEvent::Error { ref message } = event {
+                        if let Some(smaller) = crate::context_budget::overflow_retry_cap(message, used, retry_cap, had_success, overflow_retried) {
+                            overflow_retried = true;
+                            retry_cap = smaller;
+                            continue 'same_endpoint;
+                        }
+                        if had_success || crate::context_budget::is_context_overflow(message) {
+                            let _ = app.emit("chat://event", event);
+                            return;
+                        }
+                        let state = app.state::<AppState>();
+                        if !protocol_retried && state
+                            .learn_protocol(&endpoint.base_url, endpoint.protocol, message)
+                            .is_some()
+                        {
+                            protocol_retried = true;
+                            last_err = Some(format!(
+                                "{message}（已记住：该服务使用 OpenAI 协议，正在自动重试）"
+                            ));
+                            max_attempts += 1;
+                            continue 'outer_attempt;
+                        }
+                        last_err = Some(message.clone());
+                        if let Ok((_, idx, _)) = state.next_endpoint() {
+                            state.mark_failed(idx);
+                        }
+                        continue 'outer_attempt;
+                    }
+
+                    if matches!(event, ChatEvent::Done) {
+                        // Images first: markers must be replaced before persisting
+                        // so the stored text is the final markdown.
+                        let answer = finalize_images(&app, answer.clone()).await;
+                        // Persist the completed answer before telling the UI it's done,
+                        // so a restart right after `Done` still has the full exchange.
+                        persist_answer(&app.state::<AppState>(), &session_for_task, &answer);
+                        // Best-effort compaction: a failed summary must not surface.
+                        if let Err(e) = app
+                            .state::<AppState>()
+                            .maybe_compact(&session_for_task, &endpoint)
+                            .await
+                        {
+                            eprintln!("[compaction] skipped: {e}");
+                        }
+                    }
+                    let is_terminal = matches!(event, ChatEvent::Done | ChatEvent::Error { .. });
+                    if matches!(event, ChatEvent::Chunk { .. } | ChatEvent::Truncated) {
+                        had_success = true;
+                    }
+                    if app.emit("chat://event", event).is_err() {
+                        return; // frontend went away
+                    }
+                    if is_terminal {
+                        return;
+                    }
+                }
+
+                // Stream ended without a Done/Error (rare: connection drop mid-stream).
+                // Treat as a failure for failover purposes.
+                if !had_success {
+                    let state = app.state::<AppState>();
                     if let Ok((_, idx, _)) = state.next_endpoint() {
                         state.mark_failed(idx);
                     }
                     continue 'outer_attempt;
                 }
-
-                if matches!(event, ChatEvent::Done) {
-                    // Images first: markers must be replaced before persisting
-                    // so the stored text is the final markdown.
-                    let answer = finalize_images(&app, answer.clone()).await;
-                    // Persist the completed answer before telling the UI it's done,
-                    // so a restart right after `Done` still has the full exchange.
-                    persist_answer(&app.state::<AppState>(), &session_for_task, &answer);
-                    // Best-effort compaction: a failed summary must not surface.
-                    if let Err(e) = app
-                        .state::<AppState>()
-                        .maybe_compact(&session_for_task)
-                        .await
-                    {
-                        eprintln!("[compaction] skipped: {e}");
-                    }
-                }
-                let is_terminal = matches!(event, ChatEvent::Done | ChatEvent::Error { .. });
-                if matches!(event, ChatEvent::Chunk { .. } | ChatEvent::Truncated) {
-                    had_success = true;
-                }
-                if app.emit("chat://event", event).is_err() {
-                    return; // frontend went away
-                }
-                if is_terminal {
-                    return;
-                }
+                let _ = app.emit("chat://event", ChatEvent::Error { message: "回答流意外中断。".into() });
+                return;
             }
-
-            // Stream ended without a Done/Error (rare: connection drop mid-stream).
-            // Treat as a failure for failover purposes.
-            if !had_success {
-                let state = app.state::<AppState>();
-                if let Ok((_, idx, _)) = state.next_endpoint() {
-                    state.mark_failed(idx);
-                }
-                continue 'outer_attempt;
-            }
-            return;
         }
 
         // All providers exhausted without any succeeding.
-        if !any_succeeded {
+        {
             let msg = last_err.unwrap_or_else(|| "all providers failed".to_string());
             let _ = app.emit(
                 "chat://event",
@@ -1040,6 +1169,8 @@ fn build_today_draft(today: &str, a: &crate::store::TodayActivity) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
 
     /// Guards a mistake we made twice: adding a `#[tauri::command]` but
     /// forgetting to put it in `invoke_handler!`, which the frontend only
@@ -1166,18 +1297,93 @@ mod tests {
 
     fn request(question: &str, session: Option<&str>) -> ChatRequest {
         ChatRequest {
+            paper: None,
             question: question.into(),
             use_retrieval: false,
             session_id: session.map(|s| s.to_string()),
             transcript_context: None,
+            playback: None,
             images: Vec::new(),
+            attachment_ref: None,
         }
+    }
+
+    #[test]
+    fn explicit_screenshot_reference_works_after_compaction_but_not_across_sessions() {
+        let (_dir, state) = state_with_temp_store();
+        let mut first = request("截图", None);
+        first.images.push(ImageInput { media_type: "image/png".into(), data_base64: "aGVsbG8=".into() });
+        let (session, _, _) = prepare_turn(&state, first).unwrap();
+        state.open_store().unwrap().append_compaction(&session, 0, 0, "先前截图", 1).unwrap();
+        let (same, ordinary, _) = prepare_turn(&state, request("另一个问题", Some(&session))).unwrap();
+        assert!(ordinary.images.is_empty());
+        let make_reference = |session_id: &str| serde_json::from_value(serde_json::json!({
+            "question": "解释图中的第二行", "sessionId": session_id, "useRetrieval": false,
+            "attachmentRef": {"seq": 0, "index": 0}
+        })).unwrap();
+        let (_, follow_up, _) = prepare_turn(&state, make_reference(&same)).unwrap();
+        assert_eq!(follow_up.images.len(), 1);
+        assert_eq!(follow_up.images[0].data_base64, "aGVsbG8=");
+        assert!(prepare_turn(&state, make_reference("foreign-session")).is_err());
+    }
+
+    #[test]
+    fn prepare_turn_carries_the_playhead_label_and_biased_retrieval() {
+        let (dir, state) = state_with_temp_store();
+        let data = dir.path().join("data");
+        let data = dir.path().join("data");
+        let transcripts = dir.path().join("media").join("transcripts");
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&transcripts).unwrap();
+        fs::write(
+            data.join("index.json"),
+            r#"{"textbook":{"title":"T","author":"A","pdfFile":"book.pdf","pageOffset":10},
+                "chapters":[{"number":"1","title":"C","sections":[
+                    {"number":"1.1","title":"S","bookPage":1,"pdfPage":11}]}],
+                "episodes":[
+                    {"id":"p01","title":"E1","videoFile":"p01.mp4",
+                     "transcriptFile":"transcripts/p01_result.json","durationSec":100.0,
+                     "segments":[{"section":"1.1","videoStart":0,"videoEnd":50,
+                       "bookPage":1,"pdfPage":11,"summary":"","confidence":"high","evidence":""}]},
+                    {"id":"p02","title":"E2","videoFile":"p02.mp4",
+                     "transcriptFile":"transcripts/p02_result.json","durationSec":700.0,
+                     "segments":[{"section":"1.1","videoStart":590,"videoEnd":640,
+                       "bookPage":1,"pdfPage":11,"summary":"","confidence":"high","evidence":""}]}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            transcripts.join("p01_result.json"),
+            r#"{"segments":[{"start":0,"end":30,"text":"矩阵的满秩分解是什么"}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            transcripts.join("p02_result.json"),
+            r#"{"segments":[{"start":600,"end":630,"text":"满秩分解的计算步骤"}]}"#,
+        )
+        .unwrap();
+
+        let mut req = request("满秩分解", None);
+        req.use_retrieval = true;
+        req.transcript_context = Some("这一段讲满秩分解。".into());
+        req.playback = Some(PlaybackContext { episode_id: "p02".into(), position_sec: 615.0 });
+        let (session, input, _) = prepare_turn(&state, req).unwrap();
+        assert_eq!(input.playback_label.as_deref(), Some("《E2》 10:15"));
+        assert_eq!(input.retrieved[0].chunk.episode_id, "p02");
+
+        // 位移到另一集：标签与检索跟随新播放点，且不自动重放上一轮截图。
+        let mut moved = request("满秩分解怎么算", Some(&session));
+        moved.use_retrieval = true;
+        moved.playback = Some(PlaybackContext { episode_id: "p01".into(), position_sec: 10.0 });
+        let (_, input, _) = prepare_turn(&state, moved).unwrap();
+        assert_eq!(input.playback_label.as_deref(), Some("《E1》 0:10"));
+        assert_eq!(input.retrieved[0].chunk.episode_id, "p01");
+        assert!(input.images.is_empty());
     }
 
     #[test]
     fn first_turn_creates_a_session_and_stores_the_question() {
         let (_dir, state) = state_with_temp_store();
-        let (session_id, input) = prepare_turn(&state, request("什么是若当标准形？", None)).unwrap();
+        let (session_id, input, _) = prepare_turn(&state, request("什么是若当标准形？", None)).unwrap();
         assert!(input.history.is_empty(), "new session has no history");
         let store = state.open_store().unwrap();
         let rows = store.load_messages(&session_id).unwrap();
@@ -1189,9 +1395,9 @@ mod tests {
     #[test]
     fn second_turn_replays_the_first_exchange_before_the_new_question() {
         let (_dir, state) = state_with_temp_store();
-        let (session_id, _) = prepare_turn(&state, request("第一问", None)).unwrap();
+        let (session_id, _, _) = prepare_turn(&state, request("第一问", None)).unwrap();
         persist_answer(&state, &session_id, "第一答");
-        let (same_id, input) = prepare_turn(&state, request("再讲一遍", Some(&session_id))).unwrap();
+        let (same_id, input, _) = prepare_turn(&state, request("再讲一遍", Some(&session_id))).unwrap();
         assert_eq!(same_id, session_id, "must continue the same conversation");
         assert_eq!(input.history.len(), 2, "user + assistant replayed");
         assert_eq!(input.history[0].content, "第一问");
@@ -1200,9 +1406,23 @@ mod tests {
     }
 
     #[test]
+    fn foreign_course_session_is_neither_restored_nor_continued() {
+        let (_dir, state) = state_with_temp_store();
+        let mut store = state.open_store().unwrap();
+        let old = store.create_session("other-course", "通信").unwrap();
+        store.append_message(&old, "user", "旧课程", None, None).unwrap();
+        let view = load_session_view(&state, Some(&old)).unwrap();
+        assert!(view.session_id.is_none() && view.messages.is_empty());
+        let (new, input, _) = prepare_turn(&state, request("新课程", Some(&old))).unwrap();
+        assert_ne!(new, old);
+        assert!(input.history.is_empty());
+        assert_eq!(store.message_count(&old).unwrap(), 1);
+    }
+
+    #[test]
     fn unknown_session_id_starts_a_new_conversation() {
         let (_dir, state) = state_with_temp_store();
-        let (session_id, input) = prepare_turn(&state, request("hi", Some("ghost"))).unwrap();
+        let (session_id, input, _) = prepare_turn(&state, request("hi", Some("ghost"))).unwrap();
         assert_ne!(session_id, "ghost");
         assert!(input.history.is_empty());
     }
@@ -1215,7 +1435,7 @@ mod tests {
             media_type: "image/png".into(),
             data_base64: "aGVsbG8=".into(), // "hello"
         });
-        let (session_id, _) = prepare_turn(&state, req).unwrap();
+        let (session_id, _, _) = prepare_turn(&state, req).unwrap();
         let store = state.open_store().unwrap();
         let rows = store.load_messages(&session_id).unwrap();
         let images_json = rows[0]
@@ -1242,7 +1462,7 @@ mod tests {
             media_type: "image/png".into(),
             data_base64: "aGVsbG8=".into(),
         });
-        let (session_id, _) = prepare_turn(&state, req).unwrap();
+        let (session_id, _, _) = prepare_turn(&state, req).unwrap();
         let view = load_session_view(&state, Some(&session_id)).unwrap();
         let m = &view.messages[0];
         assert_eq!(m.images.len(), 1);
@@ -1260,7 +1480,7 @@ mod tests {
     fn load_session_view_maps_legacy_media_type_lists() {
         // Rows written before persistence stored `["image/png"]` names only.
         let (_dir, state) = state_with_temp_store();
-        let (session_id, _) = prepare_turn(&state, request("q", None)).unwrap();
+        let (session_id, _, _) = prepare_turn(&state, request("q", None)).unwrap();
         let mut store = state.open_store().unwrap();
         store
             .append_message(&session_id, "user", "旧消息", Some(r#"["image/png"]"#), None)
@@ -1280,7 +1500,7 @@ mod tests {
     #[test]
     fn prepare_turn_replays_only_the_tail_after_a_compaction() {
         let (_dir, state) = state_with_temp_store();
-        let (session_id, _) = prepare_turn(&state, request("第一问", None)).unwrap();
+        let (session_id, _, _) = prepare_turn(&state, request("第一问", None)).unwrap();
         persist_answer(&state, &session_id, "第一答");
         {
             let mut store = state.open_store().unwrap();
@@ -1288,7 +1508,7 @@ mod tests {
             store.append_message(&session_id, "user", "第二问", None, None).unwrap();
             store.append_message(&session_id, "assistant", "第二答", None, None).unwrap();
         }
-        let (same, input) = prepare_turn(&state, request("第三问", Some(&session_id))).unwrap();
+        let (same, input, _) = prepare_turn(&state, request("第三问", Some(&session_id))).unwrap();
         assert_eq!(same, session_id);
         assert_eq!(input.compaction_summary.as_deref(), Some("第一问的摘要"));
         assert!(
@@ -1313,7 +1533,7 @@ mod tests {
             id
         };
         // A brand-new session asking about it again
-        let (session_id, input) = prepare_turn(&state, request("若当标准形怎么求", None)).unwrap();
+        let (session_id, input, _) = prepare_turn(&state, request("若当标准形怎么求", None)).unwrap();
         assert_ne!(session_id, old);
         assert!(!input.past_qa.is_empty(), "should recall the older exchange");
         assert!(input.past_qa.iter().all(|h| h.session_id == old));
@@ -1323,19 +1543,19 @@ mod tests {
     #[test]
     fn prepare_turn_does_not_recall_from_the_current_session() {
         let (_dir, state) = state_with_temp_store();
-        let (session_id, _) = prepare_turn(&state, request("矩阵的分块", None)).unwrap();
+        let (session_id, _, _) = prepare_turn(&state, request("矩阵的分块", None)).unwrap();
         {
             let mut store = state.open_store().unwrap();
             store.append_message(&session_id, "user", "矩阵的分块怎么理解", None, None).unwrap();
         }
-        let (_, input) = prepare_turn(&state, request("矩阵的分块再看一遍", Some(&session_id))).unwrap();
+        let (_, input, _) = prepare_turn(&state, request("矩阵的分块再看一遍", Some(&session_id))).unwrap();
         assert!(input.past_qa.is_empty(), "current session must not be recalled as history");
     }
 
     #[test]
     fn empty_answer_is_not_persisted() {
         let (_dir, state) = state_with_temp_store();
-        let (session_id, _) = prepare_turn(&state, request("q", None)).unwrap();
+        let (session_id, _, _) = prepare_turn(&state, request("q", None)).unwrap();
         persist_answer(&state, &session_id, "   ");
         let store = state.open_store().unwrap();
         assert_eq!(store.message_count(&session_id).unwrap(), 1, "only the user turn");
@@ -1363,10 +1583,20 @@ mod tests {
 
     #[test]
     fn chat_event_session_started_serializes_camel_case() {
-        let ev = ChatEvent::SessionStarted { session_id: "s-1".into() };
+        let ev = ChatEvent::SessionStarted { session_id: "s-1".into(), user_seq: 0 };
         let v = serde_json::to_value(ev).unwrap();
         assert_eq!(v["type"], "sessionStarted");
         assert_eq!(v["sessionId"], "s-1");
+    }
+
+    #[test]
+    fn chat_event_budget_serializes_caps_for_the_ui() {
+        let ev = ChatEvent::Budget { used: 1234, input_cap: 24576, output_cap: 8192 };
+        let v = serde_json::to_value(ev).unwrap();
+        assert_eq!(v["type"], "budget");
+        assert_eq!(v["used"], 1234);
+        assert_eq!(v["inputCap"], 24576);
+        assert_eq!(v["outputCap"], 8192);
     }
 
     #[test]
@@ -2795,22 +3025,44 @@ fn rebuild_index_in_background(app: &AppHandle) {
     });
 }
 
+/// Where the bundled default course reads its `index.json`/`courseware.json`.
+/// Dev runs read it from the source tree; a bundled app ships it as a resource
+/// (or falls back to an app-data subdirectory so the binary never embeds the
+/// build machine's source path).
+fn default_data_dir(app: &AppHandle, app_data_dir: &std::path::Path) -> std::path::PathBuf {
+    #[cfg(debug_assertions)]
+    {
+        let _ = (app, app_data_dir);
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("src")
+            .join("data")
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        if let Ok(resources) = app.path().resource_dir() {
+            let shipped = resources.join("data");
+            if shipped.is_dir() {
+                return shipped;
+            }
+        }
+        app_data_dir.join("data")
+    }
+}
+
 pub fn build_state(app: &AppHandle) -> Result<AppState, String> {
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("cannot resolve app data dir: {e}"))?;
+
     // In dev, index.json lives in ../src/data relative to the crate. In a
     // bundled app it ships as a resource; MATRIX_STUDY_DATA_DIR can point
     // anywhere.
     let data_dir = match std::env::var("MATRIX_STUDY_DATA_DIR") {
         Ok(d) => std::path::PathBuf::from(d),
-        Err(_) => {
-            let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            manifest.join("..").join("src").join("data")
-        }
+        Err(_) => default_data_dir(app, &app_data_dir),
     };
-
-    let app_data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("cannot resolve app data dir: {e}"))?;
 
     let home = dirs::home_dir()
         .ok_or_else(|| "cannot resolve home directory".to_string())?;

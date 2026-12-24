@@ -20,6 +20,29 @@ pub(crate) struct ResearchSource {
     pub(crate) excerpt: String,
 }
 
+/// Rewrite request-local citation markers without changing persisted answers.
+/// Only `[S` or `[s` followed by ASCII digits and `]` is a marker.
+pub(crate) fn rewrite_source_labels(text: &str, mut render: impl FnMut(&str) -> String) -> String {
+    let mut output = String::new();
+    let mut consumed = 0;
+    for (start, _) in text.match_indices('[') {
+        let suffix = &text.as_bytes()[start + 1..];
+        if !matches!(suffix.first(), Some(b'S' | b's')) {
+            continue;
+        }
+        let digits = suffix[1..].iter().take_while(|b| b.is_ascii_digit()).count();
+        if digits == 0 || suffix.get(1 + digits) != Some(&b']') {
+            continue;
+        }
+        let end = start + digits + 2;
+        output.push_str(&text[consumed..start]);
+        output.push_str(&render(&text[start + 1..end]));
+        consumed = end + 1;
+    }
+    output.push_str(&text[consumed..]);
+    output
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct ResearchAnswer {
     pub(crate) text: String,

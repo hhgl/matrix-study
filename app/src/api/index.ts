@@ -41,7 +41,12 @@ export interface ChatRequest {
   /** Conversation to continue; null/undefined starts a new one. */
   sessionId?: string | null;
   transcriptContext?: string | null;
+  /** 当前播放点（集数 + 秒）：检索与转写头部跟随正在看的视频 */
+  playback?: { episodeId: string; positionSec: number } | null;
+  /** 当前论文阅读页：阅读头与页偏置检索跟随正在读的页 */
+  paper?: { page: number } | null;
   images?: ChatImage[];
+  attachmentRef?: { seq: number; index: number };
 }
 
 /** One course package: its own videos, PDF, transcripts and index. */
@@ -369,7 +374,8 @@ export type ChatEvent =
   | { type: "done" }
   | { type: "error"; message: string }
   | { type: "switched"; providerName: string; model: string }
-  | { type: "sessionStarted"; sessionId: string }
+  | { type: "sessionStarted"; sessionId: string; userSeq?: number }
+  | { type: "budget"; used: number; inputCap: number; outputCap: number }
   | { type: "citations"; citations: Citation[] }
   // A finished generated image; markdown replaces the pending
   // [[GEN_IMAGE: ...]] marker in the last assistant bubble.
@@ -1412,6 +1418,7 @@ export interface ResearchRequest {
   sourceIds: string[];
   skill?: string | null;
   agent?: boolean;
+  studio?: boolean;
   /** Library (paper group) the conversation belongs to; null = all documents. */
   groupId?: string | null;
 }
@@ -1452,6 +1459,54 @@ export function saveChatNote(note: {
   text: string;
 }): Promise<void> {
   return invoke("save_chat_note", note);
+}
+
+/** Studio artifacts (NotebookLM-style generated outputs). */
+export type StudioArtifactKind = "report" | "mindmap" | "flashcards" | "quiz" | "html";
+
+export interface StudioArtifact {
+  id: string;
+  notebookId: string;
+  kind: StudioArtifactKind;
+  title: string;
+  content: string;
+  sourceIds: string[];
+  /** The prompt that produced the artifact (shown in the info dialog). */
+  prompt?: string;
+  createdAt: number;
+}
+
+export function saveStudioArtifact(artifact: {
+  notebookId: string;
+  kind: StudioArtifactKind;
+  title: string;
+  content: string;
+  sourceIds: string[];
+  prompt?: string;
+}): Promise<StudioArtifact> {
+  return invoke("save_studio_artifact", artifact);
+}
+
+export function renameStudioArtifact(id: string, title: string): Promise<string> {
+  return invoke("rename_studio_artifact", { id, title });
+}
+
+/** Exports a presentation artifact; opens the native save dialog. */
+export function exportStudioArtifact(id: string, format: "pdf" | "pptx"): Promise<string> {
+  return invoke("export_studio_artifact", { id, format });
+}
+
+/** Writes the artifact HTML to a temp file and opens it in the default browser. */
+export function openStudioArtifactPage(id: string): Promise<string> {
+  return invoke("open_studio_artifact_page", { id });
+}
+
+export function listStudioArtifacts(notebookId?: string): Promise<StudioArtifact[]> {
+  return invoke("list_studio_artifacts", { notebookId: notebookId ?? null });
+}
+
+export function deleteStudioArtifact(id: string): Promise<boolean> {
+  return invoke("delete_studio_artifact", { id });
 }
 
 export async function loadPaperNotebooks<T>(): Promise<T[]> {

@@ -277,6 +277,10 @@ pub fn system_prompt_for(store: &PromptStore, title: &str, instructor: &str) -> 
 }
 
 /// Injected filesystem locations, so tests can point every path at a temp dir.
+/// A chunk within this distance of the playhead counts as "near" when
+/// re-ranking course retrieval.
+const PLAYHEAD_NEAR_SECS: f64 = 900.0;
+
 pub struct AppState {
     /// The active course package. Swapping courses replaces it and re-points the
     /// media server; everything path-related is derived from here.
@@ -2350,6 +2354,86 @@ impl AppState {
         crate::retrieval::search(store.conn(), &course_id, query, limit)
     }
 
+    /// Course retrieval biased to the playhead: chunks from the playing
+    /// episode inside the near-window rank first, other same-episode hits
+    /// next, everything else keeps its FTS order. Question relevance always
+    /// decides membership — the playhead only re-orders an already-matching
+    /// pool, never injects unrelated passages.
+    pub fn search_course_near(
+        &self,
+        query: &str,
+        episode_id: &str,
+        position_sec: f64,
+        limit: usize,
+    ) -> Result<Vec<crate::retrieval::SearchHit>, String> {
+        let mut hits = self.search_course(query, limit.saturating_mul(2))?;
+        let mut ranked: Vec<(u8, usize, crate::retrieval::SearchHit)> = hits
+            .drain(..)
+            .enumerate()
+            .map(|(index, hit)| {
+                let tier = if hit.chunk.episode_id == episode_id {
+                    if (hit.chunk.t_start - position_sec).abs() <= PLAYHEAD_NEAR_SECS {
+                        0
+                    } else {
+                        1
+                    }
+                } else {
+                    2
+                };
+                (tier, index, hit)
+            })
+            .collect();
+        ranked.sort_by_key(|(tier, index, _)| (*tier, *index));
+        Ok(ranked.into_iter().map(|(_, _, hit)| hit).take(limit).collect())
+    }
+
+    /// Course retrieval biased to the reading position of a paper or spec:
+    /// the current PDF page ranks first, adjacent pages (±2) next, the rest
+    /// keeps FTS order. Same contract as [`Self::search_course_near`] —
+    /// relevance decides membership, the page only re-orders.
+    pub fn search_course_page_near(
+        &self,
+        query: &str,
+        page: i64,
+        limit: usize,
+    ) -> Result<Vec<crate::retrieval::SearchHit>, String> {
+        let mut hits = self.search_course(query, limit.saturating_mul(2))?;
+        let mut ranked: Vec<(u8, usize, crate::retrieval::SearchHit)> = hits
+            .drain(..)
+            .enumerate()
+            .map(|(index, hit)| {
+                let tier = match hit.chunk.pdf_page {
+                    Some(p) if p == page => 0,
+                    Some(p) if (p - page).abs() <= 2 => 1,
+                    _ => 2,
+                };
+                (tier, index, hit)
+            })
+            .collect();
+        ranked.sort_by_key(|(tier, index, _)| (*tier, *index));
+        Ok(ranked.into_iter().map(|(_, _, hit)| hit).take(limit).collect())
+    }
+
+    /// 《paper title》 第 N 页 for the reading header of a turn. Non-paper
+    /// courses have no reading position — the caller drops it silently.
+    pub fn paper_reading_label(&self, page: i64) -> Result<String, String> {
+        let course = self.course();
+        if course.kind != "paper" {
+            return Err(format!("course {} is not a paper", course.id));
+        }
+        Ok(format!("《{}》 第 {} 页", course.title, page))
+    }
+
+    /// 《episode title》 m:ss for the transcript block of a turn.
+    pub fn playback_label(&self, episode_id: &str, position_sec: f64) -> Result<String, String> {
+        let index = self.load_index()?;
+        let episode = index
+            .episode(episode_id)
+            .ok_or_else(|| format!("unknown episode: {episode_id}"))?;
+        let total = position_sec.max(0.0).floor() as u64;
+        Ok(format!("《{}》 {}:{:02}", episode.title, total / 60, total % 60))
+    }
+
     pub fn llm_config(&self) -> Result<LlmConfig, String> {
         let vision = self.manual_override_vision();
         if let Some(p) = self.last_selection_snapshot() {
@@ -2376,31 +2460,39 @@ impl AppState {
     /// Persists a manual override and returns the resulting public config.
     /// Calibrated characters-per-token ratio (heuristic until the provider has
     /// reported usage at least once).
-    pub fn chars_per_token(&self) -> f64 {
+    pub(crate) fn context_window(&self, base_url: &str, model: &str) -> usize {
+        let overrides: Vec<crate::context_budget::WindowOverride> =
+            std::fs::read(self.app_data_dir.join("context-windows.json"))
+                .ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        crate::context_budget::configured_window(&overrides, base_url, model)
+    }
+
+    pub(crate) fn chars_per_token_for(&self, base_url: &str, model: &str) -> f64 {
         self.open_store()
             .ok()
-            .and_then(|s| s.meta_get("chars_per_token").ok().flatten())
-            .and_then(|v| v.parse::<f64>().ok())
-            .filter(|v| *v > 0.1)
+            .map(|store| Self::read_token_ratio(&store, &crate::meter::calibration_key(base_url, model)))
             .unwrap_or(crate::meter::DEFAULT_CHARS_PER_TOKEN)
     }
 
-    /// Feeds one provider-reported usage sample into the calibration. Best effort:
-    /// a broken store must never affect the chat turn.
-    pub fn record_usage(&self, chars: usize, tokens: usize) {
-        if chars == 0 || tokens == 0 {
-            return;
-        }
+    fn read_token_ratio(store: &crate::store::SessionStore, key: &str) -> f64 {
+        store.meta_get(key).ok().flatten()
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| (0.5..=8.0).contains(v))
+            .unwrap_or(crate::meter::DEFAULT_CHARS_PER_TOKEN)
+    }
+
+    /// Record samples under the endpoint that actually handled the request.
+    pub(crate) fn record_usage_for(&self, base_url: &str, model: &str, chars: usize, tokens: usize) {
+        if chars == 0 || tokens == 0 { return; }
         let Ok(store) = self.open_store() else { return };
-        let current = self.chars_per_token();
-        let next = crate::meter::calibrate(current, chars, tokens);
-        let _ = store.meta_set("chars_per_token", &format!("{next:.4}"));
+        let key = crate::meter::calibration_key(base_url, model);
+        let next = crate::meter::calibrate(Self::read_token_ratio(&store, &key), chars, tokens);
+        let _ = store.meta_set(&key, &format!("{next:.4}"));
     }
 
     /// Token estimate for a session's replayable history (post-compaction tail
     /// plus the summary itself).
-    fn history_tokens(&self, messages: &[crate::store::StoredMessage], summary: Option<&str>) -> usize {
-        let ratio = self.chars_per_token();
+    fn history_tokens(&self, messages: &[crate::store::StoredMessage], summary: Option<&str>, ratio: f64) -> usize {
         let mut total = summary.map(|s| crate::meter::estimate_tokens(s, ratio)).unwrap_or(0);
         for m in messages {
             total += crate::meter::estimate_tokens(&m.content, ratio);
@@ -2410,9 +2502,16 @@ impl AppState {
 
     /// Decides whether a session needs compaction and builds the summariser input.
     /// No network here, so the policy is unit-testable.
+    #[cfg(test)]
     pub fn compaction_candidate(
         &self,
         session_id: &str,
+    ) -> Result<Option<(crate::compaction::Plan, String)>, String> {
+        self.compaction_candidate_with_ratio(session_id, crate::meter::DEFAULT_CHARS_PER_TOKEN)
+    }
+
+    fn compaction_candidate_with_ratio(
+        &self, session_id: &str, ratio: f64,
     ) -> Result<Option<(crate::compaction::Plan, String)>, String> {
         let store = self.open_store()?;
         let latest = store.latest_compaction(session_id)?;
@@ -2421,7 +2520,7 @@ impl AppState {
             None => (None, -1),
         };
         let pending = store.messages_after(session_id, after_seq)?;
-        let tokens = self.history_tokens(&pending, summary.as_deref());
+        let tokens = self.history_tokens(&pending, summary.as_deref(), ratio);
         let pressure = crate::meter::pressure(tokens, HISTORY_BUDGET_TOKENS);
         if !crate::meter::should_compact(pressure) {
             return Ok(None);
@@ -2429,7 +2528,7 @@ impl AppState {
         // Keep ~the last RETAIN_RATIO of the budget verbatim; fold the rest.
         let keep_chars = (HISTORY_BUDGET_TOKENS as f64
             * crate::meter::RETAIN_RATIO
-            * self.chars_per_token()) as usize;
+            * ratio) as usize;
         let Some(plan) = crate::compaction::plan(&pending, keep_chars) else {
             return Ok(None);
         };
@@ -2438,8 +2537,9 @@ impl AppState {
             .filter(|m| m.seq >= plan.from_seq && m.seq <= plan.to_seq)
             .map(|m| format!("{}: {}", if m.role == "user" { "学生" } else { "助教" }, m.content))
             .collect();
+        let previous = summary.as_deref().map(crate::compaction::prompt_block).unwrap_or_default();
         let prompt = format!(
-            "早期对话（按时间顺序）：\n{}\n\n请输出中文摘要。",
+            "{previous}早期对话（按时间顺序）：\n{}\n\n请合并已有摘要和本段对话，保留仍有效的定义和未解决的问题，以后续纠正为准。只输出中文摘要。",
             folded.join("\n")
         );
         Ok(Some((plan, prompt)))
@@ -2453,25 +2553,37 @@ impl AppState {
         summary: &str,
     ) -> Result<String, String> {
         let mut store = self.open_store()?;
-        let generation = store
-            .latest_compaction(session_id)?
-            .map(|c| c.generation + 1)
-            .unwrap_or(1);
+        let latest = store.latest_compaction(session_id)?;
+        let after = latest.as_ref().map_or(-1, |c| c.to_seq);
+        let pending = store.messages_after(session_id, after)?;
+        if pending.first().map(|m| m.seq) != Some(plan.from_seq)
+            || !pending.iter().any(|m| m.seq == plan.to_seq)
+        {
+            return Err("压缩范围已失效".into());
+        }
+        let original = latest.as_ref().map_or(0, |c| c.summary.chars().count())
+            + pending.iter().take_while(|m| m.seq <= plan.to_seq)
+                .map(|m| m.content.chars().count()).sum::<usize>();
+        let summary = summary.trim();
+        if summary.is_empty() || summary.chars().count() >= original {
+            return Err("摘要为空或未缩短原文".into());
+        }
+        let generation = latest.map_or(1, |c| c.generation + 1);
         store.append_compaction(session_id, plan.from_seq, plan.to_seq, summary, generation)
     }
 
     /// Best-effort: fold old turns once the replayable history gets too long.
     /// Never fails a chat turn — a summary error just leaves history intact.
-    pub async fn maybe_compact(&self, session_id: &str) -> Result<bool, String> {
-        let Some((plan, prompt)) = self.compaction_candidate(session_id)? else {
+    pub async fn maybe_compact(&self, session_id: &str, provider: &ActiveProvider) -> Result<bool, String> {
+        let ratio = self.chars_per_token_for(&provider.base_url, &provider.model);
+        let Some((plan, prompt)) = self.compaction_candidate_with_ratio(session_id, ratio)? else {
             return Ok(false);
         };
         let summary_prompt = self.prompts.get("chat.summary");
-        let provider = self.effective_provider()?;
         let endpoint = ChatEndpoint {
-            base_url: provider.base_url,
-            auth_token: provider.auth_token,
-            model: provider.model,
+            base_url: provider.base_url.clone(),
+            auth_token: provider.auth_token.clone(),
+            model: provider.model.clone(),
             system: summary_prompt.clone(),
             vision: false,
             protocol: provider.protocol,
@@ -3685,6 +3797,38 @@ mod tests {
     }
 
     #[test]
+    fn second_compaction_keeps_the_first_definition_in_the_summary_input() {
+        let f = setup();
+        let id = seed_long_session(&f, 40, 300);
+        let (first, _) = f.state.compaction_candidate(&id).unwrap().unwrap();
+        f.state.apply_compaction(&id, &first, "约定 P 为换基矩阵").unwrap();
+        let mut store = f.state.open_store().unwrap();
+        for _ in 0..20 {
+            store.append_message(&id, "user", "证明相似性", None, None).unwrap();
+            store.append_message(&id, "assistant", &"推导".repeat(300), None, None).unwrap();
+        }
+        let (_, input) = f.state.compaction_candidate(&id).unwrap().unwrap();
+        assert!(input.contains("约定 P 为换基矩阵"));
+        assert!(input.contains("证明相似性"));
+        assert_eq!(store.load_messages(&id).unwrap().len(), 80);
+    }
+
+    #[test]
+    fn compaction_rejects_empty_expanded_and_stale_results() {
+        let f = setup();
+        let id = seed_long_session(&f, 40, 300);
+        let (plan, prompt) = f.state.compaction_candidate(&id).unwrap().unwrap();
+        for invalid in ["   ", prompt.as_str()] {
+            assert!(f.state.apply_compaction(&id, &plan, invalid).is_err());
+        }
+        f.state.apply_compaction(&id, &plan, "已确认的定义").unwrap();
+        assert!(f.state.apply_compaction(&id, &plan, "迟到的结果").is_err());
+        let latest = f.state.open_store().unwrap().latest_compaction(&id).unwrap().unwrap();
+        assert_eq!(latest.summary, "已确认的定义");
+        assert_eq!(latest.generation, 1);
+    }
+
+    #[test]
     fn applying_a_compaction_hides_the_folded_range_from_the_next_candidate() {
         let f = setup();
         let id = seed_long_session(&f, 40, 300);
@@ -3725,13 +3869,21 @@ mod tests {
     fn usage_samples_calibrate_the_token_ratio() {
         let f = setup();
         // no sample yet -> heuristic default
-        assert!((f.state.chars_per_token() - 1.6).abs() < 1e-9);
+        assert!((f.state.chars_per_token_for("https://gateway-a.example", "same") - 1.6).abs() < 1e-9);
         // provider reports 100 tokens for 160 chars -> 1.6; a denser sample pulls it down
-        f.state.record_usage(160, 100);
-        let after = f.state.chars_per_token();
+        f.state.record_usage_for("https://gateway-a.example", "same", 160, 100);
+        let after = f.state.chars_per_token_for("https://gateway-a.example", "same");
         assert!(after > 0.5 && after <= 1.6, "{after}");
-        f.state.record_usage(100, 100); // 1.0 chars/token
-        assert!(f.state.chars_per_token() < after);
+        f.state.record_usage_for("https://gateway-a.example", "same", 100, 100); // 1.0 chars/token
+        assert!(f.state.chars_per_token_for("https://gateway-a.example", "same") < after);
+        // Switching either model or gateway must start with its own estimate.
+        for (url, model) in [("https://gateway-a.example", "other"), ("https://gateway-b.example", "same")] {
+            assert_eq!(f.state.chars_per_token_for(url, model), 1.6);
+        }
+        f.state.record_usage_for("https://gateway-a.example", "same", 100, 100);
+        assert!(f.state.chars_per_token_for("https://gateway-a.example", "same") < 1.6);
+        assert_eq!(f.state.chars_per_token_for("https://gateway-a.example", "other"), 1.6);
+        assert_eq!(f.state.chars_per_token_for("https://gateway-b.example", "same"), 1.6);
     }
 
     #[test]
@@ -3892,6 +4044,85 @@ mod tests {
         );
         assert!(f.state.ensure_course_index().unwrap() >= 1);
         assert_eq!(f.state.ensure_course_index().unwrap(), 0, "second call must be a no-op");
+    }
+
+    #[test]
+    fn playhead_biased_search_prefers_the_playing_episode_window() {
+        let f = setup();
+        let mut index = serde_json::from_str::<serde_json::Value>(INDEX_JSON).unwrap();
+        let episode = serde_json::json!({"id":"p02","title":"E2","videoFile":"p02.mp4",
+            "transcriptFile":"transcripts/p02_result.json","durationSec":700.0,
+            "segments":[{"section":"1.1","videoStart":590,"videoEnd":640,
+            "bookPage":1,"pdfPage":11,"summary":"","confidence":"high","evidence":""}]});
+        index["episodes"].as_array_mut().unwrap().push(episode);
+        fs::write(
+            f.tmp.path().join("data").join("index.json"),
+            serde_json::to_string(&index).unwrap(),
+        )
+        .unwrap();
+        write_transcript(
+            &f,
+            "p01_result.json",
+            r#"{"segments":[{"start":0,"end":30,"text":"矩阵的满秩分解是什么"}]}"#,
+        );
+        write_transcript(
+            &f,
+            "p02_result.json",
+            r#"{"segments":[{"start":600,"end":630,"text":"满秩分解的计算步骤"}]}"#,
+        );
+        f.state.ensure_course_index().unwrap();
+        // 正在第二集 10:15：同集且靠近播放点的片段排最前。
+        let hits = f.state.search_course_near("满秩分解", "p02", 615.0, 5).unwrap();
+        assert_eq!(hits[0].chunk.episode_id, "p02");
+        assert!((hits[0].chunk.t_start - 615.0).abs() <= 900.0);
+        // 回到第一集开头：排序跟随播放点。
+        let hits = f.state.search_course_near("满秩分解", "p01", 0.0, 5).unwrap();
+        assert_eq!(hits[0].chunk.episode_id, "p01");
+        // 播放点只重排已命中的池子，不把不相关片段硬塞进来。
+        let hits = f.state.search_course_near("完全无关的词组xyzzy", "p02", 615.0, 5).unwrap();
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn page_biased_search_prefers_the_current_page() {
+        let (_dir, state) = paper_state();
+        let text = serde_json::json!({
+            "sections": [
+                {"number": "3.1", "title": "Attention", "text": "滑动窗口注意力的稀疏模式", "page": 3},
+                {"number": "3.2", "title": "Masking", "text": "滑动窗口注意力的掩码", "page": 4},
+                {"number": "4", "title": "Results", "text": "滑动窗口注意力的吞吐量结果", "page": 7}
+            ]
+        });
+        fs::write(
+            _dir.path().join("paper").join("data").join("paper_text.json"),
+            text.to_string(),
+        )
+        .unwrap();
+        state.ensure_course_index().unwrap();
+        // 正在读第 4 页：同页片段排最前。
+        let hits = state.search_course_page_near("滑动窗口注意力", 4, 3).unwrap();
+        assert_eq!(hits[0].chunk.pdf_page, Some(4));
+        // 翻到第 7 页：排序跟随当前页。
+        let hits = state.search_course_page_near("滑动窗口注意力", 7, 3).unwrap();
+        assert_eq!(hits[0].chunk.pdf_page, Some(7));
+        // 页码只重排命中的池子。
+        let hits = state.search_course_page_near("完全不相关的查询xyzzy", 4, 3).unwrap();
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn paper_reading_label_names_the_title_and_page() {
+        let (_dir, state) = paper_state();
+        assert_eq!(state.paper_reading_label(4).unwrap(), "《Mistral 7B》 第 4 页");
+        // 非论文课程忽略阅读位置，不报给用户。
+        assert_eq!(setup().state.paper_reading_label(4).is_err(), true);
+    }
+
+    #[test]
+    fn playhead_label_names_the_episode_and_position() {
+        let f = setup();
+        assert_eq!(f.state.playback_label("p01", 125.0).unwrap(), "《E1》 2:05");
+        assert_eq!(f.state.playback_label("ghost", 0.0).is_err(), true);
     }
 
     #[test]
@@ -5890,6 +6121,7 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
             skill: None,
             group_id: None,
             agent: true,
+            studio: false,
         }
     }
 
@@ -6007,14 +6239,89 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
     }
 
     #[tokio::test]
+    async fn studio_research_request_does_not_create_a_chat_turn() {
+        let (dir, state) = paper_state();
+        let url = spawn_mock_json_server_sequence(vec![
+            ("200 OK", tool_turn("write", "save_memory", serde_json::json!({"title":"不应保存","content":"Studio 草稿"}))),
+            ("200 OK", serde_json::json!({"content": [{"type": "text", "text": "Studio 产物"}], "stop_reason": "end_turn"}).to_string()),
+        ]).await;
+        install_mock_ccswitch(&dir, &url);
+        let mut request = serde_json::from_value(serde_json::json!({
+            "conversationId": "conv-studio", "requestId": "studio-run",
+            "question": "生成学习测验", "sourceIds": ["paper-demo"], "studio": true
+        })).unwrap();
+        let result = crate::research_history::run_turn(&state, &mut request, &|_| {}).await.unwrap();
+        assert!(result.turns[0].answer.text.contains("Studio 产物"));
+        assert!(crate::memory::list(&state.open_store().unwrap(), None).unwrap().is_empty());
+        assert!(conversation_turns(&state, "conv-studio").is_empty());
+    }
+
+    #[tokio::test]
+    async fn research_reading_tool_never_returns_cards_from_unselected_documents() {
+        use crate::reading::ReadingSource;
+        let (dir, state) = paper_state();
+        for (id, sentence) in [("paper-demo", "closedloop SELECTED"), ("other", "closedloop UNSELECTED")] {
+            state.save_reading(&ReadingSource {
+                course_id: id.into(), pdf_page: 1, section: None, context: String::new(),
+            }, sentence, &crate::annotation::CloseReading {
+                translation: "测试译文".into(), ..Default::default()
+            }).unwrap();
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let capture = tokio::spawn(async move {
+            let mut inputs = Vec::new();
+            for output in [
+                tool_turn("a", "search_readings", serde_json::json!({"query": "closedloop"})),
+                tool_turn("b", "search_readings", serde_json::json!({"query": "closedloop", "source": "S99"})),
+                serde_json::json!({"content":[{"type":"text","text":"测试结果"}],"stop_reason":"end_turn"}).to_string(),
+            ] {
+                let (conn, _) = listener.accept().await.unwrap();
+                respond_to_mock(conn, &output, |body| inputs.push(body)).await;
+            }
+            inputs
+        });
+        install_mock_ccswitch(&dir, &url);
+        let mut req = research_request("reading-scope");
+        crate::research_history::run_turn(&state, &mut req, &|_| {}).await.unwrap();
+        let inputs = capture.await.unwrap();
+        assert!(inputs[1].contains("closedloop SELECTED"));
+        assert!(inputs.iter().all(|body| !body.contains("closedloop UNSELECTED")));
+        assert!(inputs[2].contains("来源不在当前所选文献中"));
+    }
+
+    #[tokio::test]
+    async fn research_memory_is_reference_data_once_not_system_instructions() {
+        let (dir, state) = paper_state();
+        let mut req = research_request("memory-check");
+        let store = state.open_store().unwrap();
+        let scope = crate::memory::scope_conversation(&req.conversation_id);
+        crate::memory::remember(&store, &scope, "实验", "REFERENCE_ONLY_42", &req.source_ids).unwrap();
+        crate::memory::remember(&store, &scope, "实验对比", "MIXED_43", &["paper-demo".into(), "other".into()]).unwrap();
+        let (url, captured) = spawn_recording_mock_server(serde_json::json!({
+            "content": [{"type": "text", "text": "测试结果"}], "stop_reason": "end_turn"
+        }).to_string()).await;
+        install_mock_ccswitch(&dir, &url);
+        crate::research_history::run_turn(&state, &mut req, &|_| {}).await.unwrap();
+        let raw = captured.lock().unwrap();
+        let body: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert!(!raw.contains("MIXED_43"));
+        assert_eq!(raw.matches("REFERENCE_ONLY_42").count(), 1);
+        assert!(body["messages"].to_string().contains("REFERENCE_ONLY_42"));
+        assert!(!body["system"].to_string().contains("REFERENCE_ONLY_42"));
+    }
+
+    #[tokio::test]
     async fn research_turn_streams_progress_and_records_compaction_step() {
         use crate::research_history::{STATUS_COMPLETED, run_turn};
         let (dir, state) = paper_state();
-        // 先攒 5 轮旧对话，让下一轮触发历史压缩。
+        // 先攒 5 轮长回答，让下一轮的回放压力超过阈值触发历史压缩。
         for index in 0..5 {
             let mut request = research_request(&format!("seed-{index}"));
             let final_answer = serde_json::json!({
-                "content": [{"type": "text", "text": format!("第 {index} 轮的回答，包含闭环实验结论。")}],
+                "content": [{"type": "text", "text": format!(
+                    "第 {index} 轮的回答，包含闭环实验结论。{}", "闭环实验补充证据。".repeat(1200),
+                )}],
                 "stop_reason": "end_turn",
                 "usage": {"input_tokens": 20, "output_tokens": 8}
             })
@@ -6104,6 +6411,7 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
             "test-conversation",
             None,
             None,
+            true,
             None,
         )
         .await
@@ -6119,6 +6427,101 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
             format!("读取 §V-C（第 6001–{total} 字，共 {total} 字）")
         );
         assert_eq!(outcome.answer.coverage[0].direct_passages, 2);
+    }
+
+    #[tokio::test]
+    async fn research_retries_context_rejection_once_with_smaller_request() {
+        let (dir, state) = paper_state();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let capture = tokio::spawn(async move {
+            let mut inputs = Vec::new();
+            for output in [
+                r#"{"type":"error","error":{"message":"maximum context length exceeded"}}"#,
+                r#"{"content":[{"type":"text","text":"重试成功"}],"stop_reason":"end_turn"}"#,
+            ] {
+                let (conn, _) = listener.accept().await.unwrap();
+                respond_to_mock(conn, output, |body| inputs.push(body)).await;
+            }
+            inputs
+        });
+        install_mock_ccswitch(&dir, &url);
+        std::fs::write(dir.path().join("paper/data/paper_text.json"), serde_json::json!({"sections": [
+            {"number": "1", "title": "Architecture", "text": "Sliding window attention. ".repeat(250), "page": 1}
+        ]}).to_string()).unwrap();
+        let mut req = research_request("context-retry");
+        let result = crate::research_history::run_turn(&state, &mut req, &|_| {}).await.unwrap();
+        assert_eq!(result.turns[0].answer.text, "重试成功", "{}", result.turns[0].error);
+        let inputs = capture.await.unwrap();
+        assert!(inputs[0].contains("Sliding window attention."));
+        assert!(!inputs[1].contains("Sliding window attention."));
+        assert!(inputs[1].contains("做了什么实验"));
+    }
+
+    #[tokio::test]
+    async fn research_agent_uses_small_window_without_sending_oversized_inline_paper() {
+        let (dir, state) = paper_state();
+        let (url, captured) = spawn_recording_mock_server(serde_json::json!({
+            "content": [{"type": "text", "text": "测试结果"}], "stop_reason": "end_turn"
+        }).to_string()).await;
+        install_mock_ccswitch(&dir, &url);
+        std::fs::create_dir_all(dir.path().join("app-data")).unwrap();
+        std::fs::write(dir.path().join("app-data/context-windows.json"), serde_json::json!([
+            {"baseUrl": url, "model": state.chat_endpoint().unwrap().model, "contextWindow": 8192}
+        ]).to_string()).unwrap();
+        std::fs::write(dir.path().join("paper/data/paper_text.json"), serde_json::json!({"sections": [
+            {"number": "1", "title": "Introduction", "text": "INLINE_ONLY_SENTINEL ".repeat(1600), "page": 1}
+        ]}).to_string()).unwrap();
+        let mut req = research_request("small-window");
+        crate::research_history::run_turn(&state, &mut req, &|_| {}).await.unwrap();
+        let raw = captured.lock().unwrap();
+        let body: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(body["max_tokens"], 2048);
+        assert!(!raw.contains("INLINE_ONLY_SENTINEL"));
+        assert!(raw.contains("Mistral 7B") && raw.contains("做了什么实验"));
+        assert!(body["tools"].is_array());
+    }
+
+    #[tokio::test]
+    async fn research_agent_continues_an_answer_cut_by_the_output_cap() {
+        use crate::research::ResearchMode;
+        let (dir, state) = paper_state();
+        let first = serde_json::json!({
+            "content": [{"type": "text", "text": "<!DOCTYPE html><html><head>"}],
+            "stop_reason": "max_tokens",
+            "usage": {"input_tokens": 10, "output_tokens": 8}
+        })
+        .to_string();
+        let second = serde_json::json!({
+            "content": [{"type": "text", "text": "<title>T</title></head><body>ok</body></html>"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 12, "output_tokens": 8}
+        })
+        .to_string();
+        let base_url = spawn_mock_json_server_sequence(vec![("200 OK", first), ("200 OK", second)]).await;
+        install_mock_ccswitch(&dir, &base_url);
+        let outcome = crate::agent::answer(
+            &state,
+            "生成 HTML",
+            vec!["paper-demo".into()],
+            Vec::new(),
+            ResearchMode::CloseReading,
+            Vec::new(),
+            None,
+            "test-conversation",
+            None,
+            None,
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            outcome.answer.text,
+            "<!DOCTYPE html><html><head><title>T</title></head><body>ok</body></html>"
+        );
+        let names: Vec<&str> = outcome.steps.iter().map(|step| step.name.as_str()).collect();
+        assert_eq!(names, vec!["continue_answer"]);
     }
 
     #[tokio::test]
@@ -6170,6 +6573,7 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
             "test-conversation",
             None,
             None,
+            true,
             None,
         )
         .await
@@ -6214,6 +6618,7 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
             "test-conversation",
             None,
             None,
+            true,
             None,
         )
         .await
@@ -6283,6 +6688,7 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
             "test-conversation",
             None,
             None,
+            true,
             None,
         )
         .await
@@ -6419,6 +6825,7 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
             "test-conversation",
             None,
             None,
+            true,
             None,
         )
         .await
@@ -6448,6 +6855,7 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
             "test-conversation",
             None,
             None,
+            true,
             None,
         )
         .await

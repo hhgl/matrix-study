@@ -63,6 +63,10 @@ pub struct ChatInput {
     pub history: Vec<ChatTurn>,
     /// Optional transcript snippet (paused-video context), pre-formatted text.
     pub transcript_context: Option<String>,
+    /// "《集数》 m:ss" for the transcript header, when the video is playing.
+    pub playback_label: Option<String>,
+    /// "《论文题》 第 N 页" for the reading header, when a paper is open.
+    pub paper_label: Option<String>,
     /// Course passages retrieved for this question; rendered as numbered
     /// references so the answer can cite them back to the UI.
     pub retrieved: Vec<crate::retrieval::SearchHit>,
@@ -166,9 +170,15 @@ fn compose_user_text(input: &ChatInput) -> String {
         }
         text.push_str("\n");
     }
+    if let Some(label) = &input.paper_label {
+        text.push_str(&format!("【当前阅读：{label}】\n\n"));
+    }
     if let Some(ctx) = &input.transcript_context {
         if !ctx.trim().is_empty() {
-            text.push_str("【当前视频讲解片段】\n");
+            match &input.playback_label {
+                Some(label) => text.push_str(&format!("【当前视频：{label} · 讲解片段】\n")),
+                None => text.push_str("【当前视频讲解片段】\n"),
+            }
             text.push_str(ctx.trim());
             text.push_str("\n\n【我的问题】\n");
         }
@@ -511,12 +521,70 @@ pub async fn ping(ep: &ChatEndpoint) -> Result<String, String> {
     Ok(format!("{} 可用（输入 {} tokens）", ep.model, tokens))
 }
 
-/// Approximate size of the request we are about to send, in characters. Used to
-/// calibrate the token estimate against the provider's own `input_tokens`.
+/// Approximate input tokens; image payloads are estimated separately from text.
+pub(crate) fn chat_input_tokens(input: &ChatInput, system: &str, ratio: f64) -> usize {
+    use crate::meter::estimate_tokens;
+    estimate_tokens(system, ratio)
+        + estimate_tokens(&compose_user_text(input), ratio)
+        + input.history.iter().map(|turn| estimate_tokens(&turn.content, ratio)).sum::<usize>()
+        + input.images.iter().map(image_token_allowance).sum::<usize>()
+}
+
+fn image_token_allowance(image: &Image) -> usize {
+    use base64::Engine as _;
+    const FALLBACK: usize = 2_048;
+    if image.media_type != "image/png" {
+        return FALLBACK;
+    }
+    let payload = image.data_base64.trim();
+    let payload = payload.strip_prefix("data:image/png;base64,").unwrap_or(payload);
+    // PNG width and height end at byte 24. Decode only the first 32 ASCII
+    // base64 characters, not the full attachment or any compressed pixels.
+    let Some(prefix) = payload.as_bytes().get(..32) else { return FALLBACK };
+    let Ok(header) = base64::engine::general_purpose::STANDARD.decode(prefix) else { return FALLBACK };
+    if !header.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") || header.len() != 24 {
+        return FALLBACK;
+    }
+    let width = u32::from_be_bytes(header[16..20].try_into().unwrap());
+    let height = u32::from_be_bytes(header[20..24].try_into().unwrap());
+    if width == 0 || height == 0 || width > i32::MAX as u32 || height > i32::MAX as u32 {
+        return FALLBACK;
+    }
+    // Provider-neutral planning heuristic, not a billing estimate. Use the
+    // encoded pixel area with bounded headroom; providers may downscale.
+    (u64::from(width) * u64::from(height)).div_ceil(750).clamp(256, 8_192) as usize
+}
+
+#[cfg(test)]
+#[test]
+fn chat_budget_distinguishes_small_and_large_screenshots() {
+    use base64::Engine as _;
+    let with_png = |width: u32, height: u32| {
+        let mut header = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        header.extend(width.to_be_bytes());
+        header.extend(height.to_be_bytes());
+        ChatInput {
+            images: vec![Image {
+                media_type: "image/png".into(),
+                data_base64: base64::engine::general_purpose::STANDARD.encode(header),
+            }],
+            ..Default::default()
+        }
+    };
+    let base = chat_input_tokens(&ChatInput::default(), "助教", 1.6);
+    let small = chat_input_tokens(&with_png(320, 240), "助教", 1.6) - base;
+    let large = chat_input_tokens(&with_png(2400, 1800), "助教", 1.6) - base;
+    assert!(small < 2048 && large > 2048, "small={small}, large={large}");
+    assert_eq!(chat_input_tokens(&with_png(0, 1800), "助教", 1.6) - base, 2048);
+}
+
 pub fn input_chars(input: &ChatInput) -> usize {
     let mut chars = input.question.chars().count();
     if let Some(ctx) = &input.transcript_context {
         chars += ctx.chars().count();
+    }
+    if let Some(label) = &input.paper_label {
+        chars += label.chars().count() + 8;
     }
     if let Some(sum) = &input.compaction_summary {
         chars += sum.chars().count();
@@ -1138,11 +1206,16 @@ pub async fn stream_chat(
     ep: &ChatEndpoint,
     input: &ChatInput,
 ) -> Result<impl futures_util::Stream<Item = Result<SseEvent, String>>, String> {
-    let body = match ep.protocol {
-        Protocol::Anthropic => build_request_body(&ep.model, &ep.system, input, ep.vision)?,
-        Protocol::OpenAi => build_openai_request_body(&ep.model, &ep.system, input, ep.vision)?,
-    };
-    stream_chat_with_body(ep, body, 8192).await
+    stream_chat_budgeted(ep, input, crate::context_budget::CHAT_OUTPUT).await
+}
+
+pub(crate) async fn stream_chat_budgeted(
+    ep: &ChatEndpoint,
+    input: &ChatInput,
+    max_tokens: u32,
+) -> Result<impl futures_util::Stream<Item = Result<SseEvent, String>>, String> {
+    let body = build_request_body(&ep.model, &ep.system, input, ep.vision)?;
+    stream_chat_with_body(ep, body, max_tokens).await
 }
 
 /// Streams a reply for a request body built by the caller (a translation
@@ -1754,6 +1827,35 @@ data: [DONE]\n\n".to_string();
         assert_eq!(content.len(), 1);
         assert_eq!(content[0]["type"], "text");
         assert_eq!(content[0]["text"], "what is rank?");
+    }
+
+    #[test]
+    fn reading_header_names_the_paper_and_page() {
+        let input = ChatInput {
+            paper_label: Some("《Mistral 7B》 第 4 页".into()),
+            ..ChatInput::default()
+        };
+        let text = compose_user_text(&input);
+        assert!(text.contains("【当前阅读：《Mistral 7B》 第 4 页】"), "{text}");
+    }
+
+    #[test]
+    fn transcript_header_names_the_episode_and_playhead() {
+        let input = ChatInput {
+            transcript_context: Some("这一段讲满秩分解。".into()),
+            playback_label: Some("《E1》 2:00".into()),
+            question: "它在说什么".into(),
+            ..Default::default()
+        };
+        let text = compose_user_text(&input);
+        assert!(text.contains("【当前视频：《E1》 2:00 · 讲解片段】"), "{text}");
+        // 无播放点时保持旧头部，不出现空标签。
+        let plain = compose_user_text(&ChatInput {
+            transcript_context: Some("片段".into()),
+            question: "q".into(),
+            ..Default::default()
+        });
+        assert!(plain.contains("【当前视频讲解片段】"));
     }
 
     #[test]

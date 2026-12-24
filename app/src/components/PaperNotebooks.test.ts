@@ -30,16 +30,24 @@ const props = {
   currentPage: 4,
 };
 
+async function openDetail(wrapper: ReturnType<typeof mount>, index = 0) {
+  const card = wrapper.findAll("article.notebook-card")[index];
+  await card.get(".card-menu > button").trigger("click");
+  const manage = card.get(".card-menu-pop").findAll("button").find(b => b.text() === "管理文献");
+  expect(manage).toBeTruthy();
+  await manage!.trigger("click");
+  await flushPromises();
+}
+
 it("keeps the library brief after closing and reopening", async () => {
   localStorage.clear();
   const legacy = { id: "legacy", title: "旧专题", question: "", sources: ["a"], notes: [] };
   makeStore([legacy]);
   const first = mount(PaperNotebooks, { props, attachTo: document.body });
   await flushPromises();
-  // Landing grid shows the notebook card first; click opens the detail.
+  // Landing grid shows the notebook card first; the card's menu opens the detail.
   expect(first.get("main").text()).toContain("旧专题");
-  await first.get("article.notebook-card button.card-open").trigger("click");
-  await flushPromises();
+  await openDetail(first);
   expect(first.get("section.document-shelf").text()).toContain("Paper A");
   // 文献库说明 round-trips through save_paper_notebook.
   await first.get("#brief-input").setValue("无线电地图与信道估计相关文献");
@@ -51,11 +59,49 @@ it("keeps the library brief after closing and reopening", async () => {
 
   const reopened = mount(PaperNotebooks, { props, attachTo: document.body });
   await flushPromises();
-  await reopened.get("article.notebook-card button.card-open").trigger("click");
+  await openDetail(reopened);
   await flushPromises();
 
   expect((reopened.get("#brief-input").element as HTMLTextAreaElement).value).toContain("无线电地图");
   reopened.unmount();
+  localStorage.clear();
+});
+
+it("enters the research assistant when clicking a card with sources", async () => {
+  localStorage.clear();
+  makeStore([{ id: "n1", title: "波束空间论文", question: "", sources: ["a"], notes: [] }]);
+  const wrapper = mount(PaperNotebooks, { props, attachTo: document.body });
+  await flushPromises();
+  await wrapper.get("article.notebook-card button.card-open").trigger("click");
+  expect(wrapper.emitted("research")).toEqual([[["a"], "n1"]]);
+  expect(wrapper.find("section.document-shelf").exists()).toBe(false);
+  wrapper.unmount();
+  localStorage.clear();
+});
+
+it("opens research from the card body but not from its menu", async () => {
+  localStorage.clear();
+  makeStore([{ id: "n1", title: "波束空间论文", question: "", sources: ["a"], notes: [] }]);
+  const wrapper = mount(PaperNotebooks, { props, attachTo: document.body });
+  await flushPromises();
+  await wrapper.get("article.notebook-card .card-emoji").trigger("click");
+  expect(wrapper.emitted("research")).toEqual([[["a"], "n1"]]);
+  await wrapper.get("article.notebook-card .card-menu > button").trigger("click");
+  expect(wrapper.emitted("research")).toHaveLength(1);
+  wrapper.unmount();
+  localStorage.clear();
+});
+
+it("opens the detail when clicking a card without sources", async () => {
+  localStorage.clear();
+  makeStore([{ id: "n2", title: "空专题", question: "", sources: [], notes: [] }]);
+  const wrapper = mount(PaperNotebooks, { props, attachTo: document.body });
+  await flushPromises();
+  await wrapper.get("article.notebook-card button.card-open").trigger("click");
+  await flushPromises();
+  expect(wrapper.emitted("research")).toBeUndefined();
+  expect(wrapper.get("main").text()).toContain("文献库说明");
+  wrapper.unmount();
   localStorage.clear();
 });
 

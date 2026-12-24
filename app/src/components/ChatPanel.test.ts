@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
+import { nextTick } from "vue";
 import { setActivePinia, createPinia } from "pinia";
 import ChatPanel from "./ChatPanel.vue";
 import { useChatStore } from "../stores/chat";
@@ -36,6 +37,21 @@ describe("ChatPanel", () => {
     expect(wrapper.find(".chat-title").text()).toBe("论文导读");
     expect(wrapper.find(".ctx-toggle").exists()).toBe(false);
     expect(wrapper.find(".chat-hint").text()).toContain("分三阶段");
+  });
+
+  it("shows the budget chip only after a budget event and flags near-cap turns", async () => {
+    const chat = useChatStore();
+    const wrapper = mountPanel();
+    expect(wrapper.find('[data-role="budget"]').exists()).toBe(false);
+    chat.handleEvent({ type: "budget", used: 1500, inputCap: 24576, outputCap: 8192 });
+    await nextTick();
+    const chip = wrapper.get('[data-role="budget"]');
+    expect(chip.text()).toBe("上下文 ~1.5k / 25k");
+    expect(chip.attributes("data-near")).toBe("false");
+    chat.handleEvent({ type: "budget", used: 22000, inputCap: 24576, outputCap: 8192 });
+    await nextTick();
+    expect(wrapper.get('[data-role="budget"]').attributes("data-near")).toBe("true");
+    wrapper.unmount();
   });
 
   it("keeps the course Q&A panel for real courses", () => {

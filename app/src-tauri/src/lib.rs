@@ -15,6 +15,7 @@ pub mod formula;
 pub mod highlight;
 mod dub;
 mod compaction;
+mod context_budget;
 mod history;
 mod imagegen;
 mod commands;
@@ -42,6 +43,8 @@ mod paper_notebooks;
 mod notebooklm;
 mod research;
 mod research_history;
+mod studio;
+mod studio_export;
 mod retrieval;
 pub mod skills;
 pub mod service;
@@ -202,6 +205,12 @@ pub fn run() {
             notebooklm::login_notebooklm,
             research_history::load_research_history,
             research_history::save_research_note,
+            studio::list_studio_artifacts,
+            studio::save_studio_artifact,
+            studio::delete_studio_artifact,
+            studio::rename_studio_artifact,
+            studio::export_studio_artifact,
+            studio::open_studio_artifact_page,
             memory::list_agent_memories,
             memory::delete_agent_memory,
             paper_notebooks::load_paper_notebooks,

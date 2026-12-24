@@ -619,6 +619,7 @@ function message(e: unknown): string {
 }
 
 function onKey(event: KeyboardEvent) {
+  if (!props.visible) return;
   if (event.key === "Escape" && !importing.value && !biliImporting.value) emit("close");
 }
 

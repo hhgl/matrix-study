@@ -69,6 +69,8 @@ describe("useChatStore", () => {
       question: "讲一下?",
       sessionId: null,
       transcriptContext: "附近的转写文本",
+      playback: { episodeId: "p03", positionSec: 120 },
+      paper: null,
       images: [],
     });
   });
@@ -82,6 +84,23 @@ describe("useChatStore", () => {
       question: "讲一下?",
       sessionId: null,
       transcriptContext: null,
+      playback: null,
+      paper: null,
+      images: [],
+    });
+  });
+
+  it("attaches the current paper page when no episode is playing", async () => {
+    const store = makeStore();
+    store.setPlayback(() => ({ episodeId: "", currentTime: 0, pdfPage: 4 }));
+    chatMock.mockResolvedValue(undefined);
+    await store.send("这一节的符号是什么意思");
+    expect(chatMock).toHaveBeenCalledWith({
+      question: "这一节的符号是什么意思",
+      sessionId: null,
+      transcriptContext: null,
+      playback: null,
+      paper: { page: 4 },
       images: [],
     });
   });
@@ -96,6 +115,8 @@ describe("useChatStore", () => {
       question: "hello",
       sessionId: null,
       transcriptContext: null,
+      playback: null,
+      paper: null,
       images: [],
     });
   });
@@ -186,6 +207,8 @@ describe("useChatStore", () => {
         question: "解释下这个公式",
         sessionId: null,
         transcriptContext: "附近的转写文本",
+        playback: { episodeId: "p03", positionSec: 120 },
+      paper: null,
         images: [{ mediaType: "image/png", dataBase64: "shot1" }],
       });
       expect(store.pendingImages).toEqual([]);
@@ -199,6 +222,8 @@ describe("useChatStore", () => {
         question: "纯文本问题",
         sessionId: null,
         transcriptContext: "附近的转写文本",
+        playback: { episodeId: "p03", positionSec: 120 },
+      paper: null,
         images: [],
       });
     });
@@ -265,8 +290,8 @@ describe("conversation persistence (P1)", () => {
     await store.restore();
     expect(store.sessionId).toBe("s-1");
     expect(store.messages).toEqual([
-      { role: "user", text: "什么是若当标准形？" },
-      { role: "assistant", text: "一种相似标准形。" },
+      { role: "user", text: "什么是若当标准形？", seq: 0 },
+      { role: "assistant", text: "一种相似标准形。", seq: 1 },
     ]);
   });
 
@@ -288,10 +313,35 @@ describe("conversation persistence (P1)", () => {
     );
   });
 
+  it("sends an explicitly selected historical screenshot once by message sequence and index", async () => {
+    const store = makeStore();
+    loadSessionMock.mockResolvedValue({ sessionId: "s-7", title: "截图", messages: [{
+      seq: 12, role: "user", content: "旧截图", images: [{ mediaType: "image/png", path: "/saved/image.png" }],
+    }] });
+    await store.restore();
+    store.referenceImage(store.messages[0], 0);
+    await store.send("解释第二行");
+    expect(chatMock).toHaveBeenLastCalledWith(expect.objectContaining({ attachmentRef: { seq: 12, index: 0 } }));
+    store.handleEvent({ type: "done" });
+    await store.send("换个问题");
+    expect(chatMock.mock.lastCall?.[0]).not.toHaveProperty("attachmentRef");
+  });
+
   it("adopts the session id announced by the backend", () => {
     const store = makeStore();
     store.handleEvent({ type: "sessionStarted", sessionId: "s-9" });
     expect(store.sessionId).toBe("s-9");
+  });
+
+  it("records the last budget estimate and clears it with the conversation", () => {
+    const store = makeStore();
+    store.handleEvent({ type: "budget", used: 1500, inputCap: 24576, outputCap: 8192 });
+    expect(store.budget).toEqual({ used: 1500, inputCap: 24576, outputCap: 8192 });
+    store.handleEvent({ type: "budget", used: 900, inputCap: 24576, outputCap: 8192 });
+    // Latest attempt wins (overflow retries re-announce smaller budgets).
+    expect(store.budget?.used).toBe(900);
+    store.clear();
+    expect(store.budget).toBeNull();
   });
 
   it("clearing the conversation forgets the session id", async () => {
@@ -315,7 +365,7 @@ describe("conversation persistence (P1)", () => {
     await store.restore();
     expect(loadSessionMock).toHaveBeenCalledTimes(2);
     expect(store.sessionId).toBe("s-course-b");
-    expect(store.messages).toEqual([{ role: "user", text: "这门课的问题" }]);
+    expect(store.messages).toEqual([{ role: "user", text: "这门课的问题", seq: 0 }]);
   });
 });
 

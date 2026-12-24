@@ -186,7 +186,15 @@ pub(crate) fn recall(
     let mut seen = std::collections::HashSet::new();
     for scope in scopes {
         for memory in store.agent_memories(Some(scope))? {
-            if seen.insert(memory.id.clone()) {
+            // Conversation/notebook membership alone does not authorize the
+            // documents behind a memory. Both automatic and tool recall use
+            // the selected paper scopes; reject legacy unknown provenance.
+            if !memory.source_ids.is_empty()
+                && memory.source_ids.iter().all(|id| {
+                    !id.trim().is_empty() && scopes.contains(&scope_paper(id))
+                })
+                && seen.insert(memory.id.clone())
+            {
                 pool.push(memory);
             }
         }
@@ -304,6 +312,22 @@ mod tests {
         assert!(hits.iter().all(|hit| hit.scope == "paper:p1"));
         assert_eq!(hits[0].title, "训练目标");
         assert!(recall(&store, &["paper:p1".into()], "完全不相关的问题", RECALL_LIMIT).unwrap().is_empty());
+    }
+
+    #[test]
+    fn scoped_recall_filters_dependencies_before_ranking_even_for_empty_queries() {
+        let store = store();
+        let scope = "notebook:n";
+        let a = vec!["a".into()];
+        let both = vec!["a".into(), "b".into()];
+        remember(&store, scope, "原文", "训练目标", &a).unwrap();
+        remember(&store, scope, "训练目标", "混合结论", &both).unwrap();
+        remember(&store, scope, "训练目标未知", "旧记录", &[]).unwrap();
+        for query in ["训练目标", ""] {
+            let hits = recall(&store, &scopes("c", Some("n"), &a), query, 1).unwrap();
+            assert_eq!(hits[0].title, "原文");
+        }
+        assert_eq!(recall(&store, &scopes("c", Some("n"), &both), "", 5).unwrap().len(), 2);
     }
 
     #[test]

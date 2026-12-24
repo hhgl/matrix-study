@@ -36,8 +36,16 @@ png = "0.18"
 flate2 = "1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
+[features]
+# Production builds embed the frontend and serve it over the custom protocol
+# instead of the dev server (http://localhost:1432).
+custom-protocol = ["tauri/custom-protocol"]
+
 [dev-dependencies]
 tempfile = "3"
 glob = "0.3"
 reqwest = { version = "0.12", features = ["blocking", "rustls-tls"], default-features = false }
 
+
+[profile.release]
+strip = true

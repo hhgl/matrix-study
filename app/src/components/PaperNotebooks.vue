@@ -108,6 +108,16 @@ function openNotebook(id: string) {
   selected.value = id;
 }
 
+/** Single click on a card enters the research assistant with its sources; an empty notebook still opens its detail. */
+function openCard(item: Notebook) {
+  const ids = sources.value.filter((source) => item.sources.includes(source.id)).map(({ id }) => id);
+  if (!ids.length) {
+    openNotebook(item.id);
+    return;
+  }
+  emit("research", ids, item.id);
+}
+
 function backToLibrary() {
   selected.value = "";
 }
@@ -302,14 +312,15 @@ function exportMarkdown() {
         </div>
       </div>
       <div v-if="visibleNotebooks.length" class="library-body" :class="libraryView">
-        <article v-for="item in visibleNotebooks" :key="item.id" class="notebook-card">
+        <article v-for="item in visibleNotebooks" :key="item.id" class="notebook-card" @click="openCard(item)">
           <div class="card-top">
             <span class="card-emoji" aria-hidden="true">{{ emojiFor(item) }}</span>
-            <div class="card-menu">
+            <div class="card-menu" @click.stop>
               <button type="button" :aria-label="`专题菜单 ${item.title}`" :aria-expanded="menuOpenId === item.id"
                 @click="toggleMenu(item.id)">⋯</button>
               <div v-if="menuOpenId === item.id" class="card-menu-pop">
                 <button type="button" @click="startRename(item)">重命名</button>
+                <button type="button" @click="openNotebook(item.id)">管理文献</button>
                 <button v-if="deletingId !== item.id" type="button" class="danger"
                   @click="requestDelete(item.id)">删除</button>
                 <button v-else type="button" class="danger confirm"
@@ -317,11 +328,11 @@ function exportMarkdown() {
               </div>
             </div>
           </div>
-          <button v-if="renamingId !== item.id" type="button" class="card-open" @click="openNotebook(item.id)">
+          <button v-if="renamingId !== item.id" type="button" class="card-open" @click.stop="openCard(item)">
             <strong>{{ item.title }}</strong>
             <p class="card-meta">{{ formatDate(item.updatedAt) }} · {{ item.sources.length }} 个来源</p>
           </button>
-          <form v-else class="card-open" @submit.prevent="commitRename">
+          <form v-else class="card-open" @submit.prevent="commitRename" @click.stop>
             <input :ref="setRenameInput" v-model="renameDraft" aria-label="专题名称"
               @blur="cancelRename" @keydown.esc.prevent="cancelRename" />
           </form>

@@ -205,6 +205,11 @@ function sentImageSrc(img: { mediaType: string; dataBase64?: string; assetUrl?: 
   return img.assetUrl ?? "";
 }
 
+/** Compact "12.3k" style number for the budget chip. */
+function formatTokens(n: number): string {
+  return n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n);
+}
+
 function openSentImage(img: { dataBase64?: string; path?: string; assetUrl?: string }) {
   if (!img.path) return; // in-session base64 thumbnails stay static
   lightbox.value = {
@@ -269,6 +274,13 @@ watch(followups, async () => {
         :data-stage="paperStage"
         data-role="paper-stage"
       >阶段{{ paperStage }}</span>
+      <span
+        v-if="chat.budget"
+        class="budget-chip"
+        data-role="budget"
+        :data-near="chat.budget.used > chat.budget.inputCap * 0.8"
+        :title="`本次请求约 ${chat.budget.used} tokens（上限 ${chat.budget.inputCap}，回答上限 ${chat.budget.outputCap}）。为本地估算，供参考。`"
+      >上下文 ~{{ formatTokens(chat.budget.used) }} / {{ formatTokens(chat.budget.inputCap) }}</span>
       <label
         v-if="!props.paper && !props.spec"
         class="ctx-toggle"
@@ -359,14 +371,16 @@ watch(followups, async () => {
           class="sent-images"
           data-role="sent-images"
         >
-          <img
-            v-for="(img, si) in m.images"
-            :key="si"
-            :src="sentImageSrc(img)"
-            :alt="`附件 ${si + 1}`"
-            :class="{ clickable: !!img.path }"
-            @click="openSentImage(img)"
-          />
+          <div v-for="(img, si) in m.images" :key="si" class="sent-image-item">
+            <img
+              :src="sentImageSrc(img)"
+              :alt="`附件 ${si + 1}`"
+              :class="{ clickable: !!img.path }"
+              @click="openSentImage(img)"
+            />
+            <button v-if="m.seq !== undefined" type="button" :disabled="chat.streaming"
+              @click="chat.referenceImage(m, si)">引用此图</button>
+          </div>
         </div>
         <div
           v-if="m.role === 'assistant' && m.citations?.length"
@@ -439,6 +453,10 @@ watch(followups, async () => {
       </div>
     </div>
 
+    <div v-if="chat.pendingReference" class="pending-images" role="status">
+      下条提问将附带所选历史截图
+      <button type="button" @click="chat.pendingReference = null">取消引用</button>
+    </div>
     <div
       v-if="chat.pendingImages.length"
       class="pending-images"
@@ -566,6 +584,18 @@ watch(followups, async () => {
   color: var(--muted);
 }
 .stage-chip[data-stage="3"] {
+  color: #8a6d1a;
+  border-color: #d8c37a;
+}
+.budget-chip {
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.budget-chip[data-near="true"] {
   color: #8a6d1a;
   border-color: #d8c37a;
 }

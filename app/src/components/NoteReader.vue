@@ -1,14 +1,49 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import type { StudioArtifactKind } from "../api";
 import { hideImageMarkers, renderMarkdown } from "../lib/renderMarkdown";
+import { extractHtmlDocument, isCompleteHtmlDocument, KIND_ICONS, KIND_LABELS, looksLikeHtmlDocument } from "../lib/studio";
+import FlashcardView from "./FlashcardView.vue";
+import MindMapView from "./MindMapView.vue";
+import QuizView from "./QuizView.vue";
 
-/// NotebookLM-style reading view for saved notes: the same markdown kernel
-/// as the chat (renderMarkdown), presented as a calm document with an
-/// auto-generated outline. Pure presentation — the parent owns the data.
-const props = defineProps<{ title: string; meta?: string; markdown: string }>();
-const emit = defineEmits<{ close: []; "open-topic": [] }>();
+/// NotebookLM-style reading view for saved notes and Studio artifacts: markdown
+/// goes through the shared chat kernel, while mind maps / flashcards / quizzes
+/// and generated HTML slide decks get dedicated viewers. Pure presentation —
+/// the parent owns the data.
+const props = withDefaults(
+  defineProps<{
+    title: string;
+    meta?: string;
+    markdown: string;
+    /** "markdown" for saved notes and reports; artifact kinds switch viewers. */
+    kind?: StudioArtifactKind | "markdown";
+    /** Whether the "打开专题" jump is meaningful (artifacts may have no notebook). */
+    showTopic?: boolean;
+    /** Whether the viewer should offer deleting the artifact. */
+    deletable?: boolean;
+    /** Render inside a pane (the Studio column) instead of as a modal overlay. */
+    inline?: boolean;
+    /** Expanded to cover the whole window (CSS fullscreen from the parent). */
+    fullscreen?: boolean;
+  }>(),
+  { kind: "markdown", showTopic: true, deletable: false, inline: false, fullscreen: false },
+);
+const emit = defineEmits<{ close: []; "open-topic": []; delete: []; "toggle-fullscreen": [] }>();
 
 const html = computed(() => renderMarkdown(hideImageMarkers(props.markdown)));
+const htmlMode = computed(() => props.kind === "html" || looksLikeHtmlDocument(props.markdown));
+const htmlDocument = computed(() => extractHtmlDocument(props.markdown));
+const isWide = computed(() => htmlMode.value || props.kind === "mindmap");
+const htmlIncomplete = computed(() => htmlMode.value && !isCompleteHtmlDocument(props.markdown));
+const kindIcon = computed(() => {
+  if (props.kind === "markdown") return "📝";
+  return KIND_ICONS[props.kind] ?? "📝";
+});
+const kindLabel = computed(() => {
+  if (props.kind === "markdown") return "笔记";
+  return KIND_LABELS[props.kind] ?? props.kind;
+});
 
 interface TocItem {
   text: string;
@@ -20,6 +55,7 @@ interface TocItem {
 const outline = computed<TocItem[]>(() => {
   const items: TocItem[] = [];
   let fenced = false;
+  if (props.kind !== "markdown" && props.kind !== "report") return items;
   for (const line of props.markdown.split(/\r?\n/)) {
     if (/^\s*(?:```|~~~)/.test(line)) {
       fenced = !fenced;
@@ -45,27 +81,50 @@ function onKey(event: KeyboardEvent): void {
   if (event.key === "Escape") emit("close");
 }
 
+function onBackdrop(): void {
+  if (!props.inline) emit("close");
+}
+
 onMounted(() => window.addEventListener("keydown", onKey));
 onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 </script>
 
 <template>
-  <div class="reader-overlay" data-role="note-reader" @click.self="emit('close')">
-    <section class="reader-panel" role="dialog" aria-modal="true" :aria-label="title">
+  <div :class="inline ? ['reader-inline', { 'reader-fullscreen': fullscreen }] : 'reader-overlay'" data-role="note-reader" @click.self="onBackdrop">
+    <section class="reader-panel" :class="{ 'reader-panel--wide': isWide, 'reader-panel--inline': inline }"
+      :role="inline ? 'region' : 'dialog'" :aria-modal="inline ? undefined : 'true'" :aria-label="title">
       <header class="reader-head">
         <div class="reader-head-text">
-          <h2>{{ title }}</h2>
+          <h2><span class="reader-kind-icon" data-role="reader-kind-icon" :title="kindLabel"
+            aria-hidden="true">{{ kindIcon }}</span>{{ title }}</h2>
           <p v-if="meta" class="reader-meta">{{ meta }}</p>
         </div>
         <div class="reader-head-actions">
-          <button type="button" data-action="open-topic" @click="emit('open-topic')">打开专题</button>
+          <button v-if="showTopic" type="button" data-action="open-topic" @click="emit('open-topic')">打开专题</button>
+          <button v-if="deletable" type="button" data-action="delete-artifact" @click="emit('delete')">删除</button>
+          <button v-if="inline" type="button" data-action="toggle-fullscreen"
+            @click="emit('toggle-fullscreen')">{{ fullscreen ? "退出全屏" : "全屏" }}</button>
           <button type="button" data-action="close-reader" @click="emit('close')">关闭</button>
         </div>
       </header>
       <div class="reader-content">
-        <div ref="bodyEl" class="reader-body">
+        <div ref="bodyEl" class="reader-body" :class="{ 'reader-body--html': htmlMode }">
+          <iframe
+            v-if="htmlMode && !htmlIncomplete"
+            class="artifact-frame"
+            data-role="artifact-frame"
+            :srcdoc="htmlDocument"
+            sandbox="allow-scripts"
+            title="HTML 演示文稿"
+          />
+          <p v-else-if="htmlMode" class="artifact-warning" data-role="html-warning">
+            这份 HTML 产出物不完整（生成时可能被截断），请删除后重新生成。
+          </p>
+          <MindMapView v-else-if="kind === 'mindmap'" :markdown="markdown" />
+          <FlashcardView v-else-if="kind === 'flashcards'" :markdown="markdown" />
+          <QuizView v-else-if="kind === 'quiz'" :markdown="markdown" />
           <!-- eslint-disable-next-line vue/no-v-html — trusted local markdown -->
-          <div v-html="html" />
+          <div v-else v-html="html" />
         </div>
         <aside v-if="outline.length >= 3" class="reader-toc" data-role="reader-toc" aria-label="目录">
           <p class="toc-title">目录</p>
@@ -89,6 +148,20 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
   justify-content: center;
   padding: 28px;
 }
+.reader-inline.reader-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 320;
+  background: var(--panel);
+}
+.reader-inline {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background: var(--panel);
+}
 .reader-panel {
   display: flex;
   flex-direction: column;
@@ -101,6 +174,20 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
   box-shadow: 0 24px 64px rgb(0 0 0 / 28%);
   overflow: hidden;
 }
+.reader-panel--wide { width: min(1180px, 97vw); }
+/* Inline mode (Studio 列内阅读): fill the pane, no card chrome, and it must
+   beat .reader-panel--wide since the iframe viewers are wide too. */
+.reader-panel.reader-panel--inline {
+  width: 100%;
+  max-height: none;
+  height: 100%;
+  flex: 1;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
 .reader-head {
   display: flex;
   align-items: flex-start;
@@ -110,7 +197,11 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
   background: var(--panel);
 }
 .reader-head-text { min-width: 0; flex: 1; }
+.reader-kind-icon { flex: none; font-size: 18px; line-height: 1.4; }
 .reader-head h2 {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
   margin: 0;
   font-size: 17px;
   line-height: 1.4;
@@ -119,6 +210,15 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 .reader-meta { margin: 4px 0 0; font-size: 12px; color: var(--fg-dim, var(--muted)); }
 .reader-head-actions { display: flex; gap: 8px; flex-shrink: 0; }
 .reader-content { display: flex; min-height: 0; flex: 1; }
+.reader-body--html { padding: 0; overflow: hidden; display: flex; }
+.artifact-warning { margin: 0; padding: 24px; color: var(--fg-dim); }
+.artifact-frame {
+  flex: 1;
+  width: 100%;
+  min-height: 70vh;
+  border: 0;
+  background: #fff;
+}
 .reader-body {
   flex: 1;
   min-width: 0;

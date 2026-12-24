@@ -10,9 +10,6 @@ use serde_json::Value;
 
 use crate::meter;
 
-/// Model window assumed for the agent. Conservative enough for every provider
-/// the app supports (most are ≥ 64K).
-pub(crate) const AGENT_CONTEXT_LIMIT: usize = 64_000;
 /// The newest rounds are kept verbatim when older rounds are folded.
 pub(crate) const KEEP_ROUNDS: usize = 2;
 /// Per tool result cap inside the folded transcript sent to the summariser.
@@ -62,6 +59,10 @@ pub(crate) fn estimate_tokens(chars: usize, ratio: f64) -> usize {
         meter::DEFAULT_CHARS_PER_TOKEN
     };
     (chars as f64 / ratio).ceil() as usize
+}
+
+pub(crate) fn fits_request(system: &str, messages: &[Value], tools: Option<&[Value]>, ratio: f64, input_cap: usize) -> bool {
+    estimate_tokens(request_chars(system, messages, tools), ratio) <= input_cap
 }
 
 /// Pairs of (assistant tool_use index, user tool_result index) in order.

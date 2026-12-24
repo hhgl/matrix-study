@@ -428,6 +428,16 @@ describe("DiscoverView", () => {
     expect(w.emitted("close")).toHaveLength(1);
   });
 
+  it("ignores Escape while hidden", async () => {
+    const w = mountView(false);
+    await flushPromises();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(w.emitted("close")).toBeUndefined();
+    await w.setProps({ visible: true });
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(w.emitted("close")).toHaveLength(1);
+  });
+
   it("searches B 站 courses, previews the parts and imports the series", async () => {
     const w = mount(DiscoverView, { props: { visible: true, source: "bilibili" }, attachTo: document.body });
     await flushPromises();

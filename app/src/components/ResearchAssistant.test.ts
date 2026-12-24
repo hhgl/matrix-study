@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import ResearchAssistant from "./ResearchAssistant.vue";
-import type { AgentStep, Course, PaperNotebook, ResearchConversation, ResearchProgress, ResearchRequest, SkillCatalog } from "../api";
+import type { AgentStep, Course, PaperNotebook, ResearchConversation, ResearchProgress, ResearchRequest, SkillCatalog, StudioArtifact } from "../api";
 
 const askMock = vi.fn();
 const cancelMock = vi.fn();
@@ -13,6 +13,12 @@ const listMindsMock = vi.fn();
 const deleteMindMock = vi.fn();
 const loadNotebooksMock = vi.fn();
 const saveNoteMock = vi.fn();
+const listArtifactsMock = vi.fn();
+const saveArtifactMock = vi.fn();
+const deleteArtifactMock = vi.fn();
+const renameArtifactMock = vi.fn();
+const exportArtifactMock = vi.fn();
+const openArtifactPageMock = vi.fn();
 
 const CATALOG: SkillCatalog = {
   skills: [
@@ -92,6 +98,12 @@ vi.mock("../api", async (importOriginal) => {
     getLlmConfig: vi.fn(() => new Promise(() => {})),
     listModels: vi.fn(() => Promise.resolve([])),
     saveResearchNote: (...a: unknown[]) => saveNoteMock(...a),
+    listStudioArtifacts: (...a: unknown[]) => listArtifactsMock(...a),
+    saveStudioArtifact: (...a: unknown[]) => saveArtifactMock(...a),
+    deleteStudioArtifact: (...a: unknown[]) => deleteArtifactMock(...a),
+    renameStudioArtifact: (...a: unknown[]) => renameArtifactMock(...a),
+    exportStudioArtifact: (...a: unknown[]) => exportArtifactMock(...a),
+    openStudioArtifactPage: (...a: unknown[]) => openArtifactPageMock(...a),
   };
 });
 
@@ -125,6 +137,16 @@ beforeEach(() => {
   deleteMindMock.mockReset().mockResolvedValue(true);
   loadNotebooksMock.mockReset().mockResolvedValue([]);
   saveNoteMock.mockReset().mockResolvedValue(undefined);
+  listArtifactsMock.mockReset().mockResolvedValue([]);
+  saveArtifactMock.mockReset().mockImplementation(async (artifact: Omit<StudioArtifact, "id" | "createdAt">) => ({
+    id: "artifact-1",
+    createdAt: Date.now(),
+    ...artifact,
+  }));
+  deleteArtifactMock.mockReset().mockResolvedValue(true);
+  renameArtifactMock.mockReset().mockImplementation(async (_id: string, title: string) => title);
+  exportArtifactMock.mockReset().mockResolvedValue("已导出 PDF 文档：/tmp/deck.pdf (10 bytes)");
+  openArtifactPageMock.mockReset().mockResolvedValue("/tmp/deck.html");
 });
 
 describe("ResearchAssistant skills", () => {
@@ -282,7 +304,7 @@ describe("ResearchAssistant skills", () => {
     w.unmount();
   });
 
-  it("continues the open library's thread when asking right after switching libraries", async () => {
+  it("continues the open knowledge base's thread after entering it from the library", async () => {
     const groupConversation: ResearchConversation = { ...CONVERSATION, id: "conv-grp2", groupId: "grp-2", title: "库二旧话题" };
     loadHistoryMock.mockResolvedValue([groupConversation, CONVERSATION]);
     const w = mountAssistant([
@@ -290,7 +312,10 @@ describe("ResearchAssistant skills", () => {
       { id: "grp-2", name: "库二", paperIds: ["paper-demo"] },
     ]);
     await flushPromises();
-    await w.get('[data-role="library-select"]').setValue("grp-2");
+    const assistant = w.getComponent(ResearchAssistant).vm as unknown as {
+      setSources: (ids: string[], topicId?: string) => void;
+    };
+    assistant.setSources(["paper-demo"], "grp-2");
     await flushPromises();
     await w.get("textarea").setValue("接着这个库聊");
     await w.get("form.composer").trigger("submit.prevent");
@@ -328,7 +353,7 @@ describe("ResearchAssistant skills", () => {
   it("scopes the chat through the NotebookLM-style source checklist", async () => {
     const w = mountAssistant([{ id: "g1", name: "RAN 论文组", paperIds: ["paper-demo"] }]);
     await flushPromises();
-    await w.get('[data-role="library-select"]').setValue("g1");
+    expect(w.find('[data-role="library-select"]').exists()).toBe(false);
     expect(w.findAll('[data-role="source-list"] input[type="checkbox"]')).toHaveLength(1);
     await w.find('[data-source-check="paper-demo"]').setValue(true);
     await w.get("textarea").setValue("这篇论文的方法？");
@@ -344,7 +369,7 @@ describe("ResearchAssistant skills", () => {
     w.unmount();
   });
 
-  it("scopes sources to the selected library only, never all papers", async () => {
+  it("scopes sources to the open library only, never all papers", async () => {
     const paperTwo: Course = { ...PAPER, id: "paper-two", title: "另一篇论文", path: "/papers/two", dataDir: "/papers/two/data" };
     const w = mountAssistant(
       [
@@ -354,12 +379,9 @@ describe("ResearchAssistant skills", () => {
       [PAPER, paperTwo],
     );
     await flushPromises();
-    const select = w.get('[data-role="library-select"]');
-    // no "全部文献" catch-all: research always works inside one open library
-    const values = select.findAll("option").map((o) => (o.element as HTMLOptionElement).value);
-    expect(values).not.toContain("");
-    // defaults to the first library instead of mixing everything
-    expect((select.element as HTMLSelectElement).value).toBe("g1");
+    // the knowledge base is fixed by the entry point: no in-page library picker
+    expect(w.find('[data-role="library-select"]').exists()).toBe(false);
+    expect(w.get('[data-role="library-name"]').text()).toBe("库 A");
     // the left checklist offers only the open library's documents
     // (composer-embedded picker was removed — sources come from the left list)
     expect(w.text()).toContain("Mistral 7B");
@@ -401,7 +423,7 @@ describe("ResearchAssistant skills", () => {
     };
     assistant.setSources(["paper-two"]);
     await flushPromises();
-    expect((w.get('[data-role="library-select"]').element as HTMLSelectElement).value).toBe("g2");
+    expect(w.get('[data-role="library-name"]').text()).toBe("库 B");
     // the owning library's checklist shows only its own document
     expect(w.find('[data-source-check="paper-two"]').exists()).toBe(true);
     expect(w.text()).toContain("另一篇论文");
@@ -431,15 +453,18 @@ describe("ResearchAssistant skills", () => {
     await flushPromises();
     // fill the scope from 甲库 (10 selected ≥ the old 8-cap)
     for (const { id } of many) await w.find(`[data-source-check="${id}"]`).setValue(true);
-    // switch to 乙库: foreign ids must leave the scope, nothing stays disabled
-    await w.get('[data-role="library-select"]').setValue("g2");
+    // 甲库 disappears from the library list: the page falls back to 乙库
+    // and foreign ids must leave the scope, nothing stays disabled
+    await w.setProps({ paperGroups: [{ id: "g2", name: "乙库", paperIds: ["x", "y"] }] });
     await flushPromises();
+    expect(w.get('[data-role="library-name"]').text()).toBe("乙库");
     const x = w.get('[data-source-check="x"]');
     expect((x.element as HTMLInputElement).disabled).toBe(false);
-    // the shared paper keeps its selection, 甲库-only ones are gone
+    // the shared paper is offered again and selectable, 甲库-only ones are gone
     expect((x.element as HTMLInputElement).checked).toBe(false);
     await w.find('[data-source-check="y"]').setValue(true);
     expect((w.get('[data-source-check="y"]').element as HTMLInputElement).checked).toBe(true);
+    expect(w.find('[data-source-check="a0"]').exists()).toBe(false);
     w.unmount();
   });
 
@@ -477,8 +502,10 @@ describe("ResearchAssistant skills", () => {
     expect(sent.mode).toBe("closeReading");
     const card = w.get('[data-role="studio-card"]');
     await card.trigger("click");
+    await w.get('[data-role="report-dialog"] [data-action="generate"]').trigger("click");
+    await flushPromises();
     const sent2 = askMock.mock.calls[1][0] as ResearchRequest;
-    expect(sent2.question).toContain("结构化研究报告");
+    expect(sent2.question).toContain("互动式报告");
     w.unmount();
   });
 
@@ -550,9 +577,7 @@ describe("ResearchAssistant skills", () => {
     loadHistoryMock.mockResolvedValue([inGroup, legacy, outside]);
     const w = mountAssistant([{ id: "g1", name: "RAN 论文组", paperIds: ["paper-demo"] }]);
     await flushPromises();
-    await w.get('[data-role="library-select"]').setValue("g1");
-    await flushPromises();
-    // Switching the library auto-opens THAT library's newest thread.
+    // Opening the library auto-opens THAT library's newest thread.
     expect((w.vm as unknown as { selected: string }).selected).toBe("conv-in");
     await w.get("textarea").setValue("这篇论文的方法？");
     await w.get("form.composer").trigger("submit.prevent");
@@ -672,4 +697,642 @@ describe("ResearchAssistant panel collapse", () => {
     expect(localStorage.getItem("research.studioPanel")).toBe("1");
     w2.unmount();
   });
+});
+
+describe("ResearchAssistant Studio artifacts", () => {
+  it("lists Studio artifacts and opens each kind in its own viewer", async () => {
+    const artifact: StudioArtifact = {
+      id: "art-1",
+      notebookId: "nb-1",
+      kind: "flashcards",
+      title: "注意力闪卡",
+      content: "正面：什么是滑动窗口注意力？\n背面：只在局部窗口内计算注意力。",
+      sourceIds: ["paper-demo"],
+      createdAt: 1,
+    };
+    listArtifactsMock.mockResolvedValue([artifact]);
+    loadNotebooksMock.mockResolvedValue([{ id: "nb-1", title: "专题 A", notes: [] }]);
+    const w = mountAssistant();
+    await flushPromises();
+    const item = w.get('[data-role="studio-artifact"]');
+    expect(item.text()).toContain("注意力闪卡");
+    expect(item.text()).toContain("1 个来源 · 专题 A");
+    const icon = item.get('[data-role="artifact-icon"]');
+    expect(icon.text()).toBe("🃏");
+    expect(icon.attributes("data-kind")).toBe("flashcards");
+    await item.get("button").trigger("click");
+    const reader = w.get('[data-role="note-reader"]');
+    expect(reader.find('[data-role="flashcards"]').exists()).toBe(true);
+    expect(reader.findAll('[data-role="flashcard"]').length).toBe(1);
+    expect(reader.find('[data-action="delete-artifact"]').exists()).toBe(true);
+    w.unmount();
+  });
+
+  it("opens a configuration dialog for the mind map card and generates on confirm", async () => {
+    loadHistoryMock.mockResolvedValue([CONVERSATION]);
+    askMock.mockImplementation(async (request: ResearchRequest) => {
+      const base = structuredClone(CONVERSATION);
+      base.turns = [{
+        ...base.turns[0],
+        id: request.requestId,
+        question: request.question,
+        text: "- 根节点\n  - 子节点",
+        suggestedQuestions: [],
+      }];
+      return base;
+    });
+    const w = mountAssistant();
+    await flushPromises();
+    await openConversation(w);
+    await w.findAll('[data-role="studio-card"]')[1].trigger("click");
+    expect(askMock).not.toHaveBeenCalled();
+    const dialog = w.get('[data-role="mindmap-dialog"]');
+    expect(dialog.text()).toContain("思维导图");
+    expect(dialog.get('[data-role="mindmap-sources"]').text()).toContain("1 个来源");
+    await dialog.get('[data-role="mindmap-language"]').setValue("en");
+    await dialog.get('[data-role="mindmap-topic"]').setValue("注意力机制");
+    expect((dialog.get('[data-role="mindmap-language"]').element as HTMLSelectElement).value).toBe("en");
+    await dialog.get('[data-action="generate"]').trigger("click");
+    await flushPromises();
+    expect(w.find('[data-role="mindmap-dialog"]').exists()).toBe(false);
+    const request = askMock.mock.calls[0][0] as ResearchRequest;
+    expect(request.question).toContain("注意力机制");
+    expect(request.question).toContain("英文");
+    expect(request.mode).toBe("closeReading");
+    expect(saveArtifactMock).toHaveBeenCalledTimes(1);
+    const payload = saveArtifactMock.mock.calls[0][0] as Omit<StudioArtifact, "id" | "createdAt">;
+    expect(payload.kind).toBe("mindmap");
+    expect(w.get('[data-role="note-reader"]').find('[data-role="mindmap"]').exists()).toBe(true);
+    w.unmount();
+  });
+
+  it("closes the mind map dialog without generating when cancelled", async () => {
+    loadHistoryMock.mockResolvedValue([CONVERSATION]);
+    const w = mountAssistant();
+    await flushPromises();
+    await openConversation(w);
+    await w.findAll('[data-role="studio-card"]')[1].trigger("click");
+    expect(w.find('[data-role="mindmap-dialog"]').exists()).toBe(true);
+    await w.get('[data-action="later"]').trigger("click");
+    expect(w.find('[data-role="mindmap-dialog"]').exists()).toBe(false);
+    expect(askMock).not.toHaveBeenCalled();
+    w.unmount();
+  });
+
+  it("opens the flashcards dialog and generates on confirm", async () => {
+    loadHistoryMock.mockResolvedValue([CONVERSATION]);
+    askMock.mockImplementation(async (request: ResearchRequest) => {
+      const base = structuredClone(CONVERSATION);
+      base.turns = [{
+        ...base.turns[0],
+        id: request.requestId,
+        question: request.question,
+        text: "正面：Q1 [S1]\n背面：A1",
+        suggestedQuestions: [],
+      }];
+      return base;
+    });
+    const w = mountAssistant();
+    await flushPromises();
+    await openConversation(w);
+    await w.findAll('[data-role="studio-card"]')[2].trigger("click");
+    expect(askMock).not.toHaveBeenCalled();
+    const dialog = w.get('[data-role="flashcard-dialog"]');
+    expect(dialog.text()).toContain("抽认卡");
+    expect(dialog.get('[data-role="flashcard-sources"]').text()).toContain("1 个来源");
+    await dialog.get('[data-role="flashcard-count"]').setValue("many");
+    await dialog.get('[data-role="flashcard-difficulty"]').setValue("hard");
+    await dialog.get('[data-role="flashcard-images"]').setValue("none");
+    await dialog.get('[data-role="flashcard-language"]').setValue("en");
+    await dialog.get('[data-role="flashcard-topic"]').setValue("注意力机制");
+    await dialog.get('[data-action="generate"]').trigger("click");
+    await flushPromises();
+    expect(w.find('[data-role="flashcard-dialog"]').exists()).toBe(false);
+    const request = askMock.mock.calls[0][0] as ResearchRequest;
+    expect(request.question).toContain("约 15 张");
+    expect(request.question).toContain("困难");
+    expect(request.question).toContain("不包含图片");
+    expect(request.question).toContain("英文");
+    expect(request.question).toContain("注意力机制");
+    expect(request.mode).toBe("closeReading");
+    expect(saveArtifactMock).toHaveBeenCalledTimes(1);
+    const payload = saveArtifactMock.mock.calls[0][0] as Omit<StudioArtifact, "id" | "createdAt">;
+    expect(payload.kind).toBe("flashcards");
+    expect(payload.content).not.toContain("[S1]");
+    expect(w.get('[data-role="note-reader"]').find('[data-role="flashcards"]').exists()).toBe(true);
+    w.unmount();
+  });
+
+  it("closes the flashcards dialog without generating when cancelled", async () => {
+    loadHistoryMock.mockResolvedValue([CONVERSATION]);
+    const w = mountAssistant();
+    await flushPromises();
+    await openConversation(w);
+    await w.findAll('[data-role="studio-card"]')[2].trigger("click");
+    expect(w.find('[data-role="flashcard-dialog"]').exists()).toBe(true);
+    await w.get('[data-action="later"]').trigger("click");
+    expect(w.find('[data-role="flashcard-dialog"]').exists()).toBe(false);
+    expect(askMock).not.toHaveBeenCalled();
+    w.unmount();
+  });
+
+  it("opens the quiz dialog and generates on confirm", async () => {
+    loadHistoryMock.mockResolvedValue([CONVERSATION]);
+    askMock.mockImplementation(async (request: ResearchRequest) => {
+      const base = structuredClone(CONVERSATION);
+      base.turns = [{
+        ...base.turns[0],
+        id: request.requestId,
+        question: request.question,
+        text: "1. 术语 ____ 指神经电路策略。\n题型：填空题\n答案：NCP\n解析：原文缩写。",
+        suggestedQuestions: [],
+      }];
+      return base;
+    });
+    const w = mountAssistant();
+    await flushPromises();
+    await openConversation(w);
+    await w.get('textarea[aria-label="研究问题"]').setValue("保留此研究草稿");
+    await w.findAll('[data-role="studio-card"]')[3].trigger("click");
+    expect(askMock).not.toHaveBeenCalled();
+    const dialog = w.get('[data-role="quiz-dialog"]');
+    expect(dialog.text()).toContain("测验");
+    expect(dialog.get('[data-role="quiz-sources"]').text()).toContain("1 个来源");
+    await dialog.findAll('[data-role="quiz-type-option"]')[1].trigger("click");
+    await dialog.findAll('[data-role="quiz-type-option"]')[2].trigger("click");
+    await dialog.get('[data-role="quiz-count"]').setValue("many");
+    await dialog.get('[data-role="quiz-difficulty"]').setValue("hard");
+    await dialog.get('[data-role="quiz-topic"]').setValue("RAN 架构");
+    await dialog.get('[data-action="generate"]').trigger("click");
+    await flushPromises();
+    expect(w.find('[data-role="quiz-dialog"]').exists()).toBe(false);
+    const request = askMock.mock.calls[0][0] as ResearchRequest;
+    expect(request.question).toContain("约 12–15 题");
+    expect(request.question).toContain("困难");
+    expect(request.question).toContain("只出以下题型：单选题、填空题");
+    expect(request.question).toContain("主题：RAN 架构");
+    expect(request.mode).toBe("claimCheck");
+    expect(request).toMatchObject({ studio: true });
+    expect(w.findAll('article > .question').map(node => node.text())).not.toContain(request.question);
+    expect(w.findAll('article > .question').map(node => node.text())).toContain(CONVERSATION.turns[0].question);
+    expect((w.get('textarea[aria-label="研究问题"]').element as HTMLTextAreaElement).value).toBe("保留此研究草稿");
+    expect(saveArtifactMock).toHaveBeenCalledTimes(1);
+    const payload = saveArtifactMock.mock.calls[0][0] as Omit<StudioArtifact, "id" | "createdAt">;
+    expect(payload.kind).toBe("quiz");
+    expect(w.get('[data-role="note-reader"]').find('[data-role="quiz"]').exists()).toBe(true);
+    w.unmount();
+  });
+
+  it("closes the quiz dialog without generating when cancelled", async () => {
+    loadHistoryMock.mockResolvedValue([CONVERSATION]);
+    const w = mountAssistant();
+    await flushPromises();
+    await openConversation(w);
+    await w.findAll('[data-role="studio-card"]')[3].trigger("click");
+    expect(w.find('[data-role="quiz-dialog"]').exists()).toBe(true);
+    await w.get('[data-action="later"]').trigger("click");
+    expect(w.find('[data-role="quiz-dialog"]').exists()).toBe(false);
+    expect(askMock).not.toHaveBeenCalled();
+    w.unmount();
+  });
+
+  it("opens the presentation dialog and saves the deck from the prompt", async () => {
+    loadHistoryMock.mockResolvedValue([CONVERSATION]);
+    askMock.mockImplementation(async (request: ResearchRequest) => {
+      const base = structuredClone(CONVERSATION);
+      base.turns = [{
+        ...base.turns[0],
+        id: request.requestId,
+        question: request.question,
+        text: "<!DOCTYPE html><html><head><title>幻灯片</title></head><body>ok</body></html>",
+        suggestedQuestions: [],
+      }];
+      return base;
+    });
+    const w = mountAssistant();
+    await flushPromises();
+    await openConversation(w);
+    await w.findAll('[data-role="studio-card"]')[4].trigger("click");
+    expect(askMock).not.toHaveBeenCalled();
+    const dialog = w.get('[data-role="deck-dialog"]');
+    expect(dialog.text()).toContain("自定义演示文稿");
+    expect(dialog.get('[data-role="deck-sources"]').text()).toContain("1 个来源");
+    await dialog.findAll('[data-role="deck-format"]')[1].trigger("click");
+    await dialog.get('[data-role="deck-duration"]').setValue("medium");
+    await dialog.get('[data-role="deck-description"]').setValue("面向新手");
+    await dialog.get('[data-action="generate"]').trigger("click");
+    await flushPromises();
+    expect(w.find('[data-role="deck-dialog"]').exists()).toBe(false);
+    const request = askMock.mock.calls[0][0] as ResearchRequest;
+    expect(request.question).toContain("演示用幻灯片");
+    expect(request.question).toContain("约 10 分钟");
+    expect(request.question).toContain("面向新手");
+    expect(saveArtifactMock).toHaveBeenCalledTimes(1);
+    expect((saveArtifactMock.mock.calls[0][0] as Omit<StudioArtifact, "id" | "createdAt">).kind).toBe("html");
+    w.unmount();
+  });
+
+  it("checks the outline first when requested, then generates from it", async () => {
+    loadHistoryMock.mockResolvedValue([CONVERSATION]);
+    let call = 0;
+    askMock.mockImplementation(async (request: ResearchRequest) => {
+      call += 1;
+      const base = structuredClone(CONVERSATION);
+      base.turns = [{
+        ...base.turns[0],
+        id: request.requestId,
+        question: request.question,
+        text: call === 1
+          ? "- 第 1 页：封面\n- 第 2 页：方法"
+          : "<!DOCTYPE html><html><body>ok</body></html>",
+        suggestedQuestions: [],
+      }];
+      return base;
+    });
+    const w = mountAssistant();
+    await flushPromises();
+    await openConversation(w);
+    await w.findAll('[data-role="studio-card"]')[4].trigger("click");
+    await w.get('[data-role="deck-outline-toggle"]').trigger("click");
+    await w.get('[data-action="generate"]').trigger("click");
+    await flushPromises();
+    expect(saveArtifactMock).not.toHaveBeenCalled();
+    const first = askMock.mock.calls[0][0] as ResearchRequest;
+    expect(first.question).toContain("幻灯片大纲");
+    expect(first.question).toContain("不要生成 HTML");
+    const outlineDialog = w.get('[data-role="deck-outline-dialog"]');
+    const textarea = outlineDialog.get('[data-role="deck-outline-text"]');
+    expect((textarea.element as HTMLTextAreaElement).value).toContain("- 第 1 页：封面");
+    await textarea.setValue("- 第 1 页：封面（已修改）\n- 第 2 页：方法");
+    await outlineDialog.get('[data-action="generate"]').trigger("click");
+    await flushPromises();
+    expect(w.find('[data-role="deck-outline-dialog"]').exists()).toBe(false);
+    const second = askMock.mock.calls[1][0] as ResearchRequest;
+    expect(second.question).toContain("请严格依据以下幻灯片大纲生成");
+    expect(second.question).toContain("- 第 1 页：封面（已修改）");
+    expect(saveArtifactMock).toHaveBeenCalledTimes(1);
+    w.unmount();
+  });
+
+  it("saves a Studio card's answer as an artifact and opens it", async () => {
+    loadHistoryMock.mockResolvedValue([CONVERSATION]);
+    askMock.mockImplementation(async (request: ResearchRequest) => {
+      const base = structuredClone(CONVERSATION);
+      base.turns = [{
+        ...base.turns[0],
+        id: request.requestId,
+        question: request.question,
+        text: "## 研究报告\n\n这是结论 [S1]。",
+        suggestedQuestions: [],
+      }];
+      return base;
+    });
+    const w = mountAssistant();
+    await flushPromises();
+    await openConversation(w);
+    await w.get('[data-role="studio-card"]').trigger("click");
+    const dialog = w.get('[data-role="report-dialog"]');
+    expect(dialog.text()).toContain("创建报告");
+    await dialog.find('[data-value="document"]').trigger("click");
+    await dialog.get('[data-action="generate"]').trigger("click");
+    await flushPromises();
+    expect(saveArtifactMock).toHaveBeenCalledTimes(1);
+    const payload = saveArtifactMock.mock.calls[0][0] as Omit<StudioArtifact, "id" | "createdAt">;
+    expect(payload.kind).toBe("report");
+    expect(payload.title).toBe("研究报告");
+    expect(payload.content).toContain("## 研究报告");
+    expect(payload.content).not.toContain("[S1]");
+    const reader = w.get('[data-role="note-reader"]');
+    expect(reader.find(".reader-body").html()).toContain("这是结论");
+    w.unmount();
+  });
+
+  it("opens the report dialog and generates an interactive HTML report with the edited template", async () => {
+    loadHistoryMock.mockResolvedValue([CONVERSATION]);
+    askMock.mockImplementation(async (request: ResearchRequest) => {
+      const base = structuredClone(CONVERSATION);
+      base.turns = [{
+        ...base.turns[0],
+        id: request.requestId,
+        question: request.question,
+        text: "<!DOCTYPE html><html><head><title>学习概览</title></head><body>交互内容</body></html>",
+        suggestedQuestions: [],
+      }];
+      return base;
+    });
+    const w = mountAssistant();
+    await flushPromises();
+    await openConversation(w);
+    await w.get('[data-role="studio-card"]').trigger("click");
+    expect(askMock).not.toHaveBeenCalled();
+    const dialog = w.get('[data-role="report-dialog"]');
+    expect(dialog.findAll('[data-role="report-format"]').length).toBe(2);
+    expect(dialog.findAll('[data-role="report-format"]')[0].classes()).toContain("selected");
+    await dialog.get('[data-action="edit-template"]').trigger("click");
+    await dialog.get('[data-role="report-template-name"]').setValue("专题速览");
+    await dialog.get('[data-role="report-template-description"]').setValue("只看核心结论");
+    await dialog.get('[data-action="save-template"]').trigger("click");
+    await dialog.get('[data-action="generate"]').trigger("click");
+    await flushPromises();
+    expect(w.find('[data-role="report-dialog"]').exists()).toBe(false);
+    const request = askMock.mock.calls[0][0] as ResearchRequest;
+    expect(request.question).toContain("HTML 互动式报告");
+    expect(request.question).toContain("专题速览——只看核心结论");
+    expect(saveArtifactMock).toHaveBeenCalledTimes(1);
+    const payload = saveArtifactMock.mock.calls[0][0] as Omit<StudioArtifact, "id" | "createdAt">;
+    expect(payload.kind).toBe("report");
+    expect(payload.title).toBe("学习概览");
+    expect(w.get('[data-role="note-reader"]').find('[data-role="artifact-frame"]').exists()).toBe(true);
+    w.unmount();
+  });
+
+  it("closes the report dialog without generating when cancelled", async () => {
+    loadHistoryMock.mockResolvedValue([CONVERSATION]);
+    const w = mountAssistant();
+    await flushPromises();
+    await openConversation(w);
+    await w.get('[data-role="studio-card"]').trigger("click");
+    expect(w.find('[data-role="report-dialog"]').exists()).toBe(true);
+    await w.get('[data-role="report-dialog"] [data-action="later"]').trigger("click");
+    expect(w.find('[data-role="report-dialog"]').exists()).toBe(false);
+    expect(askMock).not.toHaveBeenCalled();
+    w.unmount();
+  });
+
+  it("turns an HTML answer into a slim launcher instead of raw markup", async () => {
+    loadHistoryMock.mockResolvedValue([{
+      ...CONVERSATION,
+      turns: [{
+        ...CONVERSATION.turns[0],
+        id: "html-turn",
+        question: "生成 HTML",
+        text: "<!DOCTYPE html><html><head><title>图谱</title></head><body>ok</body></html>",
+      }],
+    }]);
+    const w = mountAssistant();
+    await flushPromises();
+    await openConversation(w);
+    expect(w.find(".answer").text()).not.toContain("<!DOCTYPE html>");
+    const link = w.get('[data-role="artifact-link"]');
+    expect(link.text()).toContain("图谱");
+    await link.trigger("click");
+    const reader = w.get('[data-role="note-reader"]');
+    expect(reader.find('[data-role="artifact-frame"]').attributes("srcdoc")).toContain("<!DOCTYPE html>");
+    w.unmount();
+  });
+
+  it("reveals the Studio column when a chat launcher opens a reader", async () => {
+    loadHistoryMock.mockResolvedValue([{
+      ...CONVERSATION,
+      turns: [{
+        ...CONVERSATION.turns[0],
+        id: "html-turn",
+        question: "生成演示文稿",
+        text: "<!DOCTYPE html><html><head><title>图谱</title></head><body>ok</body></html>",
+      }],
+    }]);
+    const w = mountAssistant();
+    await flushPromises();
+    await openConversation(w);
+    await w.get('[data-role="studio-toggle"]').trigger("click");
+    expect(w.find('[data-role="studio"]').exists()).toBe(false);
+    await w.get('[data-role="artifact-link"]').trigger("click");
+    expect(w.find('[data-role="studio"]').exists()).toBe(true);
+    expect(w.find('[data-role="studio"] [data-role="note-reader"]').exists()).toBe(true);
+    w.unmount();
+  });
+
+  it("lets the Studio reading pane be resized by dragging its edge", async () => {
+    const artifact: StudioArtifact = {
+      id: "art-drag",
+      notebookId: "",
+      kind: "report",
+      title: "拖拽测试",
+      content: "## 结论\n\n正文",
+      sourceIds: [],
+      createdAt: 1,
+    };
+    listArtifactsMock.mockResolvedValue([artifact]);
+    const w = mountAssistant();
+    await flushPromises();
+    await w.get('[data-role="studio-artifact"] button').trigger("click");
+    expect(w.find('[data-role="studio-resizer"]').exists()).toBe(true);
+    const resizer = w.get('[data-role="studio-resizer"]');
+    await resizer.trigger("pointerdown", { clientX: 1000, clientY: 100, button: 0 });
+    window.dispatchEvent(new MouseEvent("pointermove", { clientX: 900, bubbles: true }));
+    await flushPromises();
+    expect(w.get("main").attributes("style")).toContain("520px");
+    expect(w.get("main").classes()).toContain("studio-resizing");
+    window.dispatchEvent(new MouseEvent("pointerup", { clientX: 900, bubbles: true }));
+    await flushPromises();
+    expect(w.get("main").classes()).not.toContain("studio-resizing");
+    expect(document.body.style.cursor).toBe("");
+    w.unmount();
+  });
+
+  it("toggles fullscreen for the inline Studio reader", async () => {
+    const artifact: StudioArtifact = {
+      id: "art-full",
+      notebookId: "",
+      kind: "html",
+      title: "幻灯片",
+      content: "<!DOCTYPE html><html><body>ok</body></html>",
+      sourceIds: [],
+      createdAt: 1,
+    };
+    listArtifactsMock.mockResolvedValue([artifact]);
+    const w = mountAssistant();
+    await flushPromises();
+    await w.get('[data-role="studio-artifact"] button').trigger("click");
+    await w.get('[data-action="toggle-fullscreen"]').trigger("click");
+    expect(w.get(".reader-inline").classes()).toContain("reader-fullscreen");
+    expect(w.find('[data-role="studio-resizer"]').exists()).toBe(false);
+    await w.get('[data-action="toggle-fullscreen"]').trigger("click");
+    expect(w.get(".reader-inline").classes()).not.toContain("reader-fullscreen");
+    expect(w.find('[data-role="studio-resizer"]').exists()).toBe(true);
+    w.unmount();
+  });
+
+  it("opens an artifact inside the Studio column instead of a modal overlay", async () => {
+    const artifact: StudioArtifact = {
+      id: "art-inline",
+      notebookId: "nb-1",
+      kind: "report",
+      title: "结构化报告",
+      content: "## 结论\n\n正文",
+      sourceIds: ["a"],
+      createdAt: 1,
+    };
+    listArtifactsMock.mockResolvedValue([artifact]);
+    loadNotebooksMock.mockResolvedValue([{ id: "nb-1", title: "专题 A", notes: [] }]);
+    const w = mountAssistant();
+    await flushPromises();
+    await w.get('[data-role="studio-artifact"] button').trigger("click");
+    const studio = w.get('[data-role="studio"]');
+    expect(studio.find('[data-role="note-reader"]').exists()).toBe(true);
+    expect(studio.find(".reader-inline").exists()).toBe(true);
+    expect(w.find(".reader-overlay").exists()).toBe(false);
+    expect(w.get("main").classes()).toContain("studio-reading");
+    expect(studio.text()).not.toContain("演示文稿");
+    w.unmount();
+  });
+
+  it("deletes an artifact from the Studio list", async () => {
+    const artifact: StudioArtifact = {
+      id: "art-9",
+      notebookId: "",
+      kind: "html",
+      title: "交互网页",
+      content: "<!DOCTYPE html><html><body>hi</body></html>",
+      sourceIds: [],
+      createdAt: 1,
+    };
+    listArtifactsMock.mockResolvedValue([artifact]);
+    const w = mountAssistant();
+    await flushPromises();
+    await w.get('[data-role="studio-artifact"] [data-action="artifact-menu"]').trigger("click");
+    await w.get('[data-role="studio-artifact"] [data-action="delete-artifact"]').trigger("click");
+    await flushPromises();
+    expect(deleteArtifactMock).toHaveBeenCalledWith("art-9");
+    expect(w.find('[data-role="studio-artifact"]').exists()).toBe(false);
+    w.unmount();
+  });
+  it("opens a presentation context menu with slideshow, export, info and tab actions", async () => {
+    const artifact: StudioArtifact = {
+      id: "art-deck",
+      notebookId: "",
+      kind: "html",
+      title: "结构化图谱",
+      content: '<!DOCTYPE html><html><body><section class="slide"><h1>封面</h1></section></body></html>',
+      sourceIds: ["paper-demo"],
+      createdAt: 1,
+    };
+    listArtifactsMock.mockResolvedValue([artifact]);
+    const w = mountAssistant();
+    await flushPromises();
+    const item = w.get('[data-role="studio-artifact"]');
+    await item.get('[data-action="artifact-menu"]').trigger("click");
+    const menu = item.get('[data-role="artifact-menu"]');
+    for (const action of ["start-slideshow", "rename-artifact", "export-pdf", "export-pptx", "artifact-info", "open-artifact-tab", "delete-artifact"]) {
+      expect(menu.find(`[data-action="${action}"]`).exists(), action).toBe(true);
+    }
+    expect(menu.text()).not.toContain("分享");
+    expect(menu.text()).not.toContain("修改");
+    await item.get('[data-action="artifact-menu"]').trigger("click");
+    expect(item.find('[data-role="artifact-menu"]').exists()).toBe(false);
+
+    await item.get('[data-action="artifact-menu"]').trigger("click");
+    await item.get('[data-action="export-pdf"]').trigger("click");
+    await flushPromises();
+    expect(exportArtifactMock).toHaveBeenCalledWith("art-deck", "pdf");
+    expect(w.get('[data-role="artifact-notice"]').text()).toContain("已导出 PDF");
+
+    await item.get('[data-action="artifact-menu"]').trigger("click");
+    await item.get('[data-action="export-pptx"]').trigger("click");
+    await flushPromises();
+    expect(exportArtifactMock).toHaveBeenCalledWith("art-deck", "pptx");
+
+    await item.get('[data-action="artifact-menu"]').trigger("click");
+    await item.get('[data-action="open-artifact-tab"]').trigger("click");
+    await flushPromises();
+    expect(openArtifactPageMock).toHaveBeenCalledWith("art-deck");
+
+    await item.get('[data-action="artifact-menu"]').trigger("click");
+    await item.get('[data-action="artifact-info"]').trigger("click");
+    const info = w.get('[data-role="artifact-info"]');
+    expect(info.get('[data-role="artifact-prompt"]').text()).toContain("没有记录提示词");
+    expect(info.get('[data-role="artifact-sources"]').text()).toContain("Mistral 7B");
+    await info.get('[data-action="close-info"]').trigger("click");
+    expect(w.find('[data-role="artifact-info"]').exists()).toBe(false);
+    w.unmount();
+  });
+
+  it("keeps presentation-only actions hidden for non-HTML artifacts", async () => {
+    const artifact: StudioArtifact = {
+      id: "art-report",
+      notebookId: "",
+      kind: "report",
+      title: "研究报告",
+      content: "## 结论\n\n正文",
+      sourceIds: [],
+      prompt: "写一份研究报告",
+      createdAt: 1,
+    };
+    listArtifactsMock.mockResolvedValue([artifact]);
+    const w = mountAssistant();
+    await flushPromises();
+    const item = w.get('[data-role="studio-artifact"]');
+    await item.get('[data-action="artifact-menu"]').trigger("click");
+    const menu = item.get('[data-role="artifact-menu"]');
+    for (const action of ["start-slideshow", "export-pdf", "export-pptx", "open-artifact-tab"]) {
+      expect(menu.find(`[data-action="${action}"]`).exists(), action).toBe(false);
+    }
+    expect(menu.find('[data-action="rename-artifact"]').exists()).toBe(true);
+    expect(menu.find('[data-action="artifact-info"]').exists()).toBe(true);
+    expect(menu.find('[data-action="delete-artifact"]').exists()).toBe(true);
+    await item.get('[data-action="artifact-info"]').trigger("click");
+    expect(w.get('[data-role="artifact-info"] [data-role="artifact-prompt"]').text()).toContain("写一份研究报告");
+    w.unmount();
+  });
+
+  it("renames an artifact inline and starts the slideshow in fullscreen", async () => {
+    const artifact: StudioArtifact = {
+      id: "art-deck",
+      notebookId: "",
+      kind: "html",
+      title: "旧标题",
+      content: '<!DOCTYPE html><html><body><section class="slide"><h1>封面</h1></section></body></html>',
+      sourceIds: [],
+      createdAt: 1,
+    };
+    listArtifactsMock.mockResolvedValue([artifact]);
+    const w = mountAssistant();
+    await flushPromises();
+    const item = w.get('[data-role="studio-artifact"]');
+    await item.get('[data-action="artifact-menu"]').trigger("click");
+    await item.get('[data-action="rename-artifact"]').trigger("click");
+    const form = item.get('[data-role="artifact-rename"]');
+    await form.get('[data-role="rename-input"]').setValue("新标题");
+    await form.trigger("submit.prevent");
+    await flushPromises();
+    expect(renameArtifactMock).toHaveBeenCalledWith("art-deck", "新标题");
+    expect(w.get('[data-role="studio-artifact"]').text()).toContain("新标题");
+    expect(w.find('[data-role="artifact-rename"]').exists()).toBe(false);
+
+    await w.get('[data-role="studio-artifact"] [data-action="artifact-menu"]').trigger("click");
+    await w.get('[data-role="studio-artifact"] [data-action="start-slideshow"]').trigger("click");
+    expect(w.get(".reader-inline").classes()).toContain("reader-fullscreen");
+    expect(w.get('[data-role="note-reader"]').find('[data-role="artifact-frame"]').exists()).toBe(true);
+    w.unmount();
+  });
+
+  it("cancels an inline rename with Escape and ignores cancelled exports", async () => {
+    const artifact: StudioArtifact = {
+      id: "art-deck",
+      notebookId: "",
+      kind: "html",
+      title: "旧标题",
+      content: "<!DOCTYPE html><html><body>ok</body></html>",
+      sourceIds: [],
+      createdAt: 1,
+    };
+    listArtifactsMock.mockResolvedValue([artifact]);
+    exportArtifactMock.mockRejectedValueOnce("已取消保存");
+    const w = mountAssistant();
+    await flushPromises();
+    const item = w.get('[data-role="studio-artifact"]');
+    await item.get('[data-action="artifact-menu"]').trigger("click");
+    await item.get('[data-action="rename-artifact"]').trigger("click");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await flushPromises();
+    expect(w.find('[data-role="artifact-rename"]').exists()).toBe(false);
+    expect(renameArtifactMock).not.toHaveBeenCalled();
+
+    await item.get('[data-action="artifact-menu"]').trigger("click");
+    await item.get('[data-action="export-pdf"]').trigger("click");
+    await flushPromises();
+    expect(w.find('[role="alert"]').exists()).toBe(false);
+    w.unmount();
+  });
+
 });

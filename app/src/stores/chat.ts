@@ -24,11 +24,13 @@ export interface ChatAttachment {
   dataBase64?: string;
   path?: string;
   assetUrl?: string;
+  storedIndex?: number;
 }
 
 export interface ChatMessage {
   role: "user" | "assistant";
   text: string;
+  seq?: number;
   /** True when the model hit its output-token limit mid-answer. */
   truncated?: boolean;
   /** Course passages quoted for this answer (rendered as jump chips). */
@@ -37,9 +39,18 @@ export interface ChatMessage {
   images?: ChatAttachment[];
 }
 
+/** Last turn's local budget estimate, announced by the backend per attempt. */
+export interface TurnBudget {
+  used: number;
+  inputCap: number;
+  outputCap: number;
+}
+
 interface PlaybackSnapshot {
   episodeId: string;
   currentTime: number;
+  /** 当前论文阅读页（>0 时随问携带） */
+  pdfPage?: number;
 }
 
 /** Backend surface the store needs. In production this wraps the api module;
@@ -71,6 +82,9 @@ interface State {
   draft: string;
   /** Images captured from PDF box-select, attached to the next send(). */
   pendingImages: ChatImage[];
+  pendingReference: ChatRequest["attachmentRef"] | null;
+  /** Approximate usage of the most recent request, for the header chip. */
+  budget: TurnBudget | null;
   backend: ChatBackend;
   /** Returns the current playback position, supplied by App.vue. */
   playback: () => PlaybackSnapshot;
@@ -104,6 +118,8 @@ export const useChatStore = defineStore("chat", {
     autoContext: true,
     draft: "",
     pendingImages: [],
+    pendingReference: null,
+    budget: null,
     backend: defaultBackend(),
     playback: () => ({ episodeId: "", currentTime: 0 }),
     unlisten: null,
@@ -135,6 +151,11 @@ export const useChatStore = defineStore("chat", {
     clearPendingImages() {
       this.pendingImages = [];
     },
+    referenceImage(message: ChatMessage, index: number) {
+      const image = message.images?.[index];
+      if (this.streaming || !this.sessionId || message.seq === undefined || !image || !this.messages.includes(message)) return;
+      this.pendingReference = { seq: message.seq, index: image.storedIndex ?? index };
+    },
     /** Subscribes to streaming events. Idempotent; safe to call on mount. */
     async connect() {
       if (this.unlisten) return;
@@ -151,15 +172,16 @@ export const useChatStore = defineStore("chat", {
           .filter((m) => m.role === "user" || m.role === "assistant")
           .map((m) => {
             const images = (m.images ?? [])
-              .filter((img) => img.path || img.assetUrl)
-              .map((img) => ({
+              .map((img, storedIndex) => ({
+                storedIndex,
                 mediaType: img.mediaType,
                 path: img.path ?? undefined,
                 assetUrl: img.assetUrl ?? undefined,
-              }));
+              })).filter((img) => img.path || img.assetUrl);
             return {
               role: m.role,
               text: m.content,
+              seq: m.seq,
               images: images.length ? images : undefined,
             };
           });
@@ -171,6 +193,10 @@ export const useChatStore = defineStore("chat", {
     handleEvent(event: ChatEvent) {
       if (event.type === "sessionStarted") {
         this.sessionId = event.sessionId;
+        const user = this.messages[this.messages.length - 2];
+        if (this.streaming && user?.role === "user" && event.userSeq !== undefined) user.seq = event.userSeq;
+      } else if (event.type === "budget") {
+        this.budget = { used: event.used, inputCap: event.inputCap, outputCap: event.outputCap };
       } else if (event.type === "citations") {
         const last = this.messages[this.messages.length - 1];
         if (last && last.role === "assistant") last.citations = event.citations;
@@ -211,6 +237,9 @@ export const useChatStore = defineStore("chat", {
       // Snapshot and clear pending images so the same attachment isn't reused;
       // the snapshot rides on the local user bubble and the backend request.
       const images = this.pendingImages.slice();
+      const attachmentRef = this.pendingReference;
+      const sessionId = this.sessionId;
+      this.pendingReference = null;
       this.pendingImages = [];
 
       // Show the user's turn and an empty assistant bubble immediately so the
@@ -225,9 +254,16 @@ export const useChatStore = defineStore("chat", {
 
       // Resolve transcript context around the playhead, if enabled/available.
       let transcriptContext: string | null = null;
-      const { episodeId, currentTime } = this.playback();
+      let playback: { episodeId: string; positionSec: number } | null = null;
+      let paper: { page: number } | null = null;
+      const { episodeId, currentTime, pdfPage } = this.playback();
+      // 论文课程（无集数在播）：阅读页随问携带，供阅读头与页偏置检索。
+      if (!episodeId && pdfPage && pdfPage > 0) {
+        paper = { page: pdfPage };
+      }
       if (this.autoContext && episodeId) {
         try {
+          playback = { episodeId, positionSec: currentTime };
           transcriptContext = await this.backend.getTranscriptWindow(
             episodeId,
             currentTime,
@@ -245,9 +281,12 @@ export const useChatStore = defineStore("chat", {
       try {
         await this.backend.chat({
           question: q,
-          sessionId: this.sessionId,
+          sessionId,
           transcriptContext,
+          playback,
+          paper,
           images,
+          ...(attachmentRef ? { attachmentRef } : {}),
         });
       } catch (e) {
         this.error = e instanceof Error ? e.message : String(e);
@@ -257,6 +296,8 @@ export const useChatStore = defineStore("chat", {
     clear() {
       this.messages = [];
       this.sessionId = null;
+      this.pendingReference = null;
+      this.budget = null;
       this.error = "";
       // Forgetting the flag lets the next course restore its own last session.
       this.restored = false;

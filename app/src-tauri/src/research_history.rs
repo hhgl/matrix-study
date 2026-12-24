@@ -150,6 +150,9 @@ pub(crate) struct ResearchRequest {
     pub(crate) skill: Option<String>,
     #[serde(default = "default_agent")]
     pub(crate) agent: bool,
+    /// Generate a Studio artifact without appending to the research thread.
+    #[serde(default)]
+    pub(crate) studio: bool,
     /// Library (paper group) the conversation belongs to; empty = all documents.
     #[serde(default)]
     pub(crate) group_id: Option<String>,
@@ -160,7 +163,7 @@ fn default_agent() -> bool {
 }
 
 const RECENT_TURNS: usize = 4;
-const RESEARCH_SUMMARY_SYSTEM: &str = "你在压缩研究助手的早期对话。请把下面这段论文研读问答压缩成中文摘要，保留关键事实、结论、[S#] 引用编号与尚未解决的问题；摘要控制在 1200 字以内，只输出摘要正文。";
+const RESEARCH_SUMMARY_SYSTEM: &str = "你在压缩研究助手的早期对话。请把下面这段论文研读问答压缩成中文摘要，保留关键事实、结论、明确的原文来源 ID 和位置与尚未解决的问题；不要输出临时 [S数字] 编号；摘要控制在 1200 字以内，只输出摘要正文。";
 
 fn save(conn: &mut Connection, conversation: &Conversation) -> Result<(), String> {
     let payload = serde_json::to_string(conversation).map_err(storage_error)?;
@@ -174,23 +177,198 @@ fn save(conn: &mut Connection, conversation: &Conversation) -> Result<(), String
     Ok(())
 }
 
-/// Fold turns outside the recent window into the conversation summary.
-async fn compact_history(state: &AppState, conversation: &mut Conversation) -> Result<bool, String> {
-    let total = conversation.turns.len();
-    let recent_start = total.saturating_sub(RECENT_TURNS);
-    if conversation.summary_upto >= recent_start || conversation.summary_upto >= total {
-        return Ok(false);
+/// Row stamp (updated_at) of a stored conversation, for optimistic CAS.
+fn conversation_stamp(conn: &Connection, id: &str) -> Result<Option<i64>, String> {
+    conn.query_row(
+        "SELECT updated_at FROM research_conversations WHERE id = ?1",
+        [id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(storage_error)
+}
+
+/// Commits a history fold only when the row still carries `expected_stamp` —
+/// i.e. no concurrent turn landed since this run read the conversation.
+/// Returns false (folding nothing) when the conversation moved on or is gone.
+fn save_summary_if_unchanged(
+    conn: &mut Connection,
+    id: &str,
+    expected_stamp: i64,
+    summary: &str,
+    upto: usize,
+) -> Result<bool, String> {
+    let payload: Option<String> = conn
+        .query_row(
+            "SELECT payload FROM research_conversations WHERE id = ?1 AND updated_at = ?2",
+            params![id, expected_stamp],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(storage_error)?;
+    let Some(payload) = payload else { return Ok(false) };
+    let mut conversation: Conversation = serde_json::from_str(&payload).map_err(storage_error)?;
+    conversation.summary = summary.to_string();
+    conversation.summary_upto = upto;
+    let payload = serde_json::to_string(&conversation).map_err(storage_error)?;
+    let changed = conn
+        .execute(
+            "UPDATE research_conversations SET payload = ?2,
+                updated_at = (SELECT MAX(updated_at) + 1 FROM research_conversations)
+             WHERE id = ?1 AND updated_at = ?3",
+            params![id, payload, expected_stamp],
+        )
+        .map_err(storage_error)?;
+    Ok(changed == 1)
+}
+
+fn complete_exchange(turn: &Turn) -> bool {
+    turn.status == STATUS_COMPLETED && !turn.question.trim().is_empty() && !turn.answer.text.trim().is_empty()
+}
+
+fn eligible(turn: &Turn, sources: &[String]) -> bool {
+    complete_exchange(turn) && turn.source_ids.as_ref().is_some_and(|ids| {
+        !ids.is_empty() && ids.iter().all(|id| !id.trim().is_empty() && sources.contains(id))
+    })
+}
+
+fn usable_summary(entry: &Conversation, sources: &[String]) -> bool {
+    !entry.summary.trim().is_empty() && entry.summary_upto > 0
+        && entry.turns.get(..entry.summary_upto).is_some_and(|prefix| {
+            prefix.iter().all(|turn| eligible(turn, sources))
+        })
+}
+
+fn without_local_labels(text: &str) -> String {
+    crate::research::rewrite_source_labels(text, |_| "（旧引用未定位）".into())
+}
+
+fn historical_answer(turn: &Turn) -> String {
+    crate::research::rewrite_source_labels(&turn.answer.text, |label| {
+        let citation = turn.answer.citations.iter().find(|item| {
+            item.label.eq_ignore_ascii_case(label)
+                && !item.source_id.trim().is_empty()
+                && turn.source_ids.as_ref().is_some_and(|ids| ids.contains(&item.source_id))
+        });
+        let Some(citation) = citation else { return "（旧引用未定位）".into() };
+        let mut reference = format!("（历史来源：{}；ID：{}", citation.title, citation.source_id);
+        if let Some(section) = &citation.section {
+            reference.push_str(&format!("；章节：{section}"));
+        }
+        if let Some(page) = citation.page {
+            reference.push_str(&format!("；页码：{page}"));
+        }
+        reference.push('）');
+        without_local_labels(&reference)
+    })
+}
+
+fn replay_history(conversation: Option<&Conversation>, sources: &[String]) -> (String, Vec<ResearchMessage>) {
+    let (history_start, history_summary) = conversation
+        .filter(|entry| usable_summary(entry, sources))
+        .map(|entry| (entry.summary_upto, without_local_labels(&entry.summary)))
+        .unwrap_or_default();
+    let history = conversation
+        .into_iter()
+        .flat_map(|entry| {
+            entry.turns[history_start.min(entry.turns.len())..]
+                .iter()
+                .rev()
+                .filter(|turn| eligible(turn, sources))
+                .take(RECENT_TURNS)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+        })
+        .flat_map(|turn| {
+            [
+                ResearchMessage {
+                    role: "user".into(),
+                    content: without_local_labels(&turn.question),
+                },
+                ResearchMessage {
+                    role: "assistant".into(),
+                    content: historical_answer(turn),
+                },
+            ]
+        })
+        .collect();
+    (history_summary, history)
+}
+
+/// Character mass the conversation's history would occupy if replayed in
+/// full: summary, every eligible exchange and the new question. The actual
+/// request only carries the recent window, so this measures how much detail
+/// verbatim history is holding — the thing folding gives up. Cheap proxy for
+/// the pressure check.
+fn replay_chars(conversation: &Conversation, sources: &[String], question: &str) -> usize {
+    let mut chars = conversation.summary.chars().count() + question.chars().count();
+    for turn in &conversation.turns {
+        if eligible(turn, sources) {
+            chars += without_local_labels(&turn.question).chars().count()
+                + historical_answer(turn).chars().count();
+        }
     }
+    chars
+}
+
+/// DSH-style trigger: fold on context pressure, never on turn count. A quiet
+/// conversation with many short turns stays verbatim; a heavy one folds early.
+fn should_fold_history(chars: usize, ratio: f64, input_cap: usize) -> bool {
+    crate::meter::should_compact(crate::meter::pressure(
+        crate::agent_context::estimate_tokens(chars, ratio),
+        input_cap,
+    ))
+}
+
+/// Ratio and input cap used to judge replay pressure, mirroring the agent
+/// loop's request budget. No endpoint configured means "never fold here".
+fn replay_budget(state: &AppState) -> (f64, usize) {
+    match state.chat_endpoint() {
+        Ok(endpoint) => {
+            let window = state.context_window(&endpoint.base_url, &endpoint.model);
+            let (input_cap, _) = crate::context_budget::limits(
+                window,
+                crate::agent::RESEARCH_INPUT_TARGET,
+                crate::agent::ANSWER_MAX_TOKENS,
+            );
+            let ratio = state.chars_per_token_for(&endpoint.base_url, &endpoint.model);
+            (ratio, input_cap)
+        }
+        Err(_) => (1.6, usize::MAX),
+    }
+}
+
+fn fold_boundary(conversation: &Conversation, sources: &[String]) -> Option<usize> {
+    if (conversation.summary_upto != 0 || !conversation.summary.is_empty())
+        && !usable_summary(conversation, sources)
+    {
+        return None;
+    }
+    let (start, _) = conversation.turns.iter().enumerate().rev()
+        .filter(|(_, turn)| eligible(turn, sources)).nth(RECENT_TURNS - 1)?;
+    // A single prefix cursor cannot represent gaps. Never fold an ineligible
+    // turn or advance past a failed request that may later be retried.
+    (start > conversation.summary_upto
+        && conversation.turns[..start].iter().all(|turn| eligible(turn, sources)))
+        .then_some(start)
+}
+
+/// Fold turns outside the recent window into the conversation summary.
+async fn compact_history(state: &AppState, conversation: &mut Conversation, sources: &[String]) -> Result<bool, String> {
+    let Some(recent_start) = fold_boundary(conversation, sources) else {
+        return Ok(false);
+    };
     let mut transcript = String::new();
     if !conversation.summary.trim().is_empty() {
         transcript.push_str(&format!(
             "已有摘要：\n{}\n\n需要合并的早期轮次：\n",
-            conversation.summary.trim()
+            without_local_labels(conversation.summary.trim())
         ));
     }
     for turn in &conversation.turns[conversation.summary_upto..recent_start] {
-        let answer: String = turn.answer.text.chars().take(1500).collect();
-        transcript.push_str(&format!("用户：{}\n助手：{answer}\n\n", turn.question));
+        let answer: String = historical_answer(turn).chars().take(1500).collect();
+        transcript.push_str(&format!("用户：{}\n助手：{answer}\n\n", without_local_labels(&turn.question)));
     }
     let endpoint = state.chat_endpoint()?;
     let summary = crate::llm::complete(
@@ -418,21 +596,16 @@ fn merge_library_threads(history: &mut Vec<Conversation>) -> usize {
         // history 按 updated_at 倒序：members[0] 是最新线程，作为合并目标。
         let mut target = history[members[0]].clone();
         let mut turns = target.turns.clone();
-        let mut summaries = Vec::new();
-        if !target.summary.is_empty() {
-            summaries.push(target.summary.clone());
-        }
         for &index in &members[1..] {
             let older = &history[index];
             turns.extend(older.turns.iter().cloned());
-            if !older.summary.is_empty() {
-                summaries.push(older.summary.clone());
-            }
             removed.push(older.id.clone());
         }
         turns.sort_by_key(|turn| turn.created_at);
         target.turns = turns;
-        target.summary = summaries.join("\n\n");
+        // The previous prefix no longer identifies the same turns after interleaving.
+        target.summary.clear();
+        target.summary_upto = 0;
         changed.push(target);
     }
     if removed.is_empty() {
@@ -507,10 +680,11 @@ pub(crate) async fn run_turn(
     on_progress: &(dyn Fn(serde_json::Value) + Send + Sync),
 ) -> Result<Conversation, String> {
     let conversation = read(state.open_store()?.conn(), &request.conversation_id)?;
+    let conversation_stamp = conversation_stamp(state.open_store()?.conn(), &request.conversation_id)?.unwrap_or(0);
     // 已完成或正在运行的轮次直接返回；失败/中断的轮次用同一个 requestId 重跑并覆盖。
     if let Some(turn) = conversation
         .as_ref()
-        .and_then(|entry| entry.turns.iter().find(|turn| turn.id == request.request_id))
+        .and_then(|entry| entry.turns.iter().find(|turn| !request.studio && turn.id == request.request_id))
     {
         if turn.status != STATUS_FAILED && turn.status != STATUS_INTERRUPTED {
             return conversation.ok_or_else(|| "找不到研究对话。".into());
@@ -527,66 +701,48 @@ pub(crate) async fn run_turn(
     // 压缩早期对话；压缩本身也是一步，会实时展示并计入最终步骤。
     let mut context_steps: Vec<crate::agent::AgentStep> = Vec::new();
     let mut compacted = conversation;
-    if request.agent {
+    if request.agent && !request.studio {
         if let Some(entry) = compacted.as_mut() {
-            if entry.turns.len() > RECENT_TURNS {
+            let (ratio, input_cap) = replay_budget(state);
+            let chars = replay_chars(entry, &request.source_ids, &request.question);
+            if should_fold_history(chars, ratio, input_cap) {
                 let before = entry.summary_upto;
-                if compact_history(state, entry).await.unwrap_or(false) {
-                    let folded = entry.summary_upto - before;
-                    let step = crate::agent::AgentStep {
-                        kind: "context".into(),
-                        name: "compact_history".into(),
-                        input: String::new(),
-                        summary: format!("将早期 {folded} 轮对话压缩为摘要"),
-                    };
-                    on_progress(progress_payload(request, &step));
-                    context_steps.push(step);
-                    let _ = save(state.open_store()?.conn_mut(), entry);
+                let folded_summary = entry.summary.clone();
+                if compact_history(state, entry, &request.source_ids).await.unwrap_or(false) {
+                    // 版本校验提交：并发轮次落库则放弃本次折叠，按未折叠继续。
+                    let persisted = save_summary_if_unchanged(
+                        state.open_store()?.conn_mut(),
+                        &entry.id,
+                        conversation_stamp,
+                        &entry.summary,
+                        entry.summary_upto,
+                    )
+                    .unwrap_or(false);
+                    if persisted {
+                        let folded = entry.summary_upto - before;
+                        let step = crate::agent::AgentStep {
+                            kind: "context".into(),
+                            name: "compact_history".into(),
+                            input: String::new(),
+                            summary: format!("将早期 {folded} 轮对话压缩为摘要"),
+                        };
+                        on_progress(progress_payload(request, &step));
+                        context_steps.push(step);
+                    } else {
+                        entry.summary = folded_summary;
+                        entry.summary_upto = before;
+                    }
                 }
             }
         }
     }
 
     // 先落一条「运行中」占位：应用中途退出时也能看到被中断的一轮。
-    upsert_turn(state.open_store()?.conn_mut(), request, running_turn(request))?;
+    if !request.studio {
+        upsert_turn(state.open_store()?.conn_mut(), request, running_turn(request))?;
+    }
 
-    let history_start = compacted
-        .as_ref()
-        .map(|entry| entry.summary_upto)
-        .unwrap_or(0);
-    let history_summary = compacted
-        .as_ref()
-        .map(|entry| entry.summary.clone())
-        .unwrap_or_default();
-    let history = compacted
-        .iter()
-        .flat_map(|entry| {
-            entry.turns[history_start.min(entry.turns.len())..]
-                .iter()
-                .rev()
-                .filter(|turn| {
-                    turn.source_ids
-                        .as_ref()
-                        .is_some_and(|ids| ids.iter().all(|id| request.source_ids.contains(id)))
-                })
-                .take(4)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-        })
-        .flat_map(|turn| {
-            [
-                ResearchMessage {
-                    role: "user".into(),
-                    content: turn.question.clone(),
-                },
-                ResearchMessage {
-                    role: "assistant".into(),
-                    content: turn.answer.text.clone(),
-                },
-            ]
-        })
-        .collect();
+    let (history_summary, history) = replay_history(compacted.as_ref(), &request.source_ids);
     let topic = compacted
         .as_ref()
         .map(|entry| entry.notebook_id.as_deref())
@@ -623,6 +779,7 @@ pub(crate) async fn run_turn(
             &request.conversation_id,
             request.notebook_id.as_deref(),
             (!history_summary.trim().is_empty()).then_some(history_summary.as_str()),
+            !request.studio,
             Some(&on_step),
         )
         .await
@@ -675,7 +832,9 @@ pub(crate) async fn run_turn(
             }
             // NotebookLM 式推荐问题：回答完成后基于问答推测 3 个后续问题。
             // 纯 best-effort，生成失败不影响本轮回答。
-            let suggested = suggest_questions(state, request, &answer.text).await;
+            let suggested = if request.studio { Vec::new() } else {
+                suggest_questions(state, request, &answer.text).await
+            };
             (STATUS_COMPLETED, String::new(), answer, all, suggested, skills)
         }
         Err((message, failure_steps)) => {
@@ -706,6 +865,21 @@ pub(crate) async fn run_turn(
         suggested_questions,
         answer,
     };
+    if request.studio {
+        if turn.status != STATUS_COMPLETED {
+            return Err(turn.error);
+        }
+        return Ok(Conversation {
+            id: request.conversation_id.clone(),
+            title: String::new(),
+            notebook_id: request.notebook_id.clone(),
+            source_ids: request.source_ids.clone(),
+            turns: vec![turn],
+            summary: String::new(),
+            summary_upto: 0,
+            group_id: request.group_id.clone(),
+        });
+    }
     upsert_turn(state.open_store()?.conn_mut(), request, turn)
 }
 
@@ -770,7 +944,134 @@ mod tests {
             skill: None,
             group_id: None,
             agent: false,
+            studio: false,
         }
+    }
+
+    #[test]
+    fn summary_persist_requires_an_unchanged_conversation_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = SessionStore::open(&dir.path().join("test.db")).unwrap();
+        let req = request("q0", "t0");
+        let mut turn = running_turn(&req);
+        turn.status = STATUS_COMPLETED.into();
+        let entry = upsert_turn(store.conn_mut(), &req, turn).unwrap();
+        let stamp = conversation_stamp(store.conn(), "b").unwrap().unwrap();
+        // A concurrent writer advances the row before our summary lands.
+        let mut concurrent = entry.clone();
+        concurrent.title = "并发修改".into();
+        save(store.conn_mut(), &concurrent).unwrap();
+        assert!(!save_summary_if_unchanged(store.conn_mut(), "b", stamp, "过期摘要", 1).unwrap());
+        let stored = read(store.conn(), "b").unwrap().unwrap();
+        assert_eq!(stored.title, "并发修改");
+        assert!(stored.summary.is_empty(), "stale summary must not land");
+        // With a fresh stamp the fold commits and bumps the row again.
+        let fresh = conversation_stamp(store.conn(), "b").unwrap().unwrap();
+        assert!(fresh > stamp);
+        assert!(save_summary_if_unchanged(store.conn_mut(), "b", fresh, "摘要", 1).unwrap());
+        let stored = read(store.conn(), "b").unwrap().unwrap();
+        assert_eq!(stored.summary, "摘要");
+        assert_eq!(stored.summary_upto, 1);
+        // Unknown conversation: nothing to commit.
+        assert!(!save_summary_if_unchanged(store.conn_mut(), "ghost", 1, "s", 0).unwrap());
+    }
+
+    #[test]
+    fn history_folding_triggers_on_pressure_not_turn_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = SessionStore::open(&dir.path().join("test.db")).unwrap();
+        let mut saved = None;
+        for index in 0..6 {
+            let req = request(&format!("q{index}"), &format!("t{index}"));
+            let mut turn = running_turn(&req);
+            turn.status = STATUS_COMPLETED.into();
+            turn.answer.text = "短回答".into();
+            saved = Some(upsert_turn(store.conn_mut(), &req, turn).unwrap());
+        }
+        let entry = saved.as_ref().unwrap();
+        let (input_cap, _) = crate::context_budget::limits(
+            crate::context_budget::DEFAULT_WINDOW,
+            crate::agent::RESEARCH_INPUT_TARGET,
+            crate::agent::ANSWER_MAX_TOKENS,
+        );
+        // Six short exchanges stay verbatim: below the pressure threshold even
+        // though the old turn-count rule (>RECENT_TURNS) would have folded.
+        let quiet = replay_chars(entry, &["p2".into()], "新问题");
+        assert!(!should_fold_history(quiet, 1.6, input_cap));
+        // One heavy exchange crosses the threshold and must fold.
+        let mut heavy = entry.clone();
+        heavy.turns[0].answer.text = "长".repeat(60_000);
+        let chars = replay_chars(&heavy, &["p2".into()], "新问题");
+        assert!(should_fold_history(chars, 1.6, input_cap));
+    }
+
+    #[test]
+    fn replay_keeps_four_complete_exchanges_despite_unfinished_attempts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = SessionStore::open(&dir.path().join("test.db")).unwrap();
+        let mut saved = None;
+        for (index, status) in [STATUS_COMPLETED, STATUS_COMPLETED, STATUS_FAILED,
+            STATUS_INTERRUPTED, STATUS_COMPLETED, STATUS_RUNNING, STATUS_COMPLETED].iter().enumerate() {
+            let req = request(&format!("q{index}"), &format!("t{index}"));
+            let mut turn = running_turn(&req);
+            turn.status = status.to_string();
+            turn.answer.text = format!("a{index}");
+            saved = Some(upsert_turn(store.conn_mut(), &req, turn).unwrap());
+        }
+        assert_eq!(fold_boundary(saved.as_ref().unwrap(), &["p2".into()]), None);
+        let (_, messages) = replay_history(saved.as_ref(), &["p2".into()]);
+        let texts: Vec<_> = messages.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(texts, ["q0", "a0", "q1", "a1", "q4", "a4", "q6", "a6"]);
+    }
+
+    #[test]
+    fn replay_drops_mixed_summary_and_recovers_allowed_originals() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = SessionStore::open(&dir.path().join("test.db")).unwrap();
+        let req = request("allowed", "first");
+        let mut turn = running_turn(&req);
+        turn.status = STATUS_COMPLETED.into();
+        turn.answer.text = "original".into();
+        let mut entry = upsert_turn(store.conn_mut(), &req, turn.clone()).unwrap();
+        turn.source_ids = Some(vec!["p1".into(), "p2".into()]);
+        turn.id = "second".into();
+        entry.turns.push(turn);
+        let mut mixed = entry.clone();
+        mixed.turns.extend(vec![entry.turns[0].clone(); 4]);
+        assert_eq!(fold_boundary(&mixed, &req.source_ids), None);
+        entry.summary = "mixed".into();
+        entry.summary_upto = 2;
+        let (summary, history) = replay_history(Some(&entry), &req.source_ids);
+        assert!(summary.is_empty());
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[1].content, "original");
+    }
+
+    #[test]
+    fn replay_does_not_reinterpret_old_source_labels_when_selection_order_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = SessionStore::open(&dir.path().join("test.db")).unwrap();
+        let mut req = request("引用哪篇？", "citation");
+        req.source_ids = vec!["a".into(), "b".into()];
+        let mut turn = running_turn(&req);
+        turn.status = STATUS_COMPLETED.into();
+        turn.answer.text = "结果 [s1]；另一个 [S99]。".into();
+        turn.answer.citations.push(crate::research::ResearchSource {
+            label: "S1".into(), source_id: "a".into(), title: "论文甲".into(),
+            page: Some(7), section: Some("3.2".into()), excerpt: String::new(),
+        });
+        let mut entry = upsert_turn(store.conn_mut(), &req, turn.clone()).unwrap();
+        let reversed = ["b".into(), "a".into()];
+        let (_, messages) = replay_history(Some(&entry), &reversed);
+        assert!(messages[1].content.contains("论文甲"));
+        assert!(messages[1].content.contains("ID：a；章节：3.2；页码：7"));
+        assert!(messages[1].content.contains("旧引用未定位"));
+        assert!(!messages[1].content.to_ascii_uppercase().contains("[S"));
+        assert_eq!(entry.turns[0].answer.text, turn.answer.text);
+        entry.summary = "旧摘要 [S1]".into();
+        entry.summary_upto = 1;
+        let (summary, _) = replay_history(Some(&entry), &reversed);
+        assert!(!summary.contains("[S1]"));
     }
 
     #[test]
@@ -923,6 +1224,7 @@ mod tests {
         newer.id = "conv-new".into();
         newer.title = "新线程".into();
         newer.summary = "新摘要".into();
+        newer.summary_upto = 1;
         newer.turns = vec![Turn {
             id: "t-new".into(),
             question: "新问题".into(),
@@ -962,8 +1264,9 @@ mod tests {
         assert_eq!(g1.title, "新线程");
         // 轮次按 created_at 跨线程归并：旧轮在前，新轮在后。
         assert_eq!(g1.turns.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["t-old", "t-new"]);
-        assert!(g1.summary.contains("旧摘要"));
-        assert!(g1.summary.contains("新摘要"));
+        assert_eq!(g1.summary_upto, 0);
+        assert!(g1.summary.is_empty());
+        assert_eq!(history.iter().find(|c| c.id == "conv-other").unwrap().summary_upto, 1);
         // 合并结果落库：旧线程行已删除。
         let (reloaded, re_merged) = load_and_merge(store.conn_mut(), Vec::new()).unwrap();
         assert_eq!(re_merged, 0, "合并幂等");

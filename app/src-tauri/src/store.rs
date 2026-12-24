@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 21;
+pub const SCHEMA_VERSION: i64 = 23;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -375,6 +375,55 @@ impl SessionStore {
             )
             .map_err(e)?;
         }
+        if version < 22 {
+            // Studio 产出物：专题研究右侧面板生成并点开查看的文档
+            // （report / mindmap / flashcards / quiz / html）。
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 CREATE TABLE IF NOT EXISTS studio_artifacts (
+                    id TEXT PRIMARY KEY,
+                    notebook_id TEXT NOT NULL DEFAULT '',
+                    kind TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    source_ids TEXT NOT NULL DEFAULT '[]',
+                    created_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_studio_artifacts_notebook
+                    ON studio_artifacts(notebook_id);
+                 PRAGMA user_version = 22;
+                 COMMIT;",
+            )
+            .map_err(e)?;
+        }
+        if version < 23 {
+            // 产出物生成时使用的那条提示词（演示文稿：用于「查看提示和来源」）。
+            let has_prompt = {
+                let mut stmt = conn
+                    .prepare("PRAGMA table_info(studio_artifacts)")
+                    .map_err(e)?;
+                let rows = stmt
+                    .query_map([], |row| row.get::<_, String>(1))
+                    .map_err(e)?;
+                let mut found = false;
+                for column in rows {
+                    if column.map_err(e)? == "prompt" {
+                        found = true;
+                    }
+                }
+                found
+            };
+            conn.execute_batch("BEGIN IMMEDIATE;")
+                .map_err(e)?;
+            if !has_prompt {
+                conn.execute_batch(
+                    "ALTER TABLE studio_artifacts ADD COLUMN prompt TEXT NOT NULL DEFAULT '';",
+                )
+                .map_err(e)?;
+            }
+            conn.execute_batch("PRAGMA user_version = 23; COMMIT;")
+                .map_err(e)?;
+        }
         Ok(Self { conn })
     }
 
@@ -517,12 +566,12 @@ impl SessionStore {
             .map_err(e)
     }
 
-    pub fn session(&self, session_id: &str) -> Result<Option<Session>, String> {
+    pub fn session(&self, session_id: &str, course_id: &str) -> Result<Option<Session>, String> {
         self.conn
             .query_row(
                 "SELECT id, title, episode_id, created_at, updated_at
-                   FROM sessions WHERE id = ?1",
-                params![session_id],
+                   FROM sessions WHERE id = ?1 AND course_id = ?2",
+                params![session_id, course_id],
                 |row| {
                     Ok(Session {
                         id: row.get(0)?,
@@ -555,14 +604,20 @@ impl SessionStore {
         generation: i64,
     ) -> Result<String, String> {
         let id = new_id("c");
-        self.conn
+        // Compare and append in one statement even across SQLite connections.
+        let inserted = self.conn
             .execute(
                 "INSERT INTO compactions
                    (id, session_id, from_seq, to_seq, summary, created_at, generation)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+                 WHERE ?7 = (SELECT COALESCE(MAX(generation), 0) + 1
+                               FROM compactions WHERE session_id = ?2)",
                 params![id, session_id, from_seq, to_seq, summary, now_millis(), generation],
             )
             .map_err(e)?;
+        if inserted == 0 {
+            return Err("压缩代次已失效".into());
+        }
         Ok(id)
     }
 
@@ -942,6 +997,102 @@ impl SessionStore {
     pub fn delete_agent_memory(&self, id: &str) -> Result<bool, String> {
         self.conn
             .execute("DELETE FROM agent_memories WHERE id = ?1", params![id])
+            .map_err(e)
+            .map(|rows| rows > 0)
+    }
+
+    /// Studio artifacts, newest first. `notebook_id = None` lists every
+    /// notebook (the research view has no open notebook in standalone mode).
+    pub fn studio_artifacts(
+        &self,
+        notebook_id: Option<&str>,
+    ) -> Result<Vec<crate::studio::StudioArtifact>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, notebook_id, kind, title, content, source_ids, created_at, prompt
+                   FROM studio_artifacts
+                  WHERE (?1 IS NULL OR notebook_id = ?1)
+                  ORDER BY created_at DESC, id DESC",
+            )
+            .map_err(e)?;
+        let rows = stmt
+            .query_map(params![notebook_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, i64>(6)?,
+                    row.get::<_, String>(7)?,
+                ))
+            })
+            .map_err(e)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, notebook_id, kind, title, content, source_ids, created_at, prompt) =
+                row.map_err(e)?;
+            out.push(crate::studio::StudioArtifact {
+                id,
+                notebook_id,
+                kind,
+                title,
+                content,
+                source_ids: serde_json::from_str(&source_ids).unwrap_or_default(),
+                created_at,
+                prompt,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn save_studio_artifact(
+        &self,
+        artifact: &crate::studio::StudioArtifact,
+    ) -> Result<(), String> {
+        let source_ids = serde_json::to_string(&artifact.source_ids).map_err(e)?;
+        self.conn
+            .execute(
+                "INSERT INTO studio_artifacts (id, notebook_id, kind, title, content, source_ids, created_at, prompt)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(id) DO UPDATE SET
+                   notebook_id = excluded.notebook_id,
+                   kind = excluded.kind,
+                   title = excluded.title,
+                   content = excluded.content,
+                   source_ids = excluded.source_ids,
+                   prompt = excluded.prompt",
+                params![
+                    artifact.id,
+                    artifact.notebook_id,
+                    artifact.kind,
+                    artifact.title,
+                    artifact.content,
+                    source_ids,
+                    artifact.created_at,
+                    artifact.prompt
+                ],
+            )
+            .map_err(e)?;
+        Ok(())
+    }
+
+    /// Rename an artifact; returns false when the id does not exist.
+    pub fn rename_studio_artifact(&self, id: &str, title: &str) -> Result<bool, String> {
+        self.conn
+            .execute(
+                "UPDATE studio_artifacts SET title = ?2 WHERE id = ?1",
+                params![id, title],
+            )
+            .map_err(e)
+            .map(|rows| rows > 0)
+    }
+
+    pub fn delete_studio_artifact(&self, id: &str) -> Result<bool, String> {
+        self.conn
+            .execute("DELETE FROM studio_artifacts WHERE id = ?1", params![id])
             .map_err(e)
             .map(|rows| rows > 0)
     }
@@ -2058,6 +2209,8 @@ mod tests {
         assert_eq!(c.to_seq, 1);
         assert_eq!(c.summary, "分块矩阵的复习");
         assert_eq!(c.generation, 1);
+        // A second writer that observed the same generation must not commit.
+        assert!(s.append_compaction(&id, 0, 1, "过时结果", 1).is_err());
         // newer generation wins
         s.append_compaction(&id, 2, 3, "更近的摘要", 2).unwrap();
         assert_eq!(s.latest_compaction(&id).unwrap().unwrap().summary, "更近的摘要");

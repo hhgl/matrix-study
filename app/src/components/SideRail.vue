@@ -13,13 +13,13 @@ const props = defineProps<{
   /** Which column that is. */
   libraryFocus: LibraryFocus;
   topicLibraryOpen?: boolean;
+  /** 研究助手没有独立入口，只从专题文献库跳转；保留用于点亮所属导航。 */
   researchOpen?: boolean;
   diaryOpen?: boolean;
 }>();
 const emit = defineEmits<{
   (event: "library", focus: LibraryFocus): void;
   (event: "open-topic-library"): void;
-  (event: "open-research"): void;
   (event: "open-diary"): void;
   (event: "open-settings"): void;
 }>();
@@ -65,20 +65,14 @@ function click(id: ItemId) {
     <button
       type="button"
       class="item topic-library"
-      :class="{ on: topicLibraryOpen }"
+      :class="{ on: topicLibraryOpen || researchOpen }"
       title="专题文献库"
-      :aria-current="topicLibraryOpen ? 'page' : undefined"
+      :aria-current="topicLibraryOpen || researchOpen ? 'page' : undefined"
       data-rail="topic-library"
       @click="emit('open-topic-library')"
     >
       <span class="glyph" aria-hidden="true">🗂</span>
       <span class="label">专题文献库</span>
-    </button>
-    <button type="button" class="item" :class="{ on: researchOpen }"
-      title="研究助手" :aria-current="researchOpen ? 'page' : undefined"
-      data-rail="research" @click="emit('open-research')">
-      <span class="glyph" aria-hidden="true">🔎</span>
-      <span class="label">研究助手</span>
     </button>
     <button type="button" class="item" :class="{ on: diaryOpen }"
       title="日记" :aria-current="diaryOpen ? 'page' : undefined"

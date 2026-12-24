@@ -42,6 +42,35 @@ describe("NoteReader", () => {
     w.unmount();
   });
 
+  it("renders as an inline pane when asked, without a backdrop", async () => {
+    const w = mount(NoteReader, {
+      props: { title: "T", markdown: "正文", inline: true },
+    });
+    expect(w.find(".reader-overlay").exists()).toBe(false);
+    expect(w.find(".reader-inline").exists()).toBe(true);
+    expect(w.get(".reader-panel").classes()).toContain("reader-panel--inline");
+    expect(w.get(".reader-panel").attributes("role")).toBe("region");
+    await w.get('[data-role="note-reader"]').trigger("click");
+    expect(w.emitted("close")).toBeFalsy();
+    await w.get('[data-action="close-reader"]').trigger("click");
+    expect(w.emitted("close")).toBeTruthy();
+    w.unmount();
+  });
+
+  it("toggles fullscreen in inline mode and reflects the fullscreen prop", async () => {
+    const w = mount(NoteReader, {
+      props: { title: "T", markdown: "正文", inline: true },
+    });
+    const button = w.get('[data-action="toggle-fullscreen"]');
+    expect(button.text()).toBe("全屏");
+    await button.trigger("click");
+    expect(w.emitted("toggle-fullscreen")).toBeTruthy();
+    await w.setProps({ fullscreen: true });
+    expect(w.get(".reader-inline").classes()).toContain("reader-fullscreen");
+    expect(button.text()).toBe("退出全屏");
+    w.unmount();
+  });
+
   it("closes via the close button, backdrop and Escape", async () => {
     const w = mount(NoteReader, {
       props: { title: "T", markdown: "正文" },
@@ -66,6 +95,125 @@ describe("NoteReader", () => {
     });
     await w.get('[data-action="open-topic"]').trigger("click");
     expect(w.emitted("open-topic")).toBeTruthy();
+    w.unmount();
+  });
+
+  it("renders html artifacts in a sandboxed iframe and strips code fences", () => {
+    const w = mount(NoteReader, {
+      props: {
+        title: "交互页",
+        markdown: "```html\n<!DOCTYPE html><html><body><h1>Hi</h1></body></html>\n```",
+        kind: "html",
+      },
+    });
+    const frame = w.get('[data-role="artifact-frame"]');
+    expect(frame.attributes("srcdoc")).toContain("<h1>Hi</h1>");
+    expect(frame.attributes("srcdoc")).not.toContain("```");
+    expect(frame.attributes("sandbox")).toBe("allow-scripts");
+    expect(w.find('[data-role="reader-toc"]').exists()).toBe(false);
+    w.unmount();
+  });
+
+  it("renders mind maps, flip cards and quizzes from their artifact kinds", async () => {
+    const map = mount(NoteReader, { props: { title: "导图", markdown: "- 根\n  - 子", kind: "mindmap" } });
+    expect(map.find('[data-role="mindmap"]').exists()).toBe(true);
+    expect(map.findAll(".mm-node").length).toBe(2);
+    map.unmount();
+
+    const cards = mount(NoteReader, { props: { title: "闪卡", markdown: "正面：Q\n背面：A", kind: "flashcards" } });
+    const card = cards.get('[data-role="flashcard"]');
+    expect(card.text()).toContain("Q");
+    expect(card.text()).not.toContain("A");
+    await card.trigger("click");
+    expect(cards.get('[data-role="flashcard"]').text()).toContain("A");
+    cards.unmount();
+
+    const quiz = mount(NoteReader, {
+      props: { title: "测验", markdown: "1. 题目\nA. 甲\nB. 乙\n答案：B\n解析：因为乙", kind: "quiz" },
+    });
+    const options = quiz.findAll('[data-role="quiz-option"]');
+    expect(options.length).toBe(2);
+    await options[0].trigger("click");
+    expect(quiz.get('[data-role="quiz-answer"]').text()).toContain("答案：B");
+    expect(quiz.findAll('[data-role="quiz-option"]')[1].classes()).toContain("correct");
+    quiz.unmount();
+  });
+
+  it("grades a multiple-answer quiz after the user submits the selection", async () => {
+    const quiz = mount(NoteReader, {
+      props: {
+        title: "测验",
+        markdown: "1. 题\n题型：多选题\nA. 甲\nB. 乙\nC. 丙\n答案：A、C\n解析：甲和丙都对。",
+        kind: "quiz",
+      },
+    });
+    expect(quiz.get('[data-role="quiz-type"]').text()).toContain("多选题");
+    expect(quiz.find('[data-role="quiz-answer"]').exists()).toBe(false);
+    const options = quiz.findAll('[data-role="quiz-option"]');
+    await options[0].trigger("click");
+    await options[2].trigger("click");
+    expect(quiz.find('[data-role="quiz-answer"]').exists()).toBe(false);
+    await quiz.get('[data-action="submit-answer"]').trigger("click");
+    expect(quiz.get('[data-role="quiz-answer"]').text()).toContain("答案：A、C");
+    const graded = quiz.findAll('[data-role="quiz-option"]');
+    expect(graded[0].classes()).toContain("correct");
+    expect(graded[2].classes()).toContain("correct");
+    quiz.unmount();
+  });
+
+  it("hides the reveal-answer button for choice questions and keeps it for fill/short", () => {
+    const quiz = mount(NoteReader, {
+      props: {
+        title: "测验",
+        markdown: "1. 选择题\nA. 甲\nB. 乙\n答案：A\n\n2. 填空题 ____\n题型：填空题\n答案：乙",
+        kind: "quiz",
+      },
+    });
+    const sections = quiz.findAll('[data-role="quiz-question"]');
+    expect(sections[0].find('[data-action="reveal-answer"]').exists()).toBe(false);
+    expect(sections[1].find('[data-action="reveal-answer"]').exists()).toBe(true);
+    quiz.unmount();
+  });
+
+  it("shows a type icon in the reader header", () => {
+    const quiz = mount(NoteReader, { props: { title: "测验", markdown: "1. 题\nA. 甲\nB. 乙\n答案：A", kind: "quiz" } });
+    expect(quiz.get('[data-role="reader-kind-icon"]').text()).toBe("❓");
+    quiz.unmount();
+    const note = mount(NoteReader, { props: { title: "笔记", markdown: "正文" } });
+    expect(note.get('[data-role="reader-kind-icon"]').text()).toBe("📝");
+    note.unmount();
+  });
+
+  it("renders an interactive HTML report artifact in the iframe even though its kind is report", () => {
+    const w = mount(NoteReader, {
+      props: {
+        title: "互动报告",
+        markdown: "<!DOCTYPE html><html><body><h1>交互</h1></body></html>",
+        kind: "report",
+      },
+    });
+    const frame = w.get('[data-role="artifact-frame"]');
+    expect(frame.attributes("srcdoc")).toContain("<h1>交互</h1>");
+    expect(frame.attributes("sandbox")).toBe("allow-scripts");
+    w.unmount();
+  });
+
+  it("shows a warning instead of an empty frame for truncated HTML artifacts", () => {
+    const w = mount(NoteReader, {
+      props: { title: "T", markdown: "<!DOCTYPE html><html><head><style>", kind: "html" },
+    });
+    expect(w.find('[data-role="artifact-frame"]').exists()).toBe(false);
+    expect(w.get('[data-role="html-warning"]').text()).toContain("不完整");
+    w.unmount();
+  });
+
+  it("hides the topic jump when asked and emits delete for artifacts", async () => {
+    const w = mount(NoteReader, {
+      props: { title: "T", markdown: "x", kind: "html", showTopic: false, deletable: true },
+    });
+    expect(w.find('[data-action="open-topic"]').exists()).toBe(false);
+    await w.get('[data-action="delete-artifact"]').trigger("click");
+    expect(w.emitted("delete")).toBeTruthy();
     w.unmount();
   });
 });

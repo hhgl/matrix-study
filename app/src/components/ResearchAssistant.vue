@@ -1,15 +1,23 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from "vue";
 import { feedbackKey, loadFeedback, saveFeedback, toggleFeedback, type FeedbackMap, type FeedbackValue } from "../lib/researchFeedback";
 import {
-  askResearch, cancelResearch, deleteAgentMemory, listAgentMemories, listNotebookLmNotebooks, loginNotebookLm, loadPaperNotebooks,
-  loadResearchHistory, onResearchProgress, saveGeneratedImage, saveResearchNote,
+  askResearch, cancelResearch, deleteAgentMemory, deleteStudioArtifact, exportStudioArtifact, listAgentMemories, listNotebookLmNotebooks, listStudioArtifacts,
+  loginNotebookLm, loadPaperNotebooks, loadResearchHistory, onResearchProgress, openStudioArtifactPage, renameStudioArtifact, saveGeneratedImage, saveResearchNote,
+  saveStudioArtifact,
   type AgentMemory, type AgentStep, type Course, type PaperNotebook, type ResearchConversation, type ResearchMode,
-  type ResearchProgress, type ResearchRequest, type ResearchTurn,
+  type ResearchProgress, type ResearchRequest, type ResearchTurn, type StudioArtifact, type StudioArtifactKind,
 } from "../api";
 import { renderMarkdown, stripCitationMarkers } from "../lib/renderMarkdown";
+import { buildDeckOutlinePrompt, buildDeckPrompt, buildFlashcardsPrompt, buildMindmapPrompt, buildQuizPrompt, buildReportPrompt, DEFAULT_REPORT_TEMPLATE, deriveArtifactTitle, isCompleteHtmlDocument, KIND_ICONS, KIND_LABELS, looksLikeHtmlDocument, STUDIO_CARDS, type DeckFormat, type ReportFormat } from "../lib/studio";
+import DeckDialog from "./DeckDialog.vue";
+import DeckOutlineDialog from "./DeckOutlineDialog.vue";
+import FlashcardDialog from "./FlashcardDialog.vue";
+import QuizDialog from "./QuizDialog.vue";
+import MindMapDialog from "./MindMapDialog.vue";
 import ModelPicker from "./ModelPicker.vue";
 import NoteReader from "./NoteReader.vue";
+import ReportDialog from "./ReportDialog.vue";
 import SkillPicker from "./SkillPicker.vue";
 
 const props = defineProps<{ courses: Course[]; paperGroups?: { id: string; name: string; paperIds: string[]; emoji?: string }[] }>();
@@ -104,6 +112,7 @@ const storageError = ref("");
 const historyReady = ref(false);
 const notebookId = ref<string | null>(null);
 const bindingKey = computed(() => `matrixstudy.notebooklm.${notebookId.value ?? "standalone"}`);
+const artifacts = ref<StudioArtifact[]>([]);
 const noteDraft = ref<{ conversationId: string; turnId: string; notebookId: string; title: string; text: string }>();
 const notebookChoices = ref<{ id: string; title: string }[]>([]);
 const noteBusy = ref(false);
@@ -124,6 +133,7 @@ const liveSteps = ref<AgentStep[]>([]);
 const running = ref<ResearchRequest>();
 let unlistenProgress: (() => void) | undefined;
 const activeGroupId = ref("");
+const activeGroup = computed(() => props.paperGroups?.find(({ id }) => id === activeGroupId.value));
 watch(() => props.paperGroups, (groups) => {
   if (groups?.length && !groups.some(({ id }) => id === activeGroupId.value)) {
     activeGroupId.value = groups[0].id;
@@ -325,7 +335,6 @@ async function removeMemory(memory: AgentMemory) {
 const composer = ref<HTMLTextAreaElement>();
 const lastTurn = ref<HTMLElement>();
 const documents = computed(() => props.courses.filter(({ kind }) => kind === "paper" || kind === "spec"));
-const paperGroups = computed(() => props.paperGroups ?? []);
 /// NotebookLM-style source panel: one library (paper group) open at a time.
 const libraryDocs = computed(() => {
   const group = props.paperGroups?.find(({ id }) => id === activeGroupId.value);
@@ -354,11 +363,19 @@ async function loadNotebooks() {
     // Studio notes are best-effort; the save flow reports real errors.
   }
 }
+async function loadArtifacts() {
+  try {
+    artifacts.value = await listStudioArtifacts();
+  } catch {
+    // Studio artifacts are best-effort; generation errors are reported.
+  }
+}
 
 onMounted(async () => {
   restoreBinding();
   void restoreHistory();
   void loadNotebooks();
+  void loadArtifacts();
   unlistenProgress = await onResearchProgress((progress: ResearchProgress) => {
     const current = running.value;
     if (!current || progress.conversationId !== current.conversationId || progress.requestId !== current.requestId) return;
@@ -371,10 +388,16 @@ onUnmounted(() => {
 });
 
 function onWindowKeydown(e: KeyboardEvent) {
-  if (e.key === "Escape" && lightbox.value) closeLightbox();
+  if (e.key !== "Escape") return;
+  if (lightbox.value) { closeLightbox(); return; }
+  if (artifactInfo.value) { artifactInfo.value = null; return; }
+  if (openArtifactMenu.value) { openArtifactMenu.value = null; return; }
+  if (renamingId.value) cancelRename();
 }
 onMounted(() => window.addEventListener("keydown", onWindowKeydown));
 onUnmounted(() => window.removeEventListener("keydown", onWindowKeydown));
+onMounted(() => window.addEventListener("pointerdown", closeArtifactMenuOnOutside));
+onUnmounted(() => window.removeEventListener("pointerdown", closeArtifactMenuOnOutside));
 
 function switchTo(conversation?: ResearchConversation) {
   draftVersion += 1;
@@ -398,14 +421,18 @@ function setSources(ids: string[], topicId?: string, initialQuestion?: string, i
   // NotebookLM behaviour: a library owns ONE accumulating conversation.
   // Picking sources inside the open library continues that thread instead
   // of spawning a fresh one every time (fresh thread only when none exists).
+  // 专题/知识库就是论文分组（同一个 id）：从知识库跳转过来时直接用 topicId
+  // 定位所属库，避免按 sourceIds 反向推断命中别的分组。
   const owner = props.paperGroups?.find(group => ids.every(id => group.paperIds.includes(id)));
+  const groupId = topicId ?? owner?.id;
   const ownerThread = history.value.find(conversation =>
-    (conversation.groupId ?? null) === (owner?.id ?? null),
+    (conversation.groupId ?? null) === (groupId ?? null),
   );
   switchTo(ownerThread);
   notebookId.value = topicId ?? null;
   restoreBinding();
-  if (owner) activeGroupId.value = owner.id;
+  if (topicId) activeGroupId.value = topicId;
+  else if (owner) activeGroupId.value = owner.id;
   sourceIds.value = [...new Set(ids)];
   if (initialMode) mode.value = initialMode;
   if (initialQuestion?.trim()) {
@@ -489,9 +516,12 @@ function onQuestionInput() {
   }
 }
 
-async function send() {
-  const prompt = question.value.trim();
-  if (!prompt || busy.value || !historyReady.value || sourceIds.value.length < minimumSources.value) return;
+async function send(options?: { artifact?: StudioArtifactKind; outlineStep?: boolean; prompt: string; mode: ResearchMode }) {
+  const studio = Boolean(options);
+  const prompt = (options?.prompt ?? question.value).trim();
+  const requestMode = options?.mode ?? mode.value;
+  const requiredSources = requestMode === "compare" ? 2 : requestMode === "closeReading" ? 1 : 0;
+  if (!prompt || busy.value || !historyReady.value || sourceIds.value.length < requiredSources) return;
   if (engine.value === "notebooklm" && !bindingValid.value) return;
   const remote = engine.value === "notebooklm" ? {
     notebookId: remoteNotebook.value.trim(),
@@ -500,46 +530,61 @@ async function send() {
   const version = draftVersion;
   const scope = [...sourceIds.value];
   const chosenSkill = skill.value;
-  if (!pending || pending.question !== prompt || pending.mode !== mode.value || (pending.skill ?? null) !== chosenSkill || JSON.stringify(pending.notebooklm) !== JSON.stringify(remote) || JSON.stringify(pending.sourceIds) !== JSON.stringify(scope)) {
+  let outgoing = studio ? undefined : pending;
+  if (!outgoing || outgoing.question !== prompt || outgoing.mode !== requestMode || (outgoing.skill ?? null) !== chosenSkill || JSON.stringify(outgoing.notebooklm) !== JSON.stringify(remote) || JSON.stringify(outgoing.sourceIds) !== JSON.stringify(scope)) {
     // No thread selected yet: keep accumulating inside the open library's
     // existing conversation (NotebookLM-style one thread per notebook).
     const libraryThread = history.value.find(conversation =>
       (conversation.groupId ?? null) === (activeGroupId.value || null),
     );
-    pending = {
+    outgoing = {
       conversationId: selected.value || libraryThread?.id || crypto.randomUUID(),
       requestId: crypto.randomUUID(),
       notebookId: notebookId.value,
       question: prompt,
       sourceIds: scope,
-      mode: mode.value,
+      mode: requestMode,
       notebooklm: remote,
       skill: chosenSkill,
       agent: true,
+      ...(studio ? { studio: true } : {}),
       groupId: activeGroupId.value || null,
     };
   }
+  const sentRequest = outgoing;
+  if (!studio) pending = sentRequest;
   busy.value = true;
   error.value = "";
   liveSteps.value = [];
-  running.value = pending;
+  running.value = sentRequest;
   try {
-    const conversation = await askResearch(pending);
+    const conversation = await askResearch(sentRequest);
     // Defensive: the thread lookup relies on groupId — stamp it if an older
     // backend response omitted it.
-    if (!conversation.groupId) conversation.groupId = pending.groupId;
+    if (!conversation.groupId) conversation.groupId = outgoing.groupId;
     if (version === draftVersion) {
       if (remote) {
         try { localStorage.setItem(bindingKey.value, JSON.stringify(remote)); } catch { /* The answer is already saved. */ }
       }
-      pending = undefined;
-      selected.value = conversation.id;
-      question.value = "";
-      if (composer.value) composer.value.style.height = "auto";
+      if (!studio) {
+        pending = undefined;
+        selected.value = conversation.id;
+        question.value = "";
+        if (composer.value) composer.value.style.height = "auto";
+      }
     }
-    history.value = [conversation, ...history.value.filter(({ id }) => id !== conversation.id)];
+    if (!studio) history.value = [conversation, ...history.value.filter(({ id }) => id !== conversation.id)];
+    const answerTurn = conversation.turns.find(({ id }) => id === sentRequest.requestId)
+      ?? conversation.turns[conversation.turns.length - 1];
+    if (version === draftVersion && answerTurn?.text && options?.outlineStep) {
+      deckOutline.value = answerTurn.text.trim();
+      deckOutlineOpen.value = true;
+    }
+    if (options?.artifact && answerTurn?.text) {
+      await saveArtifact(options.artifact, answerTurn, sentRequest, version);
+    }
     await nextTick();
-    if (version === draftVersion) lastTurn.value?.scrollIntoView?.({ block: "start" });
+    if (!studio && version === draftVersion) lastTurn.value?.scrollIntoView?.({ block: "start" });
   } catch (cause) {
     if (version === draftVersion) error.value = String(cause);
   } finally {
@@ -601,16 +646,8 @@ const availablePrompts = computed(() => {
   return prompts;
 });
 
-const studioCards = [
-  { label: "报告", icon: "📄", mode: "closeReading" as ResearchMode,
-    text: "请基于所选文献写一份结构化研究报告：研究问题、方法、关键证据与结论、局限与后续方向，并标注来源编号。" },
-  { label: "思维导图", icon: "🗺️", mode: "closeReading" as ResearchMode,
-    text: "请把所选文献的核心内容整理成思维导图式层级大纲：问题、方法、结果、局限，每层给出简短说明。" },
-  { label: "闪卡", icon: "🃏", mode: "closeReading" as ResearchMode,
-    text: "请从所选文献提炼 8–10 张闪卡：正面为概念或问题，背面为基于原文的简要回答，并标注来源编号。" },
-  { label: "测验", icon: "❓", mode: "claimCheck" as ResearchMode,
-    text: "请基于所选文献出 5 道自测题（含参考答案与依据出处），用于检验我对论文的理解。" },
-];
+const studioCards = STUDIO_CARDS;
+
 const studioNotes = computed(() => notebooks.value
   .flatMap(notebook => notebook.notes.map(note => ({ notebook, note })))
   .slice(-8)
@@ -618,26 +655,277 @@ const studioNotes = computed(() => notebooks.value
 
 /// NotebookLM-style reading view: clicking a saved note opens the note
 /// itself (rendered markdown) instead of jumping to the notebook.
-const readerNote = ref<{ title: string; meta: string; markdown: string; notebookId: string } | null>(null);
+const readerNote = ref<{
+  title: string;
+  meta: string;
+  markdown: string;
+  notebookId: string;
+  kind: StudioArtifactKind | "markdown";
+  artifactId?: string;
+} | null>(null);
 
 function openStudioNote(notebook: { id: string; title: string; sources: string[] }, note: { title: string; text: string }): void {
+  studioOpen.value = true;
+  readerFullscreen.value = false;
   readerNote.value = {
     title: note.title || "未命名笔记",
     meta: `${notebook.sources.length} 个来源 · ${notebook.title}`,
     markdown: note.text,
     notebookId: notebook.id,
+    kind: "markdown",
   };
 }
 
+function notebookTitleFor(id: string): string {
+  return notebooks.value.find((notebook) => notebook.id === id)?.title ?? "";
+}
+
+/** Same shape as a saved note's sub-line: "N 个来源 · 专题名". The artifact
+ * kind is a format, not a 专题, so it does not belong in that slot. */
+function artifactMeta(artifact: StudioArtifact): string {
+  const count = `${artifact.sourceIds.length} 个来源`;
+  const title = notebookTitleFor(artifact.notebookId);
+  return title ? `${count} · ${title}` : count;
+}
+
+function openArtifact(artifact: StudioArtifact): void {
+  studioOpen.value = true;
+  readerFullscreen.value = false;
+  readerNote.value = {
+    title: artifact.title || "未命名产出物",
+    meta: artifactMeta(artifact),
+    markdown: artifact.content,
+    notebookId: artifact.notebookId,
+    kind: artifact.kind,
+    artifactId: artifact.id,
+  };
+}
+
+const readerFullscreen = ref(false);
+const studioReaderWidth = ref<number | null>(null);
+const researchPage = ref<HTMLElement | null>(null);
+const resizingStudio = ref(false);
+let resizeStartX = 0;
+let resizeStartWidth = 0;
+
 function closeReader(): void {
   readerNote.value = null;
+  readerFullscreen.value = false;
+}
+
+function toggleReaderFullscreen(): void {
+  readerFullscreen.value = !readerFullscreen.value;
+}
+
+/// Per-artifact context menu (NotebookLM-style): rename, slideshow, export,
+/// prompt & sources, open in browser, delete.
+const openArtifactMenu = ref<string | null>(null);
+const renamingId = ref<string | null>(null);
+const renameValue = ref("");
+const exportingArtifact = ref<string | null>(null);
+const actionNotice = ref("");
+const artifactInfo = ref<StudioArtifact | null>(null);
+
+function toggleArtifactMenu(id: string): void {
+  openArtifactMenu.value = openArtifactMenu.value === id ? null : id;
+}
+
+function closeArtifactMenuOnOutside(event: Event): void {
+  if (!openArtifactMenu.value) return;
+  const target = event.target as HTMLElement | null;
+  if (target?.closest(".artifact-menu, [data-action='artifact-menu']")) return;
+  openArtifactMenu.value = null;
+}
+
+function beginRename(artifact: StudioArtifact): void {
+  openArtifactMenu.value = null;
+  renamingId.value = artifact.id;
+  renameValue.value = artifact.title;
+}
+
+function cancelRename(): void {
+  renamingId.value = null;
+  renameValue.value = "";
+}
+
+async function commitRename(id: string): Promise<void> {
+  const title = renameValue.value.trim();
+  if (!title) {
+    error.value = "标题不能为空。";
+    return;
+  }
+  try {
+    const saved = await renameStudioArtifact(id, title);
+    artifacts.value = artifacts.value.map((artifact) =>
+      artifact.id === id ? { ...artifact, title: saved } : artifact);
+    if (readerNote.value?.artifactId === id) {
+      readerNote.value = { ...readerNote.value, title: saved };
+    }
+    renamingId.value = null;
+    renameValue.value = "";
+  } catch (cause) {
+    error.value = `重命名 Studio 产出失败：${String(cause)}`;
+  }
+}
+
+function startSlideshow(artifact: StudioArtifact): void {
+  openArtifactMenu.value = null;
+  openArtifact(artifact);
+  readerFullscreen.value = true;
+}
+
+async function downloadArtifact(artifact: StudioArtifact, format: "pdf" | "pptx"): Promise<void> {
+  openArtifactMenu.value = null;
+  if (exportingArtifact.value) return;
+  exportingArtifact.value = artifact.id;
+  actionNotice.value = "";
+  try {
+    const message = await exportStudioArtifact(artifact.id, format);
+    actionNotice.value = String(message);
+  } catch (cause) {
+    const reason = String(cause);
+    if (!reason.includes("已取消保存")) error.value = `导出 Studio 产出失败：${reason}`;
+  } finally {
+    exportingArtifact.value = null;
+  }
+}
+
+async function openArtifactInTab(artifact: StudioArtifact): Promise<void> {
+  openArtifactMenu.value = null;
+  try {
+    await openStudioArtifactPage(artifact.id);
+  } catch (cause) {
+    error.value = `打开产出物页面失败：${String(cause)}`;
+  }
+}
+
+function showArtifactInfo(artifact: StudioArtifact): void {
+  openArtifactMenu.value = null;
+  artifactInfo.value = artifact;
+}
+
+function artifactSourceTitle(id: string): string {
+  return props.courses.find((course) => course.id === id)?.title ?? id;
+}
+
+function onStudioResizeMove(event: PointerEvent): void {
+  if (!resizingStudio.value) return;
+  const total = researchPage.value?.getBoundingClientRect().width || window.innerWidth;
+  const next = Math.min(Math.max(resizeStartWidth - (event.clientX - resizeStartX), 320), total - 360);
+  studioReaderWidth.value = Math.round(next);
+}
+
+function endStudioResize(): void {
+  if (!resizingStudio.value) return;
+  resizingStudio.value = false;
+  document.body.style.cursor = "";
+  window.removeEventListener("pointermove", onStudioResizeMove);
+  window.removeEventListener("pointerup", endStudioResize);
+  window.removeEventListener("pointercancel", endStudioResize);
+  window.removeEventListener("blur", endStudioResize);
+}
+
+function startStudioResize(event: PointerEvent): void {
+  if (event.button !== 0) return;
+  const aside = (event.currentTarget as HTMLElement | null)?.closest(".studio");
+  resizingStudio.value = true;
+  resizeStartX = event.clientX;
+  resizeStartWidth = aside?.getBoundingClientRect().width || 420;
+  document.body.style.cursor = "col-resize";
+  window.addEventListener("pointermove", onStudioResizeMove);
+  window.addEventListener("pointerup", endStudioResize);
+  window.addEventListener("pointercancel", endStudioResize);
+  window.addEventListener("blur", endStudioResize);
+  event.preventDefault();
+}
+
+onBeforeUnmount(endStudioResize);
+
+/** A plain turn whose answer IS a self-contained HTML page (as produced by the
+ * "演示文稿" Studio card) reads as raw markup in chat; show a slim launcher
+ * instead so it opens in the HTML viewer. */
+function isHtmlArtifactTurn(turn: ResearchTurn): boolean {
+  const text = stripCitationMarkers(turn.text).trim();
+  return /^<!DOCTYPE html>/i.test(text) || /^<html[\s>]/i.test(text);
+}
+
+function htmlArtifactTitle(turn: ResearchTurn): string {
+  return deriveArtifactTitle("html", stripCitationMarkers(turn.text), "演示文稿");
+}
+
+function openTurnArtifact(turn: ResearchTurn): void {
+  studioOpen.value = true;
+  readerFullscreen.value = false;
+  const content = stripCitationMarkers(turn.text).trim();
+  const saved = artifacts.value.find((artifact) =>
+    artifact.kind === "html" && artifact.content.trim() === content);
+  if (saved) {
+    openArtifact(saved);
+    return;
+  }
+  const ownerId = notebookId.value ?? activeGroupId.value ?? "";
+  const count = `${(turn.sourceIds ?? []).length} 个来源`;
+  const owner = notebookTitleFor(ownerId);
+  readerNote.value = {
+    title: deriveArtifactTitle("html", content, "演示文稿"),
+    meta: owner ? `${count} · ${owner}` : count,
+    markdown: content,
+    notebookId: ownerId,
+    kind: "html",
+  };
 }
 
 function openReaderTopic(): void {
-  if (!readerNote.value) return;
+  if (!readerNote.value?.notebookId) return;
   const notebookId = readerNote.value.notebookId;
   closeReader();
   emit("open-topic", notebookId);
+}
+
+/// Persist the isolated generation result as a Studio artifact;
+/// the artifact is the NotebookLM-style output pinned in the Studio panel and
+/// opened immediately so the result is visible without extra clicks.
+async function saveArtifact(
+  kind: StudioArtifactKind,
+  turn: ResearchTurn,
+  request: ResearchRequest,
+  version: number,
+): Promise<void> {
+  const content = stripCitationMarkers(turn.text).trim();
+  if (!content) return;
+  if ((kind === "html" || looksLikeHtmlDocument(content)) && !isCompleteHtmlDocument(content)) {
+    throw new Error("模型输出的 HTML 不完整（可能达到输出长度上限），未保存。请重试。");
+  }
+  let saved: StudioArtifact;
+  try {
+    saved = await saveStudioArtifact({
+      notebookId: request.notebookId ?? request.groupId ?? "",
+      kind,
+      title: deriveArtifactTitle(kind, content, KIND_LABELS[kind] ?? kind),
+      content,
+      sourceIds: turn.sourceIds ?? request.sourceIds,
+      prompt: turn.question,
+    });
+  } catch (cause) {
+    throw new Error(`保存 Studio 产出失败：${String(cause)}`);
+  }
+  artifacts.value = [saved, ...artifacts.value.filter(({ id }) => id !== saved.id)];
+  if (version === draftVersion) openArtifact(saved);
+}
+
+async function removeArtifact(id: string): Promise<void> {
+  try {
+    await deleteStudioArtifact(id);
+    artifacts.value = artifacts.value.filter((artifact) => artifact.id !== id);
+    if (readerNote.value?.artifactId === id) readerNote.value = null;
+  } catch (cause) {
+    error.value = `删除 Studio 产出失败：${String(cause)}`;
+  }
+}
+
+async function removeReaderArtifact(): Promise<void> {
+  const id = readerNote.value?.artifactId;
+  if (id) await removeArtifact(id);
 }
 
 function choosePrompt(prompt: typeof prompts[number]) {
@@ -646,11 +934,146 @@ function choosePrompt(prompt: typeof prompts[number]) {
   composer.value?.focus();
 }
 
-function sendPrompt(prompt: { text: string; mode: ResearchMode }) {
+const reportDialogOpen = ref(false);
+const reportFormat = ref<ReportFormat>("interactive");
+const reportTemplate = ref(DEFAULT_REPORT_TEMPLATE.name);
+const reportTemplateDescription = ref(DEFAULT_REPORT_TEMPLATE.description);
+const mindmapDialogOpen = ref(false);
+const mindmapLanguage = ref("zh");
+const mindmapTopic = ref("");
+const flashcardDialogOpen = ref(false);
+const flashcardCount = ref("standard");
+const flashcardDifficulty = ref("medium");
+const flashcardImages = ref("include");
+const flashcardLanguage = ref("zh");
+const flashcardTopic = ref("");
+const quizDialogOpen = ref(false);
+const quizCount = ref("standard");
+const quizDifficulty = ref("medium");
+const quizImages = ref("include");
+const quizTypes = ref<string[]>(["single", "multiple"]);
+const quizLanguage = ref("zh");
+const quizTopic = ref("");
+const deckDialogOpen = ref(false);
+const deckFormat = ref<DeckFormat>("detailed");
+const deckLanguage = ref("zh");
+const deckDuration = ref("default");
+const deckDescription = ref("");
+const deckOutlineFirst = ref(false);
+const deckOutlineOpen = ref(false);
+const deckOutline = ref("");
+
+function generateArtifact(card: (typeof STUDIO_CARDS)[number]) {
   if (busy.value) return;
-  mode.value = prompt.mode;
-  question.value = prompt.text;
-  void send();
+  if (card.kind === "report") {
+    reportDialogOpen.value = true;
+    return;
+  }
+  if (card.kind === "mindmap") {
+    mindmapDialogOpen.value = true;
+    return;
+  }
+  if (card.kind === "flashcards") {
+    flashcardDialogOpen.value = true;
+    return;
+  }
+  if (card.kind === "quiz") {
+    quizDialogOpen.value = true;
+    return;
+  }
+  if (card.kind === "html") {
+    deckDialogOpen.value = true;
+    return;
+  }
+  void send({ artifact: card.kind, prompt: card.text, mode: card.mode });
+}
+
+/** Confirm the deck dialog: send either the outline-first step or the full
+ *  HTML deck prompt, saving the answer as an html artifact in Studio. */
+function confirmDeck(): void {
+  if (busy.value) return;
+  const card = STUDIO_CARDS.find(item => item.kind === "html");
+  if (!card) return;
+  const options = {
+    format: deckFormat.value,
+    language: deckLanguage.value,
+    duration: deckDuration.value,
+    description: deckDescription.value,
+  };
+  deckDialogOpen.value = false;
+  if (deckOutlineFirst.value) {
+    void send({ outlineStep: true, prompt: buildDeckOutlinePrompt(options), mode: card.mode });
+    return;
+  }
+  void send({ artifact: "html", mode: card.mode, prompt: buildDeckPrompt(options) });
+}
+
+/** Generate the deck from the reviewed/edited outline. */
+function confirmDeckOutline(): void {
+  if (busy.value) return;
+  const card = STUDIO_CARDS.find(item => item.kind === "html");
+  if (!card) return;
+  deckOutlineOpen.value = false;
+  void send({ artifact: "html", mode: card.mode, prompt: buildDeckPrompt({
+    format: deckFormat.value,
+    language: deckLanguage.value,
+    duration: deckDuration.value,
+    description: deckDescription.value,
+    outline: deckOutline.value,
+  }) });
+}
+
+/** Confirm the report dialog: build the prompt and generate in Studio. */
+function confirmReport(): void {
+  if (busy.value) return;
+  const card = STUDIO_CARDS.find(item => item.kind === "report");
+  if (!card) return;
+  reportDialogOpen.value = false;
+  void send({ artifact: "report", mode: card.mode, prompt: buildReportPrompt({
+    format: reportFormat.value,
+    template: reportTemplate.value,
+    templateDescription: reportTemplateDescription.value,
+  }) });
+}
+
+/** Confirm the mind-map dialog: build the prompt and generate in Studio. */
+function confirmMindmap(): void {
+  if (busy.value) return;
+  const card = STUDIO_CARDS.find(item => item.kind === "mindmap");
+  if (!card) return;
+  mindmapDialogOpen.value = false;
+  void send({ artifact: "mindmap", mode: card.mode, prompt: buildMindmapPrompt(mindmapTopic.value, mindmapLanguage.value) });
+}
+
+/** Confirm the flashcards dialog: build the prompt and generate in Studio. */
+function confirmFlashcards(): void {
+  if (busy.value) return;
+  const card = STUDIO_CARDS.find(item => item.kind === "flashcards");
+  if (!card) return;
+  flashcardDialogOpen.value = false;
+  void send({ artifact: "flashcards", mode: card.mode, prompt: buildFlashcardsPrompt({
+    count: flashcardCount.value,
+    difficulty: flashcardDifficulty.value,
+    images: flashcardImages.value,
+    language: flashcardLanguage.value,
+    topic: flashcardTopic.value,
+  }) });
+}
+
+/** Confirm the quiz dialog: build the prompt and generate in Studio. */
+function confirmQuiz(): void {
+  if (busy.value) return;
+  const card = STUDIO_CARDS.find(item => item.kind === "quiz");
+  if (!card) return;
+  quizDialogOpen.value = false;
+  void send({ artifact: "quiz", mode: card.mode, prompt: buildQuizPrompt({
+    count: quizCount.value,
+    difficulty: quizDifficulty.value,
+    images: quizImages.value,
+    types: quizTypes.value,
+    language: quizLanguage.value,
+    topic: quizTopic.value,
+  }) });
 }
 
 /** 点击回答下方的推荐问题：保持当前模式，直接发出追问。 */
@@ -662,7 +1085,7 @@ function sendSuggestion(questionText: string) {
 </script>
 
 <template>
-  <main class="research-page" :class="{ 'sources-folded': !sourcesPanelOpen, 'studio-folded': !studioPanelOpen }" aria-labelledby="research-title">
+  <main ref="researchPage" class="research-page" :class="{ 'sources-folded': !sourcesPanelOpen, 'studio-folded': !studioPanelOpen && !readerNote, 'studio-reading': Boolean(readerNote), 'studio-resizing': resizingStudio }" :style="readerNote && studioReaderWidth ? { gridTemplateColumns: `${sourcesPanelOpen ? 'minmax(200px, 250px)' : '44px'} minmax(0, 1fr) ${studioReaderWidth}px` } : undefined" aria-labelledby="research-title">
     <aside class="history sources-panel" aria-label="来源与对话">
       <button type="button" class="panel-head" :aria-expanded="sourcesPanelOpen"
         data-role="sources-collapse" @click="toggleSourcesPanel">
@@ -671,9 +1094,7 @@ function sendSuggestion(questionText: string) {
         <span class="fold-chevron" :class="{ open: sourcesPanelOpen }" aria-hidden="true">▾</span>
       </button>
       <template v-if="sourcesPanelOpen">
-      <select v-model="activeGroupId" class="library-select" aria-label="选择文献库" data-role="library-select">
-        <option v-for="group in paperGroups" :key="group.id" :value="group.id">{{ group.emoji ? `${group.emoji} ` : "" }}{{ group.name }}</option>
-      </select>
+      <p v-if="activeGroup" class="library-name" data-role="library-name">{{ activeGroup.emoji ? `${activeGroup.emoji} ` : "" }}{{ activeGroup.name }}</p>
       <div class="sources-actions">
         <label class="source-all" data-role="source-all">
           <input type="checkbox" :checked="sourceIds.length > 0
@@ -722,7 +1143,7 @@ function sendSuggestion(questionText: string) {
         </ul>
       </section>
       <div ref="conversationEl" class="conversation" @scroll.passive="onConversationScroll">
-        <div v-if="busy && running" class="running-block thoughts" data-role="research-running">
+        <div v-if="busy && running && !running.studio" class="running-block thoughts" data-role="research-running">
           <p class="running-title">
             <span class="thoughts-dot pulse" aria-hidden="true" />
             思考中…
@@ -765,7 +1186,12 @@ function sendSuggestion(questionText: string) {
                 </li>
               </ol>
             </details>
-            <div class="answer" v-html="renderAnswer(turn)" @click="onAnswerClick" />
+            <div v-if="isHtmlArtifactTurn(turn)" class="answer artifact-answer">
+              <button type="button" class="artifact-link" data-role="artifact-link" @click="openTurnArtifact(turn)">
+                📊 已生成演示文稿：{{ htmlArtifactTitle(turn) }} · 点击查看
+              </button>
+            </div>
+            <div v-else class="answer" v-html="renderAnswer(turn)" @click="onAnswerClick" />
             <div class="answer-actions">
               <button type="button" class="action-text" :disabled="noteBusy" data-action="save-note" @click="editNote(active!, turn)">
                 <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
@@ -820,7 +1246,7 @@ function sendSuggestion(questionText: string) {
           {{ storageError }} <button v-if="!historyReady" type="button" @click="restoreHistory">重试</button>
         </p>
         <p v-if="error" class="notice" role="alert">{{ error }}</p>
-        <form class="composer" @submit.prevent="send">
+        <form class="composer" @submit.prevent="send()">
           <div class="composer-pill">
             <button type="button" class="tune" aria-label="研究选项" :aria-expanded="optionsOpen"
               data-action="research-options" @click="optionsOpen = !optionsOpen">⚙</button>
@@ -884,34 +1310,136 @@ function sendSuggestion(questionText: string) {
         </div>
       </div>
     </section>
-    <aside v-if="studioOpen" class="studio" data-role="studio" aria-label="Studio 产出">
+    <aside v-if="studioOpen" class="studio" :class="{ 'studio--reading': Boolean(readerNote) }" data-role="studio" aria-label="Studio 产出">
+      <div v-if="readerNote && !readerFullscreen" class="studio-resizer" data-role="studio-resizer"
+        role="separator" aria-orientation="vertical" aria-label="调整 Studio 宽度"
+        @pointerdown="startStudioResize"></div>
+      <NoteReader v-if="readerNote" inline :fullscreen="readerFullscreen" :title="readerNote.title" :meta="readerNote.meta"
+        :markdown="readerNote.markdown" :kind="readerNote.kind" :show-topic="Boolean(readerNote.notebookId)"
+        :deletable="Boolean(readerNote.artifactId)"
+        @close="closeReader" @open-topic="openReaderTopic" @delete="removeReaderArtifact"
+        @toggle-fullscreen="toggleReaderFullscreen" />
+      <template v-else>
       <button type="button" class="panel-head" :aria-expanded="studioPanelOpen"
         data-role="studio-collapse" @click="toggleStudioPanel">
         <span class="panel-title">Studio</span>
-        <span v-if="!studioPanelOpen" class="panel-hint">{{ studioNotes.length }} 条笔记</span>
+        <span v-if="!studioPanelOpen" class="panel-hint">{{ artifacts.length + studioNotes.length }} 项</span>
         <span class="fold-chevron" :class="{ open: studioPanelOpen }" aria-hidden="true">▾</span>
       </button>
       <template v-if="studioPanelOpen">
+      <p v-if="busy && running?.studio" role="status" data-role="studio-running">
+        正在生成 Studio 产出… <button type="button" data-action="studio-stop" @click="stop">停止</button>
+      </p>
       <div class="studio-cards">
         <button v-for="card in studioCards" :key="card.label" type="button" data-role="studio-card"
-          :title="card.text" :disabled="busy" @click="sendPrompt(card)">
+          :title="card.text" :disabled="busy" @click="generateArtifact(card)">
           <span class="card-icon" aria-hidden="true">{{ card.icon }}</span>{{ card.label }}
         </button>
       </div>
+      <p class="panel-title">产出物</p>
+      <ul class="studio-notes" data-role="studio-artifacts">
+        <li v-for="artifact in artifacts" :key="artifact.id" data-role="studio-artifact"
+          :data-kind="artifact.kind">
+          <form v-if="renamingId === artifact.id" class="artifact-rename" data-role="artifact-rename"
+            @submit.prevent="commitRename(artifact.id)" @click.stop>
+            <input v-model="renameValue" data-role="rename-input" maxlength="80"
+              :aria-label="`重命名 ${artifact.title || '产出物'}`" />
+            <button type="submit" data-role="rename-save">保存</button>
+            <button type="button" data-action="cancel-rename" @click="cancelRename">取消</button>
+          </form>
+          <button v-else type="button" :title="artifact.content" @click="openArtifact(artifact)">
+            <span class="artifact-icon" data-role="artifact-icon" :data-kind="artifact.kind"
+              :title="KIND_LABELS[artifact.kind]" aria-hidden="true">{{ KIND_ICONS[artifact.kind] ?? "📄" }}</span>
+            <span class="artifact-text">
+              <strong>{{ artifact.title || "未命名产出物" }}</strong>
+              <span class="scope">{{ artifactMeta(artifact) }}</span>
+            </span>
+          </button>
+          <button v-if="renamingId !== artifact.id" type="button" class="artifact-menu-toggle"
+            data-action="artifact-menu" :aria-expanded="openArtifactMenu === artifact.id"
+            :aria-label="`${artifact.title || '产出物'} 更多操作`" title="更多操作"
+            @click.stop="toggleArtifactMenu(artifact.id)">⋯</button>
+          <div v-if="openArtifactMenu === artifact.id" class="artifact-menu" data-role="artifact-menu"
+            role="menu" @click.stop>
+            <button v-if="artifact.kind === 'html'" type="button" role="menuitem" data-action="start-slideshow"
+              @click="startSlideshow(artifact)">▶ 开始播放幻灯片</button>
+            <button type="button" role="menuitem" data-action="rename-artifact"
+              @click="beginRename(artifact)">✎ 重命名</button>
+            <template v-if="artifact.kind === 'html'">
+              <button type="button" role="menuitem" data-action="export-pdf"
+                :disabled="exportingArtifact === artifact.id" @click="downloadArtifact(artifact, 'pdf')">下载 PDF 文档 (.pdf)</button>
+              <button type="button" role="menuitem" data-action="export-pptx"
+                :disabled="exportingArtifact === artifact.id" @click="downloadArtifact(artifact, 'pptx')">下载 PowerPoint (.pptx)</button>
+            </template>
+            <button type="button" role="menuitem" data-action="artifact-info"
+              @click="showArtifactInfo(artifact)">查看提示和来源</button>
+            <button v-if="artifact.kind === 'html'" type="button" role="menuitem" data-action="open-artifact-tab"
+              @click="openArtifactInTab(artifact)">在新标签页中打开</button>
+            <button type="button" role="menuitem" data-action="delete-artifact"
+              @click="removeArtifact(artifact.id)">删除</button>
+          </div>
+        </li>
+      </ul>
+      <p v-if="actionNotice" class="notice" role="status" data-role="artifact-notice">{{ actionNotice }}</p>
+      <p v-if="!artifacts.length" class="scope">还没有产出物。点击上面的卡片生成。</p>
       <p class="panel-title">已保存的笔记</p>
       <ul class="studio-notes" data-role="studio-notes">
         <li v-for="{ notebook, note } in studioNotes" :key="note.id" data-role="studio-note">
           <button type="button" :title="note.text" @click="openStudioNote(notebook, note)">
-            <strong>{{ note.title || "未命名笔记" }}</strong>
-            <span class="scope">{{ notebook.sources.length }} 个来源 · {{ notebook.title }}</span>
+            <span class="artifact-icon" data-role="artifact-icon" data-kind="note" title="已保存的笔记"
+              aria-hidden="true">📝</span>
+            <span class="artifact-text">
+              <strong>{{ note.title || "未命名笔记" }}</strong>
+              <span class="scope">{{ notebook.sources.length }} 个来源 · {{ notebook.title }}</span>
+            </span>
           </button>
         </li>
       </ul>
       <p v-if="!studioNotes.length" class="scope">还没有笔记。回答下方的「保存到专题」会出现在这里。</p>
       </template>
+      </template>
     </aside>
     <!-- Generated-image lightbox: click an answer image to view the original
          full size and save it anywhere via the native dialog. -->
+    <ReportDialog v-if="reportDialogOpen" v-model:format="reportFormat"
+      v-model:template="reportTemplate" v-model:template-description="reportTemplateDescription"
+      :busy="busy" @close="reportDialogOpen = false" @generate="confirmReport" />
+    <MindMapDialog v-if="mindmapDialogOpen" v-model:language="mindmapLanguage" v-model:topic="mindmapTopic"
+      :sources-label="`${sourceIds.length} 个来源`" :busy="busy"
+      @close="mindmapDialogOpen = false" @generate="confirmMindmap" />
+    <FlashcardDialog v-if="flashcardDialogOpen" v-model:count="flashcardCount"
+      v-model:difficulty="flashcardDifficulty" v-model:images="flashcardImages"
+      v-model:language="flashcardLanguage" v-model:topic="flashcardTopic"
+      :sources-label="`${sourceIds.length} 个来源`" :busy="busy"
+      @close="flashcardDialogOpen = false" @generate="confirmFlashcards" />
+    <QuizDialog v-if="quizDialogOpen" v-model:count="quizCount"
+      v-model:difficulty="quizDifficulty" v-model:images="quizImages"
+      v-model:types="quizTypes" v-model:language="quizLanguage" v-model:topic="quizTopic"
+      :sources-label="`${sourceIds.length} 个来源`" :busy="busy"
+      @close="quizDialogOpen = false" @generate="confirmQuiz" />
+    <DeckDialog v-if="deckDialogOpen" v-model:format="deckFormat" v-model:language="deckLanguage"
+      v-model:duration="deckDuration" v-model:description="deckDescription" v-model:outline-first="deckOutlineFirst"
+      :sources-label="`${sourceIds.length} 个来源`" :busy="busy"
+      @close="deckDialogOpen = false" @generate="confirmDeck" />
+    <DeckOutlineDialog v-if="deckOutlineOpen" v-model:outline="deckOutline" :busy="busy"
+      @close="deckOutlineOpen = false" @generate="confirmDeckOutline" />
+    <div v-if="artifactInfo" class="artifact-info-overlay" data-role="artifact-info" role="dialog"
+      aria-modal="true" aria-label="查看提示和来源" @click.self="artifactInfo = null">
+      <section class="artifact-info-panel">
+        <header class="artifact-info-head">
+          <h2>查看提示和来源</h2>
+          <button type="button" data-action="close-info" aria-label="关闭" @click="artifactInfo = null">✕</button>
+        </header>
+        <h3>{{ artifactInfo.title || "未命名产出物" }}</h3>
+        <p class="panel-title">提示词</p>
+        <p class="artifact-info-prompt" data-role="artifact-prompt">{{ artifactInfo.prompt || "（这条产出物没有记录提示词）" }}</p>
+        <p class="panel-title">来源（{{ artifactInfo.sourceIds.length }}）</p>
+        <ul v-if="artifactInfo.sourceIds.length" class="artifact-info-sources" data-role="artifact-sources">
+          <li v-for="sourceId in artifactInfo.sourceIds" :key="sourceId">{{ artifactSourceTitle(sourceId) }}</li>
+        </ul>
+        <p v-else class="scope">没有记录来源。</p>
+      </section>
+    </div>
     <div v-if="lightbox" class="img-lightbox" data-role="img-lightbox" @click.self="closeLightbox">
       <img :src="lightbox.src" alt="生成图片原图" />
       <div class="lightbox-bar">
@@ -922,8 +1450,6 @@ function sendSuggestion(questionText: string) {
         <span v-if="imageTip" class="save-tip" data-role="save-tip">{{ imageTip }}</span>
       </div>
     </div>
-  <NoteReader v-if="readerNote" :title="readerNote.title" :meta="readerNote.meta"
-    :markdown="readerNote.markdown" @close="closeReader" @open-topic="openReaderTopic" />
   </main>
 </template>
 
@@ -933,6 +1459,11 @@ function sendSuggestion(questionText: string) {
 .research-page.sources-folded { grid-template-columns: 44px minmax(0, 1fr) minmax(215px, 265px); }
 .research-page.studio-folded { grid-template-columns: minmax(200px, 250px) minmax(0, 1fr) 44px; }
 .research-page.sources-folded.studio-folded { grid-template-columns: 44px minmax(0, 1fr) 44px; }
+/* Studio 打开内容时就地展开这一列，而不是另开弹层（参考 NotebookLM）。
+   宽度可拖拽（--studio-read-width 由拖动写入）。 */
+.research-page.studio-reading { grid-template-columns: minmax(200px, 250px) minmax(0, 1fr) minmax(420px, 46vw); }
+.research-page.sources-folded.studio-reading { grid-template-columns: 44px minmax(0, 1fr) minmax(420px, 46vw); }
+.research-page.studio-resizing { transition: none; }
 .sources-folded .history, .studio-folded .studio { padding: 12px 4px; }
 .sources-folded .panel-head .panel-title, .sources-folded .panel-head .panel-hint,
 .studio-folded .panel-head .panel-title, .studio-folded .panel-head .panel-hint { display: none; }
@@ -946,7 +1477,7 @@ function sendSuggestion(questionText: string) {
 .panel-hint { font-size: 11px; color: var(--fg-dim); opacity: 0.8; }
 .fold-chevron { margin-left: auto; font-size: 10px; color: var(--fg-dim); transition: transform 0.15s ease; transform: rotate(-90deg); }
 .fold-chevron.open { transform: rotate(0deg); }
-.library-select { width: 100%; margin-bottom: 8px; }
+.library-name { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--fg-dim); }
 .sources-actions { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .sources-actions button { flex: 1; }
 .source-all { display: flex; gap: 4px; align-items: center; font-size: 13px; color: var(--fg-dim); white-space: nowrap; }
@@ -1068,6 +1599,7 @@ blockquote { margin: 10px 0; white-space: pre-wrap; }
 @media (max-width: 1180px) {
   .research-page { grid-template-columns: minmax(200px, 250px) minmax(0, 1fr); }
   .studio { position: fixed; top: 0; right: 0; bottom: 0; width: min(300px, 86vw); z-index: 40; box-shadow: -8px 0 24px rgba(0, 0, 0, 0.2); }
+  .studio--reading { width: min(560px, 94vw); }
 }
 @media (max-width: 620px) {
   .research-page { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
@@ -1077,6 +1609,14 @@ blockquote { margin: 10px 0; white-space: pre-wrap; }
 .turn-status { font-size: 12px; display: flex; gap: 10px; align-items: center; color: var(--fg-dim); }
 .turn-status[data-status="failed"] { color: #b3261e; }
 .turn-status button { font-size: 12px; }
+.artifact-answer { margin-bottom: 10px; }
+.artifact-link {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 9px 14px; border-radius: 10px; border: 1px solid #c7d4e8;
+  background: #f6f9ff; color: #1f4f9a; font-size: 13px; cursor: pointer;
+  text-align: left;
+}
+.artifact-link:hover { border-color: #1f6feb; }
 .running-block { margin-bottom: 12px; }
 .running-title { display: flex; gap: 10px; align-items: center; font-size: 13px; margin: 0; color: var(--fg-dim); }
 .running-block ol { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; font-size: 12px; color: var(--fg-dim); }
@@ -1092,12 +1632,110 @@ blockquote { margin: 10px 0; white-space: pre-wrap; }
 .step-input { margin: 0 4px; }
 .step-summary { display: block; }
 .studio { padding: 18px 12px; overflow: auto; background: var(--panel); border-left: 1px solid var(--line); }
+.studio--reading { padding: 0; overflow: hidden; display: flex; flex-direction: column; position: relative; }
+.studio-resizer {
+  position: absolute; top: 0; left: -3px; width: 8px; height: 100%;
+  cursor: col-resize; z-index: 5; touch-action: none;
+}
+.studio-resizer:hover, .studio-resizer:active { background: var(--accent-soft); }
 .studio-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 16px; }
 .studio-cards button { display: flex; gap: 6px; align-items: center; justify-content: flex-start; padding: 9px 10px; border-radius: 10px; font-size: 13px; }
 .card-icon { flex: none; }
-.studio-notes { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-.studio-notes button { display: grid; gap: 2px; text-align: left; width: 100%; padding: 8px 10px; border-radius: 10px; }
+.studio-notes { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
+.studio-notes li { position: relative; min-width: 0; }
+.studio-notes button {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 2px 8px;
+  align-items: start;
+  text-align: left;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 10px;
+}
+.studio-notes .artifact-icon { font-size: 16px; line-height: 1.4; text-align: center; }
+.studio-notes .artifact-text { display: grid; gap: 2px; min-width: 0; }
 .studio-notes .scope { font-size: 12px; }
+.studio-notes li[data-role="studio-artifact"] button { padding-right: 30px; }
+.studio-notes .artifact-delete {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-dim, var(--muted));
+  font-size: 11px;
+  cursor: pointer;
+}
+.studio-notes .artifact-delete:hover { background: var(--bg-hover, rgba(0, 0, 0, 0.06)); color: var(--fg); }
+.studio-notes button.artifact-menu-toggle {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-dim, var(--muted));
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+.studio-notes .artifact-menu-toggle:hover { background: var(--bg-hover, rgba(0, 0, 0, 0.06)); color: var(--fg); }
+.artifact-menu {
+  position: absolute;
+  z-index: 30;
+  top: 32px;
+  right: 4px;
+  min-width: 188px;
+  display: grid;
+  gap: 2px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
+}
+.studio-notes .artifact-menu button,
+.artifact-menu button {
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  font-size: 13px;
+  color: var(--fg);
+  cursor: pointer;
+}
+.studio-notes .artifact-menu button:hover:not(:disabled),
+.artifact-menu button:hover:not(:disabled) { background: var(--bg-hover, rgba(0, 0, 0, 0.06)); }
+.studio-notes .artifact-menu button:disabled,
+.artifact-menu button:disabled { opacity: 0.5; cursor: default; }
+.artifact-rename { display: flex; gap: 6px; align-items: center; padding: 4px 2px; width: 100%; min-width: 0; }
+.artifact-rename input { flex: 1 1 0; width: 0; min-width: 0; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--accent); font-size: 13px; }
+.studio-notes .artifact-rename button { flex: none; width: auto; display: inline-flex; padding: 5px 8px; border-radius: 8px; font-size: 12px; }
+.artifact-info-overlay { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 24px; background: rgba(15, 20, 30, 0.35); }
+.artifact-info-panel { width: min(620px, 100%); max-height: 80vh; overflow: auto; padding: 20px 22px; border-radius: 16px; background: var(--panel); box-shadow: 0 18px 50px rgba(0, 0, 0, 0.25); }
+.artifact-info-head { display: flex; align-items: center; justify-content: space-between; }
+.artifact-info-head h2 { margin: 0; font-size: 16px; }
+.artifact-info-head button { border: 0; background: transparent; font-size: 16px; cursor: pointer; }
+.artifact-info-panel h3 { margin: 12px 0 4px; font-size: 15px; }
+.artifact-info-prompt { margin: 0 0 12px; padding: 10px 12px; border-radius: 10px; background: var(--bg-elev, rgba(0, 0, 0, 0.03)); font-size: 13px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.artifact-info-sources { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 13px; line-height: 1.5; }
 .suggestions { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin: 8px 0 16px; }
 .suggestions button { display: flex; flex-direction: column; justify-content: space-between; gap: 14px; text-align: left; padding: 14px 16px; border-radius: 16px; background: var(--bg-elev); font-size: 13.5px; line-height: 1.55; color: var(--fg); }
 .suggestions button .q { overflow-wrap: anywhere; }
