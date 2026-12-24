@@ -57,6 +57,44 @@ describe("NoteReader", () => {
     w.unmount();
   });
 
+  it("hides the revise affordance unless the artifact is revisable", () => {
+    const w = mount(NoteReader, {
+      props: { title: "T", markdown: "## A\n正文", deletable: true },
+    });
+    expect(w.find('[data-action="revise-artifact"]').exists()).toBe(false);
+    w.unmount();
+  });
+
+  it("opens the revise form and emits instruction plus section", async () => {
+    const w = mount(NoteReader, {
+      props: { title: "T", markdown: "## A\n正文", revisable: true },
+    });
+    await w.get('[data-action="revise-artifact"]').trigger("click");
+    const form = w.find('[data-role="revise-form"]');
+    expect(form.exists()).toBe(true);
+    await form.get('[data-role="revise-instruction"]').setValue("  把结论改成两步  ");
+    await form.get('[data-role="revise-section"]').setValue(" ## A ");
+    await form.get('[data-action="revise-submit"]').trigger("click");
+    expect(w.emitted("revise")).toEqual([[{ instruction: "把结论改成两步", section: "## A" }]]);
+    expect(w.find('[data-role="revise-form"]').exists()).toBe(false);
+    w.unmount();
+  });
+
+  it("emits an empty section when it is omitted and refuses empty instructions", async () => {
+    const w = mount(NoteReader, {
+      props: { title: "T", markdown: "## A\n正文", revisable: true },
+    });
+    await w.get('[data-action="revise-artifact"]').trigger("click");
+    const form = w.get('[data-role="revise-form"]');
+    await form.get('[data-role="revise-instruction"]').setValue("   ");
+    await form.get('[data-action="revise-submit"]').trigger("click");
+    expect(w.emitted("revise")).toBeFalsy();
+    await form.get('[data-role="revise-instruction"]').setValue("重写主体");
+    await form.get('[data-action="revise-submit"]').trigger("click");
+    expect(w.emitted("revise")).toEqual([[{ instruction: "重写主体", section: "" }]]);
+    w.unmount();
+  });
+
   it("toggles fullscreen in inline mode and reflects the fullscreen prop", async () => {
     const w = mount(NoteReader, {
       props: { title: "T", markdown: "正文", inline: true },

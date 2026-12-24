@@ -206,6 +206,7 @@ pub fn run() {
             research_history::load_research_history,
             research_history::save_research_note,
             studio::list_studio_artifacts,
+            studio::revise_studio_artifact,
             studio::save_studio_artifact,
             studio::delete_studio_artifact,
             studio::rename_studio_artifact,

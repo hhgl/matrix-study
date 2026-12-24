@@ -19,6 +19,7 @@ const deleteArtifactMock = vi.fn();
 const renameArtifactMock = vi.fn();
 const exportArtifactMock = vi.fn();
 const openArtifactPageMock = vi.fn();
+const reviseArtifactMock = vi.fn();
 
 const CATALOG: SkillCatalog = {
   skills: [
@@ -104,6 +105,7 @@ vi.mock("../api", async (importOriginal) => {
     renameStudioArtifact: (...a: unknown[]) => renameArtifactMock(...a),
     exportStudioArtifact: (...a: unknown[]) => exportArtifactMock(...a),
     openStudioArtifactPage: (...a: unknown[]) => openArtifactPageMock(...a),
+    reviseStudioArtifact: (...a: unknown[]) => reviseArtifactMock(...a),
   };
 });
 
@@ -147,6 +149,7 @@ beforeEach(() => {
   renameArtifactMock.mockReset().mockImplementation(async (_id: string, title: string) => title);
   exportArtifactMock.mockReset().mockResolvedValue("已导出 PDF 文档：/tmp/deck.pdf (10 bytes)");
   openArtifactPageMock.mockReset().mockResolvedValue("/tmp/deck.html");
+  reviseArtifactMock.mockReset();
 });
 
 describe("ResearchAssistant skills", () => {
@@ -1174,6 +1177,37 @@ describe("ResearchAssistant Studio artifacts", () => {
     expect(w.find(".reader-overlay").exists()).toBe(false);
     expect(w.get("main").classes()).toContain("studio-reading");
     expect(studio.text()).not.toContain("演示文稿");
+    w.unmount();
+  });
+
+  it("revises one section from the reader and keeps the original", async () => {
+    const artifact: StudioArtifact = {
+      id: "art-r",
+      notebookId: "",
+      kind: "report",
+      title: "调研报告",
+      content: "# 报告\n\n## 背景\n背景内容。\n\n## 方法\n旧方法内容。\n\n## 结论\n结论内容。\n",
+      sourceIds: ["paper-demo"],
+      createdAt: 1,
+    };
+    const revised: StudioArtifact = { ...artifact, id: "art-r2", createdAt: 2, content: "# 报告\n\n## 背景\n背景内容。\n\n## 方法\n新的两步闭环。\n\n## 结论\n结论内容。\n", prompt: "修订自 art-r（## 方法）：把方法改成两步闭环" };
+    listArtifactsMock.mockResolvedValue([artifact]);
+    reviseArtifactMock.mockResolvedValue(revised);
+    const w = mountAssistant();
+    await flushPromises();
+    await w.findAll('[data-role="studio-artifact"] button')[0]!.trigger("click");
+    expect(w.find('[data-role="note-reader"]').exists()).toBe(true);
+    await w.get('[data-action="revise-artifact"]').trigger("click");
+    const form = w.get('[data-role="revise-form"]');
+    await form.get('[data-role="revise-instruction"]').setValue("把方法改成两步闭环");
+    await form.get('[data-role="revise-section"]').setValue("## 方法");
+    await form.get('[data-action="revise-submit"]').trigger("click");
+    await flushPromises();
+    expect(reviseArtifactMock).toHaveBeenCalledWith("art-r", "把方法改成两步闭环", "## 方法");
+    expect(w.get('[data-role="note-reader"]').text()).toContain("新的两步闭环");
+    expect(w.get('[data-role="artifact-notice"]').text()).toContain("原版保留");
+    await w.get('[data-action="close-reader"]').trigger("click");
+    expect(w.findAll('[data-role="studio-artifact"]').length).toBe(2);
     w.unmount();
   });
 

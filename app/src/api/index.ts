@@ -1487,6 +1487,20 @@ export function saveStudioArtifact(artifact: {
   return invoke("save_studio_artifact", artifact);
 }
 
+/** Asks the model to rewrite ONE markdown section of an artifact; the
+ * original artifact is kept and the revision is returned as a new artifact. */
+export function reviseStudioArtifact(
+  id: string,
+  instruction: string,
+  section?: string,
+): Promise<StudioArtifact> {
+  return invoke("revise_studio_artifact", {
+    id,
+    instruction,
+    section: section?.trim() ? section.trim() : null,
+  });
+}
+
 export function renameStudioArtifact(id: string, title: string): Promise<string> {
   return invoke("rename_studio_artifact", { id, title });
 }

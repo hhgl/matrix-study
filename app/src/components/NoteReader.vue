@@ -26,10 +26,18 @@ const props = withDefaults(
     inline?: boolean;
     /** Expanded to cover the whole window (CSS fullscreen from the parent). */
     fullscreen?: boolean;
+    /** Whether "AI 修订" (rewrite one section) is offered (markdown artifacts). */
+    revisable?: boolean;
   }>(),
-  { kind: "markdown", showTopic: true, deletable: false, inline: false, fullscreen: false },
+  { kind: "markdown", showTopic: true, deletable: false, inline: false, fullscreen: false, revisable: false },
 );
-const emit = defineEmits<{ close: []; "open-topic": []; delete: []; "toggle-fullscreen": [] }>();
+const emit = defineEmits<{
+  close: [];
+  "open-topic": [];
+  delete: [];
+  "toggle-fullscreen": [];
+  revise: [payload: { instruction: string; section: string }];
+}>();
 
 const html = computed(() => renderMarkdown(hideImageMarkers(props.markdown)));
 const htmlMode = computed(() => props.kind === "html" || looksLikeHtmlDocument(props.markdown));
@@ -87,6 +95,26 @@ function onBackdrop(): void {
 
 onMounted(() => window.addEventListener("keydown", onKey));
 onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
+/// AI 修订：指令 + 可选小节标题；空指令不发事件。
+const reviseOpen = ref(false);
+const reviseInstruction = ref("");
+const reviseSection = ref("");
+
+function toggleRevise(): void {
+  reviseOpen.value = !reviseOpen.value;
+  if (reviseOpen.value) {
+    reviseInstruction.value = "";
+    reviseSection.value = "";
+  }
+}
+
+function submitRevise(): void {
+  const instruction = reviseInstruction.value.trim();
+  if (!instruction) return;
+  emit("revise", { instruction, section: reviseSection.value.trim() });
+  reviseOpen.value = false;
+}
+
 </script>
 
 <template>
@@ -101,12 +129,22 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
         </div>
         <div class="reader-head-actions">
           <button v-if="showTopic" type="button" data-action="open-topic" @click="emit('open-topic')">打开专题</button>
+          <button v-if="revisable && !reviseOpen" type="button" data-action="revise-artifact"
+            @click="toggleRevise">AI 修订</button>
           <button v-if="deletable" type="button" data-action="delete-artifact" @click="emit('delete')">删除</button>
           <button v-if="inline" type="button" data-action="toggle-fullscreen"
             @click="emit('toggle-fullscreen')">{{ fullscreen ? "退出全屏" : "全屏" }}</button>
           <button type="button" data-action="close-reader" @click="emit('close')">关闭</button>
         </div>
       </header>
+      <form v-if="reviseOpen" class="revise-form" data-role="revise-form" @submit.prevent="submitRevise">
+        <input v-model="reviseInstruction" data-role="revise-instruction" type="text"
+          placeholder="修订指令，如：把结论改成两步闭环" aria-label="修订指令" />
+        <input v-model="reviseSection" data-role="revise-section" type="text"
+          placeholder="小节标题（留空＝自动选最长小节）" aria-label="小节标题" />
+        <button type="submit" data-action="revise-submit" @click.prevent="submitRevise">生成修订版</button>
+        <button type="button" data-action="revise-cancel" @click="toggleRevise">取消</button>
+      </form>
       <div class="reader-content">
         <div ref="bodyEl" class="reader-body" :class="{ 'reader-body--html': htmlMode }">
           <iframe
@@ -147,6 +185,16 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
   align-items: center;
   justify-content: center;
   padding: 28px;
+}
+.revise-form {
+  display: flex;
+  gap: 8px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border, #e2e2e2);
+}
+.revise-form input {
+  flex: 1;
+  min-width: 0;
 }
 .reader-inline.reader-fullscreen {
   position: fixed;

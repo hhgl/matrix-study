@@ -46,6 +46,59 @@ fn checked_title(title: &str, content: &str, kind: &str) -> String {
     title.chars().take(MAX_TITLE_CHARS).collect()
 }
 
+/// Splits markdown into `(heading_line, block)` sections. The preamble
+/// (text before the first heading) keeps an empty heading line. Blocks keep
+/// their heading so a revision can be spliced back byte-for-byte elsewhere.
+pub(crate) fn split_sections(content: &str) -> Vec<(String, String)> {
+    let mut sections: Vec<(String, String)> = Vec::new();
+    for line in content.lines() {
+        let is_heading = line.starts_with('#') && !line.starts_with("#!");
+        if is_heading {
+            sections.push((line.trim_end().to_string(), String::new()));
+        } else {
+            if sections.is_empty() {
+                sections.push((String::new(), String::new()));
+            }
+            let block = &mut sections.last_mut().unwrap().1;
+            block.push_str(line);
+            block.push('\n');
+        }
+    }
+    sections
+}
+
+/// Returns the section blocks joined back into one document, with the block
+/// under `heading` replaced by `replacement`. Unknown headings are refused —
+/// a revision must never silently rewrite the whole document.
+pub(crate) fn splice_section(
+    content: &str,
+    heading: &str,
+    replacement: &str,
+) -> Result<String, String> {
+    let mut replaced = false;
+    let mut out = String::new();
+    for (line, block) in split_sections(content) {
+        if line == heading {
+            replaced = true;
+            out.push_str(replacement.trim_end());
+            out.push('\n');
+        } else {
+            if !line.is_empty() {
+                out.push_str(&line);
+                out.push('\n');
+            }
+            out.push_str(block.trim_end());
+            if !block.trim_end().is_empty() {
+                out.push('\n');
+            }
+        }
+    }
+    if !replaced {
+        return Err(format!("找不到要修改的小节：{heading}"));
+    }
+    Ok(out.trim_end().to_string())
+}
+
 fn next_stamp(store: &SessionStore) -> Result<i64, String> {
     let latest = store
         .studio_artifacts(None)?
@@ -107,6 +160,49 @@ pub(crate) fn forget(store: &SessionStore, id: &str) -> Result<bool, String> {
     store.delete_studio_artifact(id.trim())
 }
 
+/// 单次小节改写的系统提示：只输出目标小节，标题行逐字保留。
+pub(crate) const REVISE_SYSTEM: &str = "你是 Studio 文档编辑器。只改写指定小节：输出该小节完整的 Markdown 块，第一行必须逐字保留原小节标题行。不要输出其它小节、代码围栏或解释。保持文档其余部分不动。";
+
+/// 按产物类型组装修订提示词：大纲 + 目标小节原文 + 指令。
+/// 未指明小节时取最长的标题块（通常是主体）。返回 (目标标题行, 用户提示词)。
+pub(crate) fn build_revision_prompt(
+    artifact: &StudioArtifact,
+    instruction: &str,
+    section: Option<&str>,
+) -> Result<(String, String), String> {
+    let sections = split_sections(&artifact.content);
+    let target = section
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            sections
+                .iter()
+                .filter(|(heading, _)| !heading.is_empty())
+                .max_by_key(|(_, body)| body.chars().count())
+                .map(|(heading, _)| heading.clone())
+        })
+        .ok_or_else(|| "该产出物没有可修改的小节。".to_string())?;
+    let target_body = sections
+        .iter()
+        .find(|(heading, _)| *heading == target)
+        .map(|(_, body)| body.trim().to_string())
+        .ok_or_else(|| format!("找不到要修改的小节：{target}"))?;
+    let mut user = format!("文档类型：{}\n大纲：\n", artifact.kind);
+    for (heading, _) in sections.iter().filter(|(h, _)| !h.is_empty()) {
+        user.push_str(&format!("- {heading}\n"));
+    }
+    user.push_str(&format!(
+        "\n【要修改的小节原文】\n{}\n\n【修改指令】\n{instruction}",
+        target_body
+    ));
+    Ok((target, user))
+}
+
+pub(crate) fn find_artifact(store: &SessionStore, id: &str) -> Result<StudioArtifact, String> {
+    find(store, id)
+}
+
 fn find(store: &SessionStore, id: &str) -> Result<StudioArtifact, String> {
     let id = id.trim();
     store
@@ -155,6 +251,20 @@ pub fn list_studio_artifacts(
     notebook_id: Option<String>,
 ) -> Result<Vec<StudioArtifact>, String> {
     list(&state.open_store()?, notebook_id.as_deref())
+}
+
+/// AI 修订一个 Studio 产物的小节：只重写目标小节，原版保留为另一条产物。
+#[tauri::command]
+pub async fn revise_studio_artifact(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    instruction: String,
+    section: Option<String>,
+) -> Result<StudioArtifact, String> {
+    let _ = state.begin_task();
+    state
+        .revise_studio_artifact(&id, &instruction, section)
+        .await
 }
 
 #[tauri::command]
@@ -267,6 +377,50 @@ mod tests {
     fn store() -> SessionStore {
         let dir = tempfile::tempdir().unwrap();
         SessionStore::open(&dir.path().join("study.db")).unwrap()
+    }
+
+    #[test]
+    fn build_revision_prompt_defaults_to_the_longest_section_and_rejects_unknown() {
+        let artifact = StudioArtifact {
+            id: "s1".into(),
+            notebook_id: "n".into(),
+            kind: "report".into(),
+            title: "T".into(),
+            content: "# 报告\n\n## 背景一\n短\n\n## 方法\n很长的正文内容在这里。\n".into(),
+            source_ids: vec![],
+            prompt: String::new(),
+            created_at: 1,
+        };
+        let (target, user) = build_revision_prompt(&artifact, "改写", None).unwrap();
+        assert_eq!(target, "## 方法");
+        assert!(user.contains("- ## 背景"));
+        assert!(user.contains("很长的正文内容"));
+        assert!(user.ends_with("【修改指令】\n改写"));
+        let err = build_revision_prompt(&artifact, "改写", Some("## 缺失")).unwrap_err();
+        assert!(err.contains("找不到要修改的小节"));
+    }
+
+    #[test]
+    fn split_sections_keeps_the_preamble_and_groups_markdown_blocks() {
+        let content = "前言一句。\n## 概述\n概述内容。\n## 方法\n方法内容。";
+        let sections = split_sections(content);
+        assert_eq!(sections.len(), 3);
+        assert_eq!(sections[0].0, "");
+        assert!(sections[0].1.starts_with("前言一句。"));
+        assert_eq!(sections[1].0, "## 概述");
+        assert!(sections[1].1.contains("概述内容。"));
+        assert_eq!(sections[2].0, "## 方法");
+    }
+
+    #[test]
+    fn splice_section_replaces_only_the_target_block() {
+        let content = "## A\n旧A\n## B\n旧B";
+        let out = splice_section(content, "## B", "## B\n新B").unwrap();
+        assert!(out.contains("新B"));
+        assert!(out.contains("旧A"));
+        assert!(!out.contains("旧B"));
+        // 标题不存在时明确报错，不静默改全文。
+        assert!(splice_section(content, "## X", "x").is_err());
     }
 
     #[test]

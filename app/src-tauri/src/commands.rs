@@ -733,7 +733,7 @@ fn prepare_turn(state: &AppState, request: ChatRequest) -> Result<(String, ChatI
         .unwrap_or_default();
 
     let paper_label = match request.paper.as_ref() {
-        Some(p) => state.paper_reading_label(p.page).ok(),
+        Some(p) => state.reading_position_label(p.page).ok(),
         None => None,
     };
     let playback_label = match request.playback.as_ref() {
@@ -756,7 +756,9 @@ fn prepare_turn(state: &AppState, request: ChatRequest) -> Result<(String, ChatI
     if request.use_retrieval {
         let hits = match (
             request.playback.as_ref(),
-            request.paper.as_ref().filter(|_| state.course().kind == "paper"),
+            request.paper
+                .as_ref()
+                .filter(|_| matches!(state.course().kind.as_str(), "paper" | "spec")),
         ) {
             (Some(pb), _) => {
                 state.search_course_near(&input.question, &pb.episode_id, pb.position_sec, RETRIEVAL_TOP_K)

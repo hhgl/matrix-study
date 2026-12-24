@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch
 import { feedbackKey, loadFeedback, saveFeedback, toggleFeedback, type FeedbackMap, type FeedbackValue } from "../lib/researchFeedback";
 import {
   askResearch, cancelResearch, deleteAgentMemory, deleteStudioArtifact, exportStudioArtifact, listAgentMemories, listNotebookLmNotebooks, listStudioArtifacts,
+  reviseStudioArtifact,
   loginNotebookLm, loadPaperNotebooks, loadResearchHistory, onResearchProgress, openStudioArtifactPage, renameStudioArtifact, saveGeneratedImage, saveResearchNote,
   saveStudioArtifact,
   type AgentMemory, type AgentStep, type Course, type PaperNotebook, type ResearchConversation, type ResearchMode,
@@ -701,6 +702,20 @@ function openArtifact(artifact: StudioArtifact): void {
   };
 }
 
+/// AI 修订：只改写指定小节，原版保留，修订版作为新产物打开。
+async function reviseReaderArtifact(payload: { instruction: string; section: string }): Promise<void> {
+  const id = readerNote.value?.artifactId;
+  if (!id) return;
+  try {
+    const revised = await reviseStudioArtifact(id, payload.instruction, payload.section || undefined);
+    artifacts.value = [revised, ...artifacts.value];
+    openArtifact(revised);
+    actionNotice.value = "已生成修订版，原版保留。";
+  } catch (cause) {
+    error.value = `修订 Studio 产出失败：${String(cause)}`;
+  }
+}
+
 const readerFullscreen = ref(false);
 const studioReaderWidth = ref<number | null>(null);
 const researchPage = ref<HTMLElement | null>(null);
@@ -1311,14 +1326,16 @@ function sendSuggestion(questionText: string) {
       </div>
     </section>
     <aside v-if="studioOpen" class="studio" :class="{ 'studio--reading': Boolean(readerNote) }" data-role="studio" aria-label="Studio 产出">
+      <p v-if="actionNotice" class="notice" role="status" data-role="artifact-notice">{{ actionNotice }}</p>
       <div v-if="readerNote && !readerFullscreen" class="studio-resizer" data-role="studio-resizer"
         role="separator" aria-orientation="vertical" aria-label="调整 Studio 宽度"
         @pointerdown="startStudioResize"></div>
       <NoteReader v-if="readerNote" inline :fullscreen="readerFullscreen" :title="readerNote.title" :meta="readerNote.meta"
         :markdown="readerNote.markdown" :kind="readerNote.kind" :show-topic="Boolean(readerNote.notebookId)"
         :deletable="Boolean(readerNote.artifactId)"
+        :revisable="Boolean(readerNote.artifactId) && readerNote.kind !== 'html'"
         @close="closeReader" @open-topic="openReaderTopic" @delete="removeReaderArtifact"
-        @toggle-fullscreen="toggleReaderFullscreen" />
+        @toggle-fullscreen="toggleReaderFullscreen" @revise="reviseReaderArtifact" />
       <template v-else>
       <button type="button" class="panel-head" :aria-expanded="studioPanelOpen"
         data-role="studio-collapse" @click="toggleStudioPanel">
@@ -1380,7 +1397,6 @@ function sendSuggestion(questionText: string) {
           </div>
         </li>
       </ul>
-      <p v-if="actionNotice" class="notice" role="status" data-role="artifact-notice">{{ actionNotice }}</p>
       <p v-if="!artifacts.length" class="scope">还没有产出物。点击上面的卡片生成。</p>
       <p class="panel-title">已保存的笔记</p>
       <ul class="studio-notes" data-role="studio-notes">

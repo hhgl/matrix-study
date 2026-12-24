@@ -2414,12 +2414,58 @@ impl AppState {
         Ok(ranked.into_iter().map(|(_, _, hit)| hit).take(limit).collect())
     }
 
-    /// 《paper title》 第 N 页 for the reading header of a turn. Non-paper
-    /// courses have no reading position — the caller drops it silently.
-    pub fn paper_reading_label(&self, page: i64) -> Result<String, String> {
+    /// Revises ONE markdown section of a Studio artifact: the prompt carries
+    /// the outline plus the target section only, the model's block is spliced
+    /// back in place, and the original artifact is kept untouched (the
+    /// revision is a new artifact whose prompt names what it revises).
+    pub async fn revise_studio_artifact(
+        &self,
+        id: &str,
+        instruction: &str,
+        section: Option<String>,
+    ) -> Result<crate::studio::StudioArtifact, String> {
+        let instruction = instruction.trim();
+        if instruction.is_empty() {
+            return Err("修订指令不能为空。".into());
+        }
+        let endpoint = self.chat_endpoint()?;
+        // 阶段一：短暂开库读取产物并组装提示词；SessionStore 不是 Sync，
+        // 引用不能跨 await，因此立即释放，LLM 调用后再重开。
+        let (artifact, target, user) = {
+            let store = self.open_store()?;
+            let artifact = crate::studio::find_artifact(&store, id)?;
+            let prompt = crate::studio::build_revision_prompt(&artifact, instruction, section.as_deref())?;
+            (artifact, prompt.0, prompt.1)
+        };
+        let block = crate::llm::complete(&endpoint, crate::studio::REVISE_SYSTEM, &user, 4000).await?;
+        let block = block.trim();
+        if !block.starts_with('#') {
+            return Err(format!(
+                "模型没有按小节格式返回：{}...",
+                block.chars().take(40).collect::<String>()
+            ));
+        }
+        let content = crate::studio::splice_section(&artifact.content, &target, block)?;
+        // 阶段二：重开库保存修订版；原版保持不动。
+        let store = self.open_store()?;
+        crate::studio::create(
+            &store,
+            &artifact.notebook_id,
+            &artifact.kind,
+            &artifact.title,
+            &content,
+            &artifact.source_ids,
+            &format!("修订自 {}（{target}）：{instruction}", artifact.id),
+        )
+    }
+
+    /// 《reading title》 第 N 页 for the reading header of a turn. Only
+    /// reading-type courses (papers, specs) carry a page position — other
+    /// courses drop it silently.
+    pub fn reading_position_label(&self, page: i64) -> Result<String, String> {
         let course = self.course();
-        if course.kind != "paper" {
-            return Err(format!("course {} is not a paper", course.id));
+        if course.kind != "paper" && course.kind != "spec" {
+            return Err(format!("course {} has no reading position", course.id));
         }
         Ok(format!("《{}》 第 {} 页", course.title, page))
     }
@@ -4111,11 +4157,87 @@ mod tests {
     }
 
     #[test]
-    fn paper_reading_label_names_the_title_and_page() {
+    fn reading_position_label_names_the_title_and_page() {
         let (_dir, state) = paper_state();
-        assert_eq!(state.paper_reading_label(4).unwrap(), "《Mistral 7B》 第 4 页");
-        // 非论文课程忽略阅读位置，不报给用户。
-        assert_eq!(setup().state.paper_reading_label(4).is_err(), true);
+        assert_eq!(state.reading_position_label(4).unwrap(), "《Mistral 7B》 第 4 页");
+        // 非阅读型课程（无 paper/spec）忽略阅读位置，不报给用户。
+        assert_eq!(setup().state.reading_position_label(4).is_err(), true);
+    }
+
+    #[tokio::test]
+    async fn revise_studio_artifact_rewrites_one_section_and_keeps_the_original() {
+        let mut fixture = setup();
+        fixture.state.library_path = fixture.tmp.path().join("library.json");
+        let store = fixture.state.open_store().unwrap();
+        let original = crate::studio::create(
+            &store,
+            "nb-1",
+            "report",
+            "研究报告",
+            "# 研究报告\n\n## 概述\n综述 MIMO。\n\n## 方法\n旧方法描述。\n\n## 结论\n总结。",
+            &["paper-a".into()],
+            "初稿",
+        )
+        .unwrap();
+        let reply = serde_json::json!({"content":[{"type":"text","text":"## 方法\n新方法：两步闭环。"}]});
+        let base_url = spawn_mock_json_server(reply.to_string()).await;
+        fixture.state.save_manual_override(&ManualOverride {
+            enabled: true, base_url, model: "test-model".into(), token: "test-token".into(),
+            vision: false, provider_name: "test".into(), failover: None,
+        }).unwrap();
+        let revised = fixture
+            .state
+            .revise_studio_artifact(&original.id, "把方法改成两步闭环", Some("## 方法".into()))
+            .await
+            .unwrap();
+        // 只替换目标小节，其余逐字保留。
+        assert!(revised.content.contains("新方法：两步闭环。"));
+        assert!(revised.content.contains("综述 MIMO。"));
+        assert!(revised.content.contains("总结。"));
+        assert!(!revised.content.contains("旧方法描述。"));
+        // 原版保留：旧产物原样还在，新产物标注修订来源。
+        let after = crate::studio::list(&fixture.state.open_store().unwrap(), Some("nb-1"));
+        let after = after.unwrap();
+        assert_eq!(after.len(), 2);
+        let kept = after.iter().find(|a| a.id == original.id).unwrap();
+        assert!(kept.content.contains("旧方法描述。"));
+        assert!(revised.prompt.contains(&original.id));
+        // 小节不存在时拒绝。
+        let err = fixture
+            .state
+            .revise_studio_artifact(&original.id, "改一下", Some("## 不存在".into()))
+            .await;
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn general_research_prompt_distinguishes_simulation_from_deployment() {
+        let text = crate::research::ResearchMode::General.synthesis_instructions();
+        assert!(text.contains("仿真"), "{text}");
+        assert!(text.contains("部署"), "{text}");
+        assert!(text.contains("适用条件"), "{text}");
+    }
+
+    #[test]
+    fn spec_course_gets_page_bias_and_reading_label() {
+        let mut fixture = setup();
+        fixture.state.library_path = fixture.tmp.path().join("library.json");
+        let directory = fixture.tmp.path().join("spec");
+        let mut spec = Course::new("38300", "3GPP TS 38.300", directory);
+        spec.kind = "spec".into();
+        fs::create_dir_all(spec.data_dir()).unwrap();
+        let chunks = serde_json::json!([
+            {"section":"4.1","title":"Overall Architecture","page":15,"text":"4.1 Overall Architecture\nThe NG-RAN consists of gNBs and ng-eNBs."},
+            {"section":"6","title":"Spectrum","page":22,"text":"6 Spectrum\nNG-RAN operates in paired and unpaired spectrum."}
+        ]);
+        fs::write(spec.data_dir().join(crate::spec::SPEC_TEXT), chunks.to_string()).unwrap();
+        fixture.state.add_course(spec).unwrap();
+        fixture.state.switch_course("38300").unwrap();
+        // 正在读第 22 页：同页条款排最前。
+        let hits = fixture.state.search_course_page_near("NG-RAN", 22, 5).unwrap();
+        assert_eq!(hits[0].chunk.pdf_page, Some(22));
+        // 阅读头带规范题名与页码。
+        assert_eq!(fixture.state.reading_position_label(22).unwrap(), "《3GPP TS 38.300》 第 22 页");
     }
 
     #[test]
