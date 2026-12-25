@@ -1797,8 +1797,8 @@ function sendSuggestion(questionText: string) {
 .top-actions { display: flex; align-items: center; gap: 8px; }
 .memory-panel { padding: 12px 22px; border-bottom: 1px solid var(--line); max-height: 240px; overflow: auto; }
 .memory-tabs { display: flex; gap: 4px; margin-bottom: 10px; }
-.memory-tabs button { padding: 3px 14px; font-size: 12px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--text-dim, #666); cursor: pointer; }
-.memory-tabs button.active { background: var(--bg-elev); color: var(--text, #222); font-weight: 600; }
+.memory-tabs button { padding: 3px 14px; font-size: 12px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--fg-dim); cursor: pointer; }
+.memory-tabs button.active { background: var(--bg-elev); color: var(--text); font-weight: 600; }
 .memory-recall-toggle { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; font-size: 12px; }
 .memory-panel ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
 .memory-panel li { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
