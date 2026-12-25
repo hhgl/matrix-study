@@ -144,7 +144,8 @@ const groupLabels: Record<"pending" | "active" | "paused" | "invalidated", strin
   paused: "已暂停",
   invalidated: "已失效",
 };
-const memoryFormOpen = computed(() => memoriesOpen.value);
+const memoryFormOpen = computed(() => memoriesOpen.value && memoryTab.value === "list");
+const memoryTab = ref<"list" | "settings">("list");
 const memoryError = ref("");
 const memoryLoading = ref(false);
 const stepLabels: Record<string, string> = { skill: "技能", tool: "工具", context: "上下文" };
@@ -1352,19 +1353,28 @@ function sendSuggestion(questionText: string) {
         </div>
       </header>
       <section v-if="memoriesOpen" class="memory-panel" data-role="memory-panel" aria-label="长期记忆">
-        <label class="memory-recall-toggle" data-role="cross-session-toggle">
-          <input type="checkbox" :checked="crossSessionRecall" :disabled="recallToggling" @change="toggleCrossSessionRecall" />
-          跨会话回忆
-          <span class="scope">开启后其它会话的记忆可进入召回（引用未加载论文的仍被排除）</span>
-        </label>
-        <label class="memory-recall-toggle" data-role="candidate-extraction-toggle">
-          <input type="checkbox" :checked="candidateExtraction" :disabled="candidateToggling" @change="toggleCandidateExtraction" />
-          自动提取候选
-          <span class="scope">开启后系统从完成的问答里发现可能的偏好/结论，先进入「待审核」，确认后才生效</span>
-        </label>
-        <p v-if="memoryLoading">读取中…</p>
-        <p v-else-if="memoryError" role="alert">{{ memoryError }}</p>
+        <div class="memory-tabs" data-role="memory-tabs" role="tablist">
+          <button type="button" :class="{ active: memoryTab === 'list' }" data-role="memory-tab-list"
+            :aria-selected="memoryTab === 'list'" @click="memoryTab = 'list'">记忆</button>
+          <button type="button" :class="{ active: memoryTab === 'settings' }" data-role="memory-tab-settings"
+            :aria-selected="memoryTab === 'settings'" @click="memoryTab = 'settings'">设置</button>
+        </div>
+        <template v-if="memoryTab === 'settings'">
+          <label class="memory-recall-toggle" data-role="cross-session-toggle">
+            <input type="checkbox" :checked="crossSessionRecall" :disabled="recallToggling" @change="toggleCrossSessionRecall" />
+            跨会话回忆
+            <span class="scope">开启后其它会话的记忆可进入召回（引用未加载论文的仍被排除）</span>
+          </label>
+          <label class="memory-recall-toggle" data-role="candidate-extraction-toggle">
+            <input type="checkbox" :checked="candidateExtraction" :disabled="candidateToggling" @change="toggleCandidateExtraction" />
+            自动提取候选
+            <span class="scope">开启后系统从完成的问答里发现可能的偏好/结论，先进入「待审核」，确认后才生效</span>
+          </label>
+        </template>
         <template v-else>
+          <p v-if="memoryLoading">读取中…</p>
+          <p v-else-if="memoryError" role="alert">{{ memoryError }}</p>
+          <template v-else>
           <form v-if="memoryFormOpen" class="memory-create" data-role="memory-create" @submit.prevent="createMemory">
             <input v-model="memoryDraft.scope" data-role="memory-new-scope" type="text" placeholder="作用域（如 paper:demo 或 notebook:id）" aria-label="记忆作用域" />
             <input v-model="memoryDraft.title" data-role="memory-new-title" type="text" placeholder="标题" aria-label="记忆标题" />
@@ -1416,6 +1426,7 @@ function sendSuggestion(questionText: string) {
             </div>
           </li>
             </ul>
+          </template>
           </template>
         </template>
       </section>
@@ -1785,6 +1796,9 @@ function sendSuggestion(questionText: string) {
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .top-actions { display: flex; align-items: center; gap: 8px; }
 .memory-panel { padding: 12px 22px; border-bottom: 1px solid var(--line); max-height: 240px; overflow: auto; }
+.memory-tabs { display: flex; gap: 4px; margin-bottom: 10px; }
+.memory-tabs button { padding: 3px 14px; font-size: 12px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--text-dim, #666); cursor: pointer; }
+.memory-tabs button.active { background: var(--bg-elev); color: var(--text, #222); font-weight: 600; }
 .memory-recall-toggle { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; font-size: 12px; }
 .memory-panel ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
 .memory-panel li { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }

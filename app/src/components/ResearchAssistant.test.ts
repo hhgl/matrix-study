@@ -732,6 +732,13 @@ describe("ResearchAssistant memory", () => {
     await flushPromises();
     await w.get('[data-role="memory-toggle"]').trigger("click");
     await flushPromises();
+    // 默认「记忆」tab：列表可见、开关不可见；切「设置」后反之
+    expect(w.find('[data-role="memory-tab-list"]').exists()).toBe(true);
+    expect(w.find('[data-role="memory-new-scope"]').exists()).toBe(true);
+    expect(w.find('[data-role="cross-session-toggle"]').exists()).toBe(false);
+    await w.get('[data-role="memory-tab-settings"]').trigger("click");
+    expect(w.find('[data-role="cross-session-toggle"]').exists()).toBe(true);
+    expect(w.find('[data-role="memory-new-scope"]').exists()).toBe(false);
     const toggle = w.get('[data-role="cross-session-toggle"] input[type="checkbox"]');
     expect((toggle.element as HTMLInputElement).checked).toBe(false);
     await toggle.setValue(true);
@@ -773,12 +780,14 @@ describe("ResearchAssistant memory", () => {
     await panel.get('[data-action="confirm-candidate"]').trigger("click");
     await flushPromises();
     expect(stateMemoryMock).toHaveBeenCalledWith("cand-1", "active", "");
-    // 关闭试点开关 → 后端调用
+    // 关闭试点开关 → 后端调用（设置 tab）
+    await w.get('[data-role="memory-tab-settings"]').trigger("click");
     const toggle = w.get('[data-role="candidate-extraction-toggle"] input[type="checkbox"]');
     await toggle.setValue(false);
     await flushPromises();
     expect(setCandidateMock).toHaveBeenCalledWith(false);
-    // 拒绝 → 删除
+    // 拒绝 → 删除（切回记忆列表 tab）
+    await w.get('[data-role="memory-tab-list"]').trigger("click");
     deleteMindMock.mockResolvedValue(true);
     await panel.get('[data-action="reject-candidate"]').trigger("click");
     await flushPromises();
