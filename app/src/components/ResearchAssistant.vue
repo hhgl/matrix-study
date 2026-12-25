@@ -135,7 +135,7 @@ const attachMemoryOnce = ref(false);
 const pendingMemories = computed(() => memories.value.filter(memory => memory.state === "pending"));
 const activeMemories = computed(() => memories.value.filter(memory => (memory.state ?? "active") === "active"));
 const pausedMemories = computed(() => memories.value.filter(memory => memory.state === "paused"));
-const invalidatedMemories = computed(() => memories.value.filter(memory => memory.state === "invalidated"));
+const invalidatedMemories = computed(() => memories.value.filter(memory => memory.state === 'invalidated'));
 /** pending 置顶展示：候选必须先经用户确认才会生效（§7.2）。 */
 const memoryGroups = computed(() => ({ pending: pendingMemories.value, active: activeMemories.value, paused: pausedMemories.value, invalidated: invalidatedMemories.value }));
 const groupLabels: Record<"pending" | "active" | "paused" | "invalidated", string> = {
@@ -1352,84 +1352,6 @@ function sendSuggestion(questionText: string) {
           <ModelPicker />
         </div>
       </header>
-      <section v-if="memoriesOpen" class="memory-panel" data-role="memory-panel" aria-label="长期记忆">
-        <div class="memory-tabs" data-role="memory-tabs" role="tablist">
-          <button type="button" :class="{ active: memoryTab === 'list' }" data-role="memory-tab-list"
-            :aria-selected="memoryTab === 'list'" @click="memoryTab = 'list'">记忆</button>
-          <button type="button" :class="{ active: memoryTab === 'settings' }" data-role="memory-tab-settings"
-            :aria-selected="memoryTab === 'settings'" @click="memoryTab = 'settings'">设置</button>
-        </div>
-        <template v-if="memoryTab === 'settings'">
-          <label class="memory-recall-toggle" data-role="cross-session-toggle">
-            <input type="checkbox" :checked="crossSessionRecall" :disabled="recallToggling" @change="toggleCrossSessionRecall" />
-            跨会话回忆
-            <span class="scope">开启后其它会话的记忆可进入召回（引用未加载论文的仍被排除）</span>
-          </label>
-          <label class="memory-recall-toggle" data-role="candidate-extraction-toggle">
-            <input type="checkbox" :checked="candidateExtraction" :disabled="candidateToggling" @change="toggleCandidateExtraction" />
-            自动提取候选
-            <span class="scope">开启后系统从完成的问答里发现可能的偏好/结论，先进入「待审核」，确认后才生效</span>
-          </label>
-        </template>
-        <template v-else>
-          <p v-if="memoryLoading">读取中…</p>
-          <p v-else-if="memoryError" role="alert">{{ memoryError }}</p>
-          <template v-else>
-          <form v-if="memoryFormOpen" class="memory-create" data-role="memory-create" @submit.prevent="createMemory">
-            <input v-model="memoryDraft.scope" data-role="memory-new-scope" type="text" placeholder="作用域（如 paper:demo 或 notebook:id）" aria-label="记忆作用域" />
-            <input v-model="memoryDraft.title" data-role="memory-new-title" type="text" placeholder="标题" aria-label="记忆标题" />
-            <textarea v-model="memoryDraft.content" data-role="memory-new-content" rows="2" placeholder="内容（不超过 1200 字）" aria-label="记忆内容" />
-            <select v-model="memoryDraft.kind" data-role="memory-new-kind" aria-label="记忆类型">
-              <option value="learning">学习记录</option>
-              <option value="preference">偏好</option>
-              <option value="hypothesis">待验证假设</option>
-              <option value="verified">已核实结论</option>
-            </select>
-            <button type="submit" data-action="save-memory" :disabled="savingMemory">保存</button>
-          </form>
-          <p v-if="!memories.length" class="scope">还没有长期记忆。研究过程中让助手「记住」的笔记会出现在这里。</p>
-          <template v-for="(group, key) in memoryGroups" :key="key">
-            <p v-if="group.length" class="memory-group-title" :data-role="`memory-group-${key}`">{{ groupLabels[key] }}（{{ group.length }}）</p>
-            <ul v-if="group.length">
-              <li v-for="memory in group" :key="memory.id" data-role="memory-item"
-                :class="{ 'memory-item--dim': !isPending(memory) && !isActive(memory) }">
-            <div>
-              <strong>{{ memory.title || "未命名记忆" }}</strong>
-              <span class="scope">{{ memory.scope }}</span>
-              <span data-role="memory-kind" class="memory-kind">{{ kindLabel(memory) }}</span>
-              <span v-if="memory.origin" data-role="memory-origin" class="memory-kind">{{ originLabel(memory.origin) }}</span>
-              <span v-if="memory.pinned" class="memory-kind">📌 置顶</span>
-              <p>{{ memory.content }}</p>
-              <p v-if="isPending(memory)" data-role="memory-evidence" class="scope">证据：{{ memory.evidenceQuote || "（无摘录）" }}</p>
-              <p v-if="!isPending(memory) && !isActive(memory)" data-role="memory-state-reason" class="scope">
-                {{ (memory.state ?? "active") === "paused" ? "已暂停" : "已失效" }}{{ memory.stateReason ? `：${memory.stateReason}` : "" }}
-              </p>
-              <form v-if="invalidatingId === memory.id" class="memory-invalidate" @submit.prevent="confirmInvalidate(memory)">
-                <input v-model="invalidateReason" data-role="memory-invalidate-reason" type="text"
-                  placeholder="失效原因（如：结论被新论文推翻）" aria-label="失效原因" />
-                <button type="submit" data-action="confirm-invalidate">确认失效</button>
-              </form>
-            </div>
-            <div class="memory-actions">
-              <template v-if="isPending(memory)">
-                <button type="button" data-action="confirm-candidate" @click="confirmCandidate(memory)">确认</button>
-                <button type="button" data-action="reject-candidate" @click="rejectCandidate(memory)">拒绝</button>
-              </template>
-              <template v-else-if="isActive(memory)">
-                <button type="button" data-action="pause-memory" @click="updateMemoryState(memory, 'paused')">暂停</button>
-                <button type="button" data-action="invalidate-memory" @click="beginInvalidate(memory)">标记失效</button>
-                <button type="button" data-action="pin-memory" @click="togglePinned(memory)">{{ memory.pinned ? "取消置顶" : "置顶" }}</button>
-              </template>
-              <button v-else-if="(memory.state ?? 'active') === 'paused'" type="button"
-                data-action="resume-memory" @click="updateMemoryState(memory, 'active')">恢复</button>
-              <button type="button" data-action="delete-memory" @click="removeMemory(memory)">删除</button>
-            </div>
-          </li>
-            </ul>
-          </template>
-          </template>
-        </template>
-      </section>
       <div ref="conversationEl" class="conversation" @scroll.passive="onConversationScroll">
         <div v-if="busy && running && !running.studio" class="running-block thoughts" data-role="research-running">
           <p class="running-title">
@@ -1725,6 +1647,90 @@ function sendSuggestion(questionText: string) {
       @close="deckDialogOpen = false" @generate="confirmDeck" />
     <DeckOutlineDialog v-if="deckOutlineOpen" v-model:outline="deckOutline" :busy="busy"
       @close="deckOutlineOpen = false" @generate="confirmDeckOutline" />
+    <div v-if="memoriesOpen" class="memory-overlay" data-role="memory-panel" role="dialog"
+      aria-modal="true" aria-label="长期记忆" @click.self="memoriesOpen = false">
+      <section class="memory-dialog">
+        <header class="memory-dialog-head">
+          <div class="memory-tabs" data-role="memory-tabs" role="tablist">
+            <button type="button" :class="{ active: memoryTab === 'list' }" data-role="memory-tab-list"
+              :aria-selected="memoryTab === 'list'" @click="memoryTab = 'list'">记忆</button>
+            <button type="button" :class="{ active: memoryTab === 'settings' }" data-role="memory-tab-settings"
+              :aria-selected="memoryTab === 'settings'" @click="memoryTab = 'settings'">设置</button>
+          </div>
+          <button type="button" data-action="close-memory" aria-label="关闭" @click="memoriesOpen = false">✕</button>
+        </header>
+        <template v-if="memoryTab === 'settings'">
+          <label class="memory-recall-toggle" data-role="cross-session-toggle">
+            <input type="checkbox" :checked="crossSessionRecall" :disabled="recallToggling" @change="toggleCrossSessionRecall" />
+            跨会话回忆
+            <span class="scope">开启后其它会话的记忆可进入召回（引用未加载论文的仍被排除）</span>
+          </label>
+          <label class="memory-recall-toggle" data-role="candidate-extraction-toggle">
+            <input type="checkbox" :checked="candidateExtraction" :disabled="candidateToggling" @change="toggleCandidateExtraction" />
+            自动提取候选
+            <span class="scope">开启后系统从完成的问答里发现可能的偏好/结论，先进入「待审核」，确认后才生效</span>
+          </label>
+        </template>
+        <template v-else>
+          <p v-if="memoryLoading">读取中…</p>
+          <p v-else-if="memoryError" role="alert">{{ memoryError }}</p>
+          <template v-else>
+          <form v-if="memoryFormOpen" class="memory-create" data-role="memory-create" @submit.prevent="createMemory">
+            <input v-model="memoryDraft.scope" data-role="memory-new-scope" type="text" placeholder="作用域（如 paper:demo 或 notebook:id）" aria-label="记忆作用域" />
+            <input v-model="memoryDraft.title" data-role="memory-new-title" type="text" placeholder="标题" aria-label="记忆标题" />
+            <textarea v-model="memoryDraft.content" data-role="memory-new-content" rows="2" placeholder="内容（不超过 1200 字）" aria-label="记忆内容" />
+            <select v-model="memoryDraft.kind" data-role="memory-new-kind" aria-label="记忆类型">
+              <option value="learning">学习记录</option>
+              <option value="preference">偏好</option>
+              <option value="hypothesis">待验证假设</option>
+              <option value="verified">已核实结论</option>
+            </select>
+            <button type="submit" data-action="save-memory" :disabled="savingMemory">保存</button>
+          </form>
+          <p v-if="!memories.length" class="scope">还没有长期记忆。研究过程中让助手「记住」的笔记会出现在这里。</p>
+          <template v-for="(group, key) in memoryGroups" :key="key">
+            <p v-if="group.length" class="memory-group-title" :data-role="`memory-group-${key}`">{{ groupLabels[key] }}（{{ group.length }}）</p>
+            <ul v-if="group.length">
+              <li v-for="memory in group" :key="memory.id" data-role="memory-item"
+                :class="{ 'memory-item--dim': !isPending(memory) && !isActive(memory) }">
+            <div>
+              <strong>{{ memory.title || "未命名记忆" }}</strong>
+              <span class="scope">{{ memory.scope }}</span>
+              <span data-role="memory-kind" class="memory-kind">{{ kindLabel(memory) }}</span>
+              <span v-if="memory.origin" data-role="memory-origin" class="memory-kind">{{ originLabel(memory.origin) }}</span>
+              <span v-if="memory.pinned" class="memory-kind">📌 置顶</span>
+              <p>{{ memory.content }}</p>
+              <p v-if="isPending(memory)" data-role="memory-evidence" class="scope">证据：{{ memory.evidenceQuote || "（无摘录）" }}</p>
+              <p v-if="!isPending(memory) && !isActive(memory)" data-role="memory-state-reason" class="scope">
+                {{ (memory.state ?? "active") === "paused" ? "已暂停" : "已失效" }}{{ memory.stateReason ? `：${memory.stateReason}` : "" }}
+              </p>
+              <form v-if="invalidatingId === memory.id" class="memory-invalidate" @submit.prevent="confirmInvalidate(memory)">
+                <input v-model="invalidateReason" data-role="memory-invalidate-reason" type="text"
+                  placeholder="失效原因（如：结论被新论文推翻）" aria-label="失效原因" />
+                <button type="submit" data-action="confirm-invalidate">确认失效</button>
+              </form>
+            </div>
+            <div class="memory-actions">
+              <template v-if="isPending(memory)">
+                <button type="button" data-action="confirm-candidate" @click="confirmCandidate(memory)">确认</button>
+                <button type="button" data-action="reject-candidate" @click="rejectCandidate(memory)">拒绝</button>
+              </template>
+              <template v-else-if="isActive(memory)">
+                <button type="button" data-action="pause-memory" @click="updateMemoryState(memory, 'paused')">暂停</button>
+                <button type="button" data-action="invalidate-memory" @click="beginInvalidate(memory)">标记失效</button>
+                <button type="button" data-action="pin-memory" @click="togglePinned(memory)">{{ memory.pinned ? "取消置顶" : "置顶" }}</button>
+              </template>
+              <button v-else-if="(memory.state ?? 'active') === 'paused'" type="button"
+                data-action="resume-memory" @click="updateMemoryState(memory, 'active')">恢复</button>
+              <button type="button" data-action="delete-memory" @click="removeMemory(memory)">删除</button>
+            </div>
+          </li>
+            </ul>
+          </template>
+          </template>
+        </template>
+      </section>
+    </div>
     <div v-if="artifactInfo" class="artifact-info-overlay" data-role="artifact-info" role="dialog"
       aria-modal="true" aria-label="查看提示和来源" @click.self="artifactInfo = null">
       <section class="artifact-info-panel">
@@ -1795,19 +1801,22 @@ function sendSuggestion(questionText: string) {
 .top { display: flex; justify-content: space-between; align-items: center; padding: 12px 22px; border-bottom: 1px solid var(--line); gap: 12px; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .top-actions { display: flex; align-items: center; gap: 8px; }
-.memory-panel { padding: 12px 22px; border-bottom: 1px solid var(--line); max-height: 240px; overflow: auto; }
+.memory-overlay { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 24px; background: rgba(15, 20, 30, 0.35); }
+.memory-dialog { width: min(680px, 100%); max-height: 78vh; overflow: auto; padding: 18px 22px 20px; border-radius: 16px; background: var(--panel); box-shadow: 0 18px 50px rgba(0, 0, 0, 0.25); }
+.memory-dialog-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.memory-dialog-head > button { border: 0; background: transparent; font-size: 16px; cursor: pointer; color: var(--fg-dim); }
 .memory-tabs { display: flex; gap: 4px; margin-bottom: 10px; }
 .memory-tabs button { padding: 3px 14px; font-size: 12px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--fg-dim); cursor: pointer; }
 .memory-tabs button.active { background: var(--bg-elev); color: var(--text); font-weight: 600; }
 .memory-recall-toggle { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; font-size: 12px; }
-.memory-panel ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
-.memory-panel li { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
-.memory-panel li.memory-item--dim { opacity: 0.6; }
+.memory-dialog ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+.memory-dialog li { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+.memory-dialog li.memory-item--dim { opacity: 0.6; }
 .memory-kind { display: inline-block; margin-left: 8px; padding: 0 6px; border-radius: 8px; font-size: 11px; background: var(--bg-elev); }
 .memory-actions { display: flex; flex-direction: row; flex-wrap: wrap; justify-content: flex-end; gap: 4px; align-items: center; }
 .memory-invalidate { display: flex; gap: 6px; margin-top: 6px; }
 .memory-invalidate input { flex: 1; min-width: 0; }
-.memory-panel p { margin: 4px 0 0; white-space: pre-wrap; }
+.memory-dialog p { margin: 4px 0 0; white-space: pre-wrap; }
 h1 { margin: 0; font-size: 18px; }
 .conversation { flex: 1; min-height: 0; overflow: auto; padding: 20px clamp(14px, 5vw, 60px) 32px; }
 .conversation > * { width: min(100%, 1040px); margin-inline: auto; box-sizing: border-box; }
