@@ -779,6 +779,43 @@ pub(crate) async fn run_turn(
         Vec::new()
     };
 
+    // 统一记忆内核（设计稿 §5.2）：dispatch 前用 build_context 构造本轮
+    // 记忆块；agent 与 evidence 路径共用同一批（授权、排序、预算一致）。
+    // NotebookLM 远端路径默认不外发（PR4 做显式开关）。
+    let prefs = state.preferences();
+    let memory_scene = if binding.is_some() {
+        None
+    } else if request.agent {
+        Some(crate::memory::ContextScene::Research)
+    } else {
+        Some(crate::memory::ContextScene::Evidence)
+    };
+    let memory_blocks = match memory_scene {
+        None => Vec::new(),
+        Some(scene) => {
+            // 设计稿 §4.2：Research/Evidence 只允许 conversation + notebook +
+            // 本轮 source ids + global；不带当前课程 scope（避免课程记忆漏进
+            // 其它论文/专题的研究轮）。
+            let store = state.open_store().map_err(|e| e.to_string())?;
+            crate::memory::build_context(
+                &store,
+                &crate::memory::MemoryContextRequest {
+                    scene,
+                    conversation_id: Some(&request.conversation_id),
+                    course_id: None,
+                    notebook_id: topic.as_deref(),
+                    source_ids: &request.source_ids,
+                    query: &request.question,
+                    include_global: true,
+                    include_cross_session: prefs.cross_session_recall,
+                    enabled: prefs.memories_enabled,
+                    token_budget: 0,
+                },
+            )
+            .unwrap_or_default()
+        }
+    };
+
     let result: Result<
         (ResearchAnswer, Vec<crate::agent::AgentStep>, Vec<String>),
         (String, Vec<crate::agent::AgentStep>),
@@ -796,6 +833,7 @@ pub(crate) async fn run_turn(
             history,
             request.mode,
             notes,
+            memory_blocks.clone(),
             request.skill.as_deref(),
             &request.conversation_id,
             request.notebook_id.as_deref(),
@@ -818,6 +856,7 @@ pub(crate) async fn run_turn(
             history,
             request.mode,
             notes,
+            memory_blocks,
         )
         .await
         .map(|answer| (answer, Vec::new(), Vec::new()))

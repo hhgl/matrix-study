@@ -329,12 +329,16 @@ pub(crate) async fn answer(
     history: Vec<ResearchMessage>,
     mode: ResearchMode,
     notes: Vec<serde_json::Value>,
+    memory_blocks: Vec<crate::memory::MemoryBlock>,
 ) -> Result<ResearchAnswer, String> {
     let question = question.trim();
     let research_system = state.prompt("research.system");
     let extract_base = state.prompt("research.extract");
     let distinct_sources = source_ids.iter().collect::<std::collections::HashSet<_>>();
     validate_research_request(question, distinct_sources.len(), mode)?;
+    // 统一记忆内核（设计稿 §5.2）：evidence 路径的自动召回同样由 run_turn
+    // 构造传入；这里渲染成围栏字段，fit_prompt 在超预算时先清它。
+    let memory_context = crate::memory::memory_context_block(&memory_blocks);
     let previous_question = history.iter().rev().find(|message| message.role == "user");
     let query = format!(
         "{} {}",
@@ -428,7 +432,7 @@ pub(crate) async fn answer(
         if let Some(row) = coverage.first_mut() {
             row.direct_passages = sources.len();
         }
-        let mut prompt = serde_json::json!({ "question": question, "standard_clauses": sources, "topic_notes": notes });
+        let mut prompt = serde_json::json!({ "question": question, "standard_clauses": sources, "topic_notes": notes, "memory_context": memory_context });
         let (input, _) = crate::context::fit_prompt(&mut prompt, "standard_clauses")?;
         context = usage(&prompt, "standard_clauses");
         sources.truncate(context.passages);
@@ -443,6 +447,7 @@ pub(crate) async fn answer(
             "history": recent,
             "excerpts": sources,
             "unavailable_sources": unavailable,
+            "memory_context": memory_context,
         });
         let (input, _) = crate::context::fit_prompt(&mut prompt, "excerpts")?;
         context = usage(&prompt, "excerpts");
@@ -457,6 +462,7 @@ pub(crate) async fn answer(
         if let Some(endpoint) = endpoint.as_ref() {
             let mut extraction_prompt = serde_json::json!({
                 "question": question, "task": mode, "history": recent, "excerpts": sources,
+                "memory_context": memory_context,
             });
             let (input, _) = crate::context::fit_prompt(&mut extraction_prompt, "excerpts")?;
             sources.truncate(usage(&extraction_prompt, "excerpts").passages);
@@ -489,6 +495,7 @@ pub(crate) async fn answer(
             "topic_notes": notes,
             "question": question, "history": recent, "verified_quotes": sources,
             "source_coverage": coverage, "unavailable_sources": unavailable,
+            "memory_context": memory_context,
         });
         let (input, _) = crate::context::fit_prompt(&mut prompt, "verified_quotes")?;
         context = usage(&prompt, "verified_quotes");

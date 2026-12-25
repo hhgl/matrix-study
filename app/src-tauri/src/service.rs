@@ -5684,8 +5684,7 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
 
         let result = crate::research::answer(
             &state, "What is sliding window attention?",
-            vec!["paper-demo".into(), "missing".into()], vec![], crate::research::ResearchMode::General, vec![],
-        ).await.unwrap();
+            vec!["paper-demo".into(), "missing".into()], vec![], crate::research::ResearchMode::General, vec![], Vec::new()).await.unwrap();
         let request: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()).unwrap();
         let prompt: serde_json::Value = serde_json::from_str(request["messages"][0]["content"].as_str().unwrap()).unwrap();
         assert_eq!(prompt["excerpts"][0]["page"], 2);
@@ -5720,8 +5719,7 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
         let result = crate::research::answer(
             &fixture.state,
             "这项研究解决了什么问题？请梳理方法、实验依据和主要局限。",
-            vec!["38300".into()], vec![], crate::research::ResearchMode::CloseReading, vec![],
-        ).await.unwrap();
+            vec!["38300".into()], vec![], crate::research::ResearchMode::CloseReading, vec![], Vec::new()).await.unwrap();
         let request: serde_json::Value = serde_json::from_str(&request.lock().unwrap()).unwrap();
         let prompt: serde_json::Value = serde_json::from_str(request["messages"][0]["content"].as_str().unwrap()).unwrap();
         assert_eq!(prompt["standard_clauses"].as_array().unwrap().len(), 2);
@@ -5773,8 +5771,7 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
 
         let answer = crate::research::answer(
             &state, "What is sliding window attention?",
-            vec!["paper-demo".into(), "second-paper".into()], vec![], crate::research::ResearchMode::Compare, vec![],
-        ).await.unwrap();
+            vec!["paper-demo".into(), "second-paper".into()], vec![], crate::research::ResearchMode::Compare, vec![], Vec::new()).await.unwrap();
         let request: serde_json::Value = serde_json::from_str(&received.await.unwrap()).unwrap();
         let prompt: serde_json::Value = serde_json::from_str(request["messages"][0]["content"].as_str().unwrap()).unwrap();
         assert_eq!(prompt["verified_quotes"].as_array().unwrap().len(), 1);
@@ -6430,6 +6427,73 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
     }
 
     #[tokio::test]
+    async fn research_search_memory_skips_blocks_already_injected() {
+        let (dir, state) = paper_state();
+        let mut req = research_request("memory-dedupe");
+        req.question = "INJECTED_77 这条结论的出处是哪里？".into();
+        let store = state.open_store().unwrap();
+        let scope = crate::memory::scope_conversation(&req.conversation_id);
+        crate::memory::remember(&store, &scope, "已注入", "INJECTED_77", &req.source_ids, "").unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let capture = tokio::spawn(async move {
+            let mut inputs = Vec::new();
+            for output in [
+                tool_turn("m", "search_memory", serde_json::json!({"query": "INJECTED_77"})),
+                serde_json::json!({"content":[{"type":"text","text":"测试结果"}],"stop_reason":"end_turn"}).to_string(),
+            ] {
+                let (conn, _) = listener.accept().await.unwrap();
+                respond_to_mock(conn, &output, |body| inputs.push(body)).await;
+            }
+            inputs
+        });
+        install_mock_ccswitch(&dir, &url);
+        crate::research_history::run_turn(&state, &mut req, &|_| {}).await.unwrap();
+        let bodies = capture.await.unwrap();
+        assert!(bodies.len() >= 2);
+        // 第一轮请求里 prompt 已注入 INJECTED_77（统一记忆块）。
+        assert!(bodies[0].contains("INJECTED_77"), "auto recall must inject the memory");
+        // 工具结果不得重复注入同一 id（设计稿 §5.2）；种子消息里的记忆块
+        // 出现一次是正常的，只检查 tool_result 内容。
+        let second: serde_json::Value = serde_json::from_str(&bodies[1]).unwrap();
+        let tool_results: Vec<String> = second["messages"].as_array().unwrap().iter()
+            .filter_map(|message| message["content"].as_array())
+            .flatten()
+            .filter(|block| block["type"] == "tool_result")
+            .filter_map(|block| block["content"].as_str())
+            .map(str::to_string)
+            .collect();
+        let joined = tool_results.join("\n");
+        assert!(joined.contains("已注入的记忆之外"), "{joined}");
+        assert!(!joined.contains("INJECTED_77"), "tool result must dedupe injected ids: {joined}");
+    }
+
+    #[tokio::test]
+    async fn evidence_prompt_evicts_memory_before_notes() {
+        let mut prompt = serde_json::json!({
+            "question": "问题",
+            "history": ["旧".repeat(crate::context::EVIDENCE_INPUT_BYTES), "答复", "近期问题", "近期回答"],
+            "memory_context": "记忆围栏内容".repeat(2000),
+            "topic_notes": [{"text": "笔记".repeat(100)}],
+            "excerpts": [{"sourceId": "a", "excerpt": "原文".repeat(100)}],
+        });
+        let (text, plan) = crate::context::fit_prompt(&mut prompt, "excerpts").unwrap();
+        assert!(text.len() <= crate::context::EVIDENCE_INPUT_BYTES);
+        assert_eq!(prompt["memory_context"], "");
+        assert_eq!(prompt["topic_notes"].as_array().unwrap().len(), 1);
+        assert_eq!(prompt["excerpts"].as_array().unwrap().len(), 1);
+        let kinds: Vec<_> = plan.evicted.iter().map(|e| e.kind).collect();
+        // 设计稿 §5.2 顺序：历史 → 记忆 → 笔记 → 摘录；本测试的历史比记忆
+        // 更大，所以先丢历史，再丢记忆，笔记/摘录完整保留。
+        // OldHistory 每次事件丢 2 条，20KB 的旧历史需要两次事件；随后清记忆。
+        assert_eq!(kinds, vec![
+            crate::context::UnitKind::OldHistory,
+            crate::context::UnitKind::OldHistory,
+            crate::context::UnitKind::Memory,
+        ]);
+    }
+
+    #[tokio::test]
     async fn studio_research_request_does_not_create_a_chat_turn() {
         let (dir, state) = paper_state();
         let url = spawn_mock_json_server_sequence(vec![
@@ -6597,14 +6661,13 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
             vec!["paper-demo".into()],
             Vec::new(),
             ResearchMode::CloseReading,
-            Vec::new(),
+            Vec::new(), Vec::new(),
             None,
             "test-conversation",
             None,
             None,
             true,
-            None,
-        )
+            None)
         .await
         .unwrap();
         let names: Vec<&str> = outcome.steps.iter().map(|step| step.name.as_str()).collect();
@@ -6762,14 +6825,13 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
             vec!["paper-demo".into()],
             Vec::new(),
             ResearchMode::CloseReading,
-            Vec::new(),
+            Vec::new(), Vec::new(),
             None,
             "test-conversation",
             None,
             None,
             true,
-            None,
-        )
+            None)
         .await
         .unwrap();
         assert_eq!(
@@ -6824,14 +6886,13 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
             vec!["paper-demo".into()],
             Vec::new(),
             ResearchMode::CloseReading,
-            Vec::new(),
+            Vec::new(), Vec::new(),
             Some("demo"),
             "test-conversation",
             None,
             None,
             true,
-            None,
-        )
+            None)
         .await
         .unwrap();
         let names: Vec<&str> = outcome.steps.iter().map(|step| step.name.as_str()).collect();
@@ -6869,14 +6930,13 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
             vec!["paper-demo".into()],
             Vec::new(),
             ResearchMode::CloseReading,
-            Vec::new(),
+            Vec::new(), Vec::new(),
             None,
             "test-conversation",
             None,
             None,
             true,
-            None,
-        )
+            None)
         .await
         .unwrap();
         let summary = &outcome.steps[0].summary;
@@ -6939,14 +6999,13 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
             vec!["paper-demo".into()],
             Vec::new(),
             ResearchMode::CloseReading,
-            Vec::new(),
+            Vec::new(), Vec::new(),
             None,
             "test-conversation",
             None,
             None,
             true,
-            None,
-        )
+            None)
         .await
         .unwrap();
         assert!(outcome.answer.text.contains("[S1]"));
@@ -7076,14 +7135,13 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
             vec!["paper-demo".into()],
             Vec::new(),
             ResearchMode::CloseReading,
-            Vec::new(),
+            Vec::new(), Vec::new(),
             Some("demo"),
             "test-conversation",
             None,
             None,
             true,
-            None,
-        )
+            None)
         .await
         .unwrap();
         let names: Vec<&str> = outcome.steps.iter().map(|step| step.name.as_str()).collect();
@@ -7106,14 +7164,13 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
             vec!["paper-demo".into()],
             Vec::new(),
             ResearchMode::General,
-            Vec::new(),
+            Vec::new(), Vec::new(),
             Some("no-such-skill"),
             "test-conversation",
             None,
             None,
             true,
-            None,
-        )
+            None)
         .await
         .unwrap_err();
         assert!(error.message.contains("没有这个技能"), "{}", error.message);

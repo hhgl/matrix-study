@@ -620,8 +620,16 @@ impl<'a> Toolbox<'a> {
             return Err("缺少检索关键词。".into());
         }
         let hits = memory::recall(&self.store, &self.recall_scopes, query, memory::RECALL_LIMIT)?;
+        // 本轮 prompt 已注入的记忆不再重复拼接（设计稿 §5.2）。
+        let hits: Vec<_> = hits
+            .into_iter()
+            .filter(|entry| !self.memory_seen.contains(&entry.id))
+            .collect();
         if hits.is_empty() {
-            return Ok(("没有找到相关记忆。".into(), "0 条长期记忆".into()));
+            return Ok((
+                "已注入的记忆之外，没有找到更多相关记忆。".into(),
+                "0 条新增长期记忆".into(),
+            ));
         }
         let mut out = Vec::new();
         for memory in &hits {
@@ -1409,6 +1417,7 @@ pub(crate) async fn answer(
     history: Vec<ResearchMessage>,
     mode: ResearchMode,
     notes: Vec<Value>,
+    memory_blocks: Vec<memory::MemoryBlock>,
     skill: Option<&str>,
     conversation_id: &str,
     notebook_id: Option<&str>,
@@ -1484,10 +1493,12 @@ pub(crate) async fn answer(
     }
     let write_scope = allow_memory_write
         .then(|| memory::primary_scope(conversation_id, notebook_id, &source_ids));
-    let recalled = memory::recall(&store, &recall_scopes, question, memory::RECALL_LIMIT)
-        .map_err(AgentFailure::new)?;
-    let memory_block = memory::prompt_block(&recalled);
-    let memory_seen: HashSet<String> = recalled.iter().map(|entry| entry.id.clone()).collect();
+    // 统一记忆内核（设计稿 §5.2）：自动召回由 run_turn 通过 build_context
+    // 完成并显式传入；这里不再自行召回，只把 blocks 渲染进 prompt，并把
+    // 已注入的 id 记入 memory_seen，供 search_memory 工具结果去重。
+    let memory_block = memory::prompt_block_from_context(&memory_blocks);
+    let memory_seen: HashSet<String> =
+        memory_blocks.iter().map(|block| block.memory_id.clone()).collect();
     let mut toolbox = Toolbox {
         state,
         sources,
@@ -1566,6 +1577,18 @@ pub(crate) async fn answer(
 
     let mut user = String::new();
     let mut optional = String::new();
+    // 记忆段独立于 optional（设计稿 §5.2：不能把 memory 错归为
+    // OptionalSeed；超预算时先裁低相关记忆，再走现行策略单元）。
+    let memory_seed = memory_block;
+    let mut memory_attached = !memory_seed.is_empty();
+    let memory_pinned_seed = {
+        let pinned: Vec<memory::MemoryBlock> = memory_blocks
+            .iter()
+            .filter(|block| block.priority == memory::MemoryPriority::Pinned)
+            .cloned()
+            .collect();
+        memory::prompt_block_from_context(&pinned)
+    };
     user.push_str(&format!("研究模式：{}\n", mode.label()));
     if let Some(summary) = history_summary.map(str::trim).filter(|text| !text.is_empty()) {
         optional.push_str(&format!(
@@ -1582,9 +1605,6 @@ pub(crate) async fn answer(
                 ));
             }
         }
-    }
-    if !memory_block.is_empty() {
-        optional.push_str(&memory_block);
     }
     if !toolbox.sources.is_empty() {
         user.push_str("可用文献（标签对应下列编号）：\n");
@@ -1630,7 +1650,9 @@ pub(crate) async fn answer(
     }
     let question_block = format!("问题：{question}");
     let required = format!("{user}{question_block}");
-    let mut messages = crate::context::seed_messages(&history, format!("{user}{optional}{question_block}"));
+    let with_memory = format!("{user}{optional}{memory_seed}{question_block}");
+    let without_memory = format!("{user}{optional}{memory_pinned_seed}{question_block}");
+    let mut messages = crate::context::seed_messages(&history, with_memory);
     let mut seed_index = messages.len() - 1;
     let mut seed_has_optional = !optional.is_empty();
 
@@ -1681,6 +1703,23 @@ pub(crate) async fn answer(
                 seed_has_optional,
                 fold_allowed,
             );
+            // 记忆先裁（设计稿 §5.2）：非 pinned 记忆先于 tool rounds 等
+            // 现行策略单元移除；pinned 与 optional 同批（更晚）处理。
+            if action != crate::context::AgentAction::Fits && memory_attached {
+                messages[seed_index]["content"] = json!(&without_memory);
+                memory_attached = false;
+                let dropped = memory_blocks
+                    .iter()
+                    .filter(|block| block.priority != memory::MemoryPriority::Pinned)
+                    .count();
+                toolbox.push_step(AgentStep {
+                    kind: "context".into(),
+                    name: "trim_memory".into(),
+                    input: String::new(),
+                    summary: format!("移除 {dropped} 条低相关长期记忆"),
+                });
+                continue;
+            }
             match action {
                 crate::context::AgentAction::Fits => break,
                 crate::context::AgentAction::Fold { start, end } => {

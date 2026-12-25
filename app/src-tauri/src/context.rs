@@ -198,7 +198,9 @@ pub(crate) fn policy(scene: Scene) -> &'static [UnitKind] {
             UnitKind::RemainingHistory,
             UnitKind::Transcript,
         ],
-        Scene::Evidence => &[UnitKind::OldHistory, UnitKind::Notes, UnitKind::Passage],
+        // 设计稿 §5.2：evidence 场景超预算时先清记忆围栏（低于历史、
+        // 高于用户的专题笔记与文献摘录）。
+        Scene::Evidence => &[UnitKind::OldHistory, UnitKind::Memory, UnitKind::Notes, UnitKind::Passage],
         Scene::Research => &[
             UnitKind::ToolRounds,
             UnitKind::ToolResults,
@@ -550,6 +552,14 @@ fn evidence_units(prompt: &Value, passages: &str) -> Vec<UnitKind> {
     if prompt.get("history").and_then(Value::as_array).is_some_and(|rows| !rows.is_empty()) {
         units.push(UnitKind::OldHistory);
     }
+    // 记忆围栏（设计稿 §5.2）：超预算时先清记忆，再动用户的专题笔记。
+    if prompt
+        .get("memory_context")
+        .and_then(Value::as_str)
+        .is_some_and(|text| !text.is_empty())
+    {
+        units.push(UnitKind::Memory);
+    }
     if prompt.get("topic_notes").and_then(Value::as_array).is_some_and(|rows| !rows.is_empty()) {
         units.push(UnitKind::Notes);
     }
@@ -624,6 +634,10 @@ pub(crate) fn fit_prompt(
                     take
                 });
                 (format!("{dropped} 条最早的历史"), "丢弃最早的历史")
+            }
+            UnitKind::Memory => {
+                prompt["memory_context"] = Value::String(String::new());
+                ("长期记忆围栏".to_string(), "丢弃长期记忆，保住文献摘录与专题笔记")
             }
             UnitKind::Notes => {
                 prompt.get_mut("topic_notes").and_then(Value::as_array_mut).and_then(Vec::pop);
