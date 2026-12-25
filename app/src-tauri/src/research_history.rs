@@ -319,8 +319,8 @@ fn replay_chars(conversation: &Conversation, sources: &[String], question: &str)
 /// DSH-style trigger: fold on context pressure, never on turn count. A quiet
 /// conversation with many short turns stays verbatim; a heavy one folds early.
 fn should_fold_history(chars: usize, ratio: f64, input_cap: usize) -> bool {
-    crate::meter::should_compact(crate::meter::pressure(
-        crate::agent_context::estimate_tokens(chars, ratio),
+    crate::context::should_compact(crate::context::pressure(
+        crate::context::estimate_chars(chars, ratio),
         input_cap,
     ))
 }
@@ -331,11 +331,8 @@ fn replay_budget(state: &AppState) -> (f64, usize) {
     match state.chat_endpoint() {
         Ok(endpoint) => {
             let window = state.context_window(&endpoint.base_url, &endpoint.model);
-            let (input_cap, _) = crate::context_budget::limits(
-                window,
-                crate::agent::RESEARCH_INPUT_TARGET,
-                crate::agent::ANSWER_MAX_TOKENS,
-            );
+            let (input_cap, _) =
+                crate::context::scene_limits(crate::context::Scene::Research, window);
             let ratio = state.chars_per_token_for(&endpoint.base_url, &endpoint.model);
             (ratio, input_cap)
         }
@@ -1024,11 +1021,8 @@ mod tests {
             saved = Some(upsert_turn(store.conn_mut(), &req, turn).unwrap());
         }
         let entry = saved.as_ref().unwrap();
-        let (input_cap, _) = crate::context_budget::limits(
-            crate::context_budget::DEFAULT_WINDOW,
-            crate::agent::RESEARCH_INPUT_TARGET,
-            crate::agent::ANSWER_MAX_TOKENS,
-        );
+        let (input_cap, _) =
+            crate::context::scene_limits(crate::context::Scene::Research, crate::context::DEFAULT_WINDOW);
         // Six short exchanges stay verbatim: below the pressure threshold even
         // though the old turn-count rule (>RECENT_TURNS) would have folded.
         let quiet = replay_chars(entry, &["p2".into()], "新问题");

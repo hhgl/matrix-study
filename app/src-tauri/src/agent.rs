@@ -14,7 +14,7 @@ use crate::research::{
     ContextUsage, ResearchAnswer, ResearchMessage, ResearchMode, ResearchSource, SourceCoverage,
     SYSTEM,
 };
-use crate::{agent_context, llm, memory, paper, retrieval, service::AppState, skills, spec};
+use crate::{llm, memory, paper, retrieval, service::AppState, skills, spec};
 
 /// Tool rounds before the model is told to answer without tools.
 pub(crate) const MAX_STEPS: usize = 12;
@@ -960,33 +960,6 @@ fn cited_labels(text: &str) -> Vec<String> {
 /// Build the message history seen by the model: recent turns first, then the
 /// current question with the source list. Alternates user/assistant, starts
 /// and ends with `user` so the API's message rules hold.
-fn seed_messages(
-    history: &[ResearchMessage],
-    current: String,
-) -> Vec<Value> {
-    let mut messages: Vec<Value> = Vec::new();
-    // research_history selects complete exchanges; don't truncate again by message count.
-    for message in history.iter().filter(|m| matches!(m.role.as_str(), "user" | "assistant")) {
-        let content: String = message.content.chars().take(1800).collect();
-        if content.trim().is_empty() {
-            continue;
-        }
-        let role = message.role.as_str();
-        if messages.last().is_some_and(|last| last["role"] == role) {
-            continue;
-        }
-        if messages.is_empty() && role != "user" {
-            continue;
-        }
-        messages.push(json!({"role": role, "content": content}));
-    }
-    while messages.last().is_some_and(|m| m["role"] == "user") {
-        messages.pop();
-    }
-    messages.push(json!({"role": "user", "content": current}));
-    messages
-}
-
 /// Derives a human-readable date anchor from a course id that embeds an arXiv
 /// id (`arXiv2504027-2cff` → `预印本 2025-04`). Papers' extracted text usually
 /// lacks their own publication date, so this is the only systematic timeline
@@ -1392,13 +1365,6 @@ fn strip_tool_markup(text: &str) -> String {
         .to_string()
 }
 
-/// Output budget for the final answer. Long structured answers (a self-contained
-/// HTML artifact, say) were being cut off at 3000 tokens mid-document.
-pub(crate) const ANSWER_MAX_TOKENS: u32 = 8000;
-
-/// Input-token target for one research answer; the effective cap also
-/// respects the configured window (see `context_budget::limits`).
-pub(crate) const RESEARCH_INPUT_TARGET: usize = 64_000;
 /// When a final answer hits the model's output limit, ask it to continue from
 /// where it stopped and concatenate the pieces (long HTML artifacts).
 const CONTINUATION_PROMPT: &str =
@@ -1422,7 +1388,7 @@ async fn finalize_after_markup_leak(
     corrective.push(json!({"role": "assistant", "content": raw}));
     corrective.push(json!({"role": "user", "content": MARKUP_CORRECTION}));
     let (input_cap, output_cap, ratio) = budget;
-    if !agent_context::fits_request(system, &corrective, None, ratio, input_cap) {
+    if !crate::context::fits_request(system, &corrective, None, ratio, input_cap) {
         return strip_tool_markup(trimmed);
     }
     if let Ok(retry) = llm::messages_with_tools(endpoint, system, &corrective, None, output_cap).await {
@@ -1574,7 +1540,8 @@ pub(crate) async fn answer(
     }
     let endpoint = state.chat_endpoint().map_err(AgentFailure::new)?;
     let window = state.context_window(&endpoint.base_url, &endpoint.model);
-    let (input_cap, output_cap) = crate::context_budget::limits(window, RESEARCH_INPUT_TARGET, ANSWER_MAX_TOKENS);
+    let (input_cap, output_cap) =
+        crate::context::scene_limits(crate::context::Scene::Research, window);
     let ratio = state.chars_per_token_for(&endpoint.base_url, &endpoint.model);
 
     let mode_note = match mode {
@@ -1663,7 +1630,7 @@ pub(crate) async fn answer(
     }
     let question_block = format!("问题：{question}");
     let required = format!("{user}{question_block}");
-    let mut messages = seed_messages(&history, format!("{user}{optional}{question_block}"));
+    let mut messages = crate::context::seed_messages(&history, format!("{user}{optional}{question_block}"));
     let mut seed_index = messages.len() - 1;
     let mut seed_has_optional = !optional.is_empty();
 
@@ -1698,74 +1665,87 @@ pub(crate) async fn answer(
         // clear the oldest tool results. Rebuild the system prompt each pass
         // so loaded skills and summaries are always current.
         let mut system;
+        let mut fold_allowed = true;
         loop {
             let skill_block = skills_block(&toolbox.loaded_skills);
             let compacted_block = compacted_notes_block(&compacted_notes);
             system = format!("{system_base}\n{skill_block}\n{compacted_block}");
             let tools_now = if allow_tools { Some(defs.as_slice()) } else { None };
-            let chars = agent_context::request_chars(&system, &messages, tools_now);
-            let tokens = agent_context::estimate_tokens(chars, ratio);
-            if !crate::meter::should_compact(crate::meter::pressure(
-                tokens,
+            let action = crate::context::plan_agent(
+                &system,
+                &messages,
+                tools_now,
+                ratio,
                 input_cap,
-            )) {
-                break;
-            }
-            if let Some((start, end)) =
-                agent_context::fold_range(&messages, agent_context::KEEP_ROUNDS)
-            {
-                let transcript = agent_context::fold_transcript(&messages[start..end]);
-                let prompt = format!(
-                    "需要压缩的研读过程（按时间顺序）：\n{transcript}\n\n请输出摘要。"
-                );
-                let (fold_cap, fold_output) = crate::context_budget::limits(window, input_cap, 900);
-                let fold_tokens = crate::meter::estimate_tokens(&prompt, ratio)
-                    + crate::meter::estimate_tokens(agent_context::COMPACT_SYSTEM, ratio);
-                let summary = if fold_tokens <= fold_cap {
-                    llm::complete(&endpoint, agent_context::COMPACT_SYSTEM, &prompt, fold_output)
-                        .await.ok()
-                } else {
-                    None
-                };
-                if let Some(summary) = summary {
-                    let summary = summary.trim();
-                    if !summary.is_empty() && summary.chars().count() < transcript.chars().count() {
-                        let folded_rounds = (end - start) / 2;
-                        messages.drain(start..end);
-                        compacted_notes.push(summary.to_owned());
+                seed_index,
+                seed_has_optional,
+                fold_allowed,
+            );
+            match action {
+                crate::context::AgentAction::Fits => break,
+                crate::context::AgentAction::Fold { start, end } => {
+                    let transcript = crate::context::fold_transcript(&messages[start..end]);
+                    let prompt = format!(
+                        "需要压缩的研读过程（按时间顺序）：\n{transcript}\n\n请输出摘要。"
+                    );
+                    let (fold_cap, fold_output) = crate::context::limits(window, input_cap, 900);
+                    let fold_tokens = crate::context::estimate_tokens(&prompt, ratio)
+                        + crate::context::estimate_tokens(crate::context::COMPACT_SYSTEM, ratio);
+                    let summary = if fold_tokens <= fold_cap {
+                        llm::complete(&endpoint, crate::context::COMPACT_SYSTEM, &prompt, fold_output)
+                            .await
+                            .ok()
+                    } else {
+                        None
+                    };
+                    if let Some(summary) = summary {
+                        let summary = summary.trim();
+                        if !summary.is_empty()
+                            && summary.chars().count() < transcript.chars().count()
+                        {
+                            let folded_rounds = (end - start) / 2;
+                            messages.drain(start..end);
+                            compacted_notes.push(summary.to_owned());
+                            toolbox.push_step(AgentStep {
+                                kind: "context".into(),
+                                name: "compact_context".into(),
+                                input: String::new(),
+                                summary: format!("将 {folded_rounds} 轮早期工具调用压缩为摘要"),
+                            });
+                            fold_allowed = true;
+                            continue;
+                        }
+                    }
+                    fold_allowed = false;
+                }
+                crate::context::AgentAction::ClearToolResults => {
+                    let cleared = crate::context::clear_old_tool_results(&mut messages, 1);
+                    if cleared > 0 {
                         toolbox.push_step(AgentStep {
                             kind: "context".into(),
-                            name: "compact_context".into(),
+                            name: "clear_tool_results".into(),
                             input: String::new(),
-                            summary: format!("将 {folded_rounds} 轮早期工具调用压缩为摘要"),
+                            summary: format!("清理了 {cleared} 条较早的工具结果"),
                         });
-                        continue;
                     }
+                    fold_allowed = true;
                 }
-            }
-            let cleared = agent_context::clear_old_tool_results(&mut messages, 1);
-            if cleared > 0 {
-                toolbox.push_step(AgentStep {
-                    kind: "context".into(),
-                    name: "clear_tool_results".into(),
-                    input: String::new(),
-                    summary: format!("清理了 {cleared} 条较早的工具结果"),
-                });
-                continue;
-            }
-            if tokens > input_cap {
-                if seed_has_optional {
-                    messages[seed_index]["content"] = json!(&required);
-                    seed_has_optional = false;
-                    continue;
+                crate::context::AgentAction::DropOptionalSeed => {
+                    if seed_has_optional {
+                        messages[seed_index]["content"] = json!(&required);
+                        seed_has_optional = false;
+                    }
+                    fold_allowed = true;
                 }
-                if seed_index >= 2 {
-                    messages.drain(..2);
-                    seed_index -= 2;
-                    continue;
+                crate::context::AgentAction::DropSeedHistory => {
+                    if seed_index >= 2 {
+                        messages.drain(..2);
+                        seed_index -= 2;
+                    }
+                    fold_allowed = true;
                 }
+                crate::context::AgentAction::RequestTooLarge => break,
             }
-            break;
         }
         let turn_note = if allow_tools {
             ""
@@ -1774,8 +1754,8 @@ pub(crate) async fn answer(
         };
         let turn_system = format!("{system}{turn_note}");
         let tools_now = if allow_tools { Some(defs.as_slice()) } else { None };
-        let input_chars = agent_context::request_chars(&turn_system, &messages, tools_now);
-        if agent_context::estimate_tokens(input_chars, ratio) > input_cap {
+        let input_chars = crate::context::request_chars(&turn_system, &messages, tools_now);
+        if crate::context::estimate_chars(input_chars, ratio) > input_cap {
             fail!("研究请求超过当前模型的输入预算，请缩小文献范围或切换模型。".into());
         }
         let reply = match llm::messages_with_tools(
@@ -1787,8 +1767,8 @@ pub(crate) async fn answer(
         ).await {
             Ok(reply) => reply,
             Err(error) => {
-                let used = agent_context::estimate_tokens(input_chars, ratio);
-                if let Some(smaller) = crate::context_budget::overflow_retry_cap(
+                let used = crate::context::estimate_chars(input_chars, ratio);
+                if let Some(smaller) = crate::context::overflow_retry_cap(
                     &error, used, input_cap, false, overflow_retried,
                 ) {
                     overflow_retried = true;
@@ -1823,8 +1803,8 @@ pub(crate) async fn answer(
                 while truncated && continuations < MAX_CONTINUATIONS {
                     continuations += 1;
                     extended.push(json!({"role": "user", "content": CONTINUATION_PROMPT}));
-                    let more_input = agent_context::request_chars(&turn_system, &extended, None);
-                    if agent_context::estimate_tokens(more_input, ratio) > input_cap { break; }
+                    let more_input = crate::context::request_chars(&turn_system, &extended, None);
+                    if crate::context::estimate_chars(more_input, ratio) > input_cap { break; }
                     let more = match llm::messages_with_tools(
                         &endpoint,
                         &turn_system,
@@ -2254,7 +2234,7 @@ mod tests {
             history.push(ResearchMessage { role: "user".into(), content: format!("问{i}") });
             history.push(ResearchMessage { role: "assistant".into(), content: format!("答{i}") });
         }
-        let messages = seed_messages(&history, "问11".into());
+        let messages = crate::context::seed_messages(&history, "问11".into());
         let text: Vec<_> = messages.iter().map(|m| m["content"].as_str().unwrap()).collect();
         assert_eq!(text, ["问7", "答7", "问8", "答8", "问9", "答9", "问10", "答10", "问11"]);
     }
@@ -2266,7 +2246,7 @@ mod tests {
             ResearchMessage { role: "assistant".into(), content: "旧回答".into() },
             ResearchMessage { role: "assistant".into(), content: "多出来的".into() },
         ];
-        let messages = seed_messages(&history, "新问题".into());
+        let messages = crate::context::seed_messages(&history, "新问题".into());
         assert_eq!(messages.first().unwrap()["role"], "user");
         assert_eq!(messages.last().unwrap()["content"], "新问题");
         assert_eq!(messages.len() % 2, 1);

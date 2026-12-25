@@ -8,6 +8,8 @@
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 
+use crate::context::compose_user_text;
+
 /// A PNG (or other) image to attach to a question.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Image {
@@ -131,60 +133,6 @@ pub fn build_request_body(
         "system": system,
         "messages": messages,
     }))
-}
-
-/// Assembles the user text shared by both protocols: folded-history summary,
-/// earlier sessions, course references, the transcript context, then the
-/// question. Protocol-agnostic on purpose — both wire formats carry the same
-/// prose, only the envelope differs.
-fn compose_user_text(input: &ChatInput) -> String {
-    let mut text = String::new();
-    if let Some(summary) = &input.compaction_summary {
-        text.push_str(&crate::compaction::prompt_block(summary));
-    }
-    if !input.past_qa.is_empty() {
-        text.push_str("【之前问过（来自更早的对话，可能不准确）】\n");
-        for hit in &input.past_qa {
-            let who = if hit.role == "user" { "学生" } else { "助教" };
-            let snippet: String = hit.content.chars().take(120).collect();
-            text.push_str(&format!("- （{}）{}：{}\n", hit.session_title, who, snippet));
-        }
-        text.push_str("\n");
-    }
-    if !input.retrieved.is_empty() {
-        text.push_str("【课程资料片段】\n");
-        for (i, hit) in input.retrieved.iter().enumerate() {
-            let where_ = match (&hit.chunk.section, hit.chunk.pdf_page) {
-                (Some(sec), Some(page)) => format!("§{sec} · p.{page}"),
-                (Some(sec), None) => format!("§{sec}"),
-                (None, Some(page)) => format!("p.{page}"),
-                (None, None) => format!("{} 集", hit.chunk.episode_id),
-            };
-            text.push_str(&format!(
-                "[{}] （{}，第 {:.0} 秒）{}\n",
-                i + 1,
-                where_,
-                hit.chunk.t_start,
-                hit.snippet
-            ));
-        }
-        text.push_str("\n");
-    }
-    if let Some(label) = &input.paper_label {
-        text.push_str(&format!("【当前阅读：{label}】\n\n"));
-    }
-    if let Some(ctx) = &input.transcript_context {
-        if !ctx.trim().is_empty() {
-            match &input.playback_label {
-                Some(label) => text.push_str(&format!("【当前视频：{label} · 讲解片段】\n")),
-                None => text.push_str("【当前视频讲解片段】\n"),
-            }
-            text.push_str(ctx.trim());
-            text.push_str("\n\n【我的问题】\n");
-        }
-    }
-    text.push_str(&input.question);
-    text
 }
 
 /// Builds the JSON body for `POST /v1/chat/completions` (OpenAI shape).
@@ -519,86 +467,6 @@ pub async fn ping(ep: &ChatEndpoint) -> Result<String, String> {
         Protocol::OpenAi => value["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
     };
     Ok(format!("{} 可用（输入 {} tokens）", ep.model, tokens))
-}
-
-/// Approximate input tokens; image payloads are estimated separately from text.
-pub(crate) fn chat_input_tokens(input: &ChatInput, system: &str, ratio: f64) -> usize {
-    use crate::meter::estimate_tokens;
-    estimate_tokens(system, ratio)
-        + estimate_tokens(&compose_user_text(input), ratio)
-        + input.history.iter().map(|turn| estimate_tokens(&turn.content, ratio)).sum::<usize>()
-        + input.images.iter().map(image_token_allowance).sum::<usize>()
-}
-
-fn image_token_allowance(image: &Image) -> usize {
-    use base64::Engine as _;
-    const FALLBACK: usize = 2_048;
-    if image.media_type != "image/png" {
-        return FALLBACK;
-    }
-    let payload = image.data_base64.trim();
-    let payload = payload.strip_prefix("data:image/png;base64,").unwrap_or(payload);
-    // PNG width and height end at byte 24. Decode only the first 32 ASCII
-    // base64 characters, not the full attachment or any compressed pixels.
-    let Some(prefix) = payload.as_bytes().get(..32) else { return FALLBACK };
-    let Ok(header) = base64::engine::general_purpose::STANDARD.decode(prefix) else { return FALLBACK };
-    if !header.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") || header.len() != 24 {
-        return FALLBACK;
-    }
-    let width = u32::from_be_bytes(header[16..20].try_into().unwrap());
-    let height = u32::from_be_bytes(header[20..24].try_into().unwrap());
-    if width == 0 || height == 0 || width > i32::MAX as u32 || height > i32::MAX as u32 {
-        return FALLBACK;
-    }
-    // Provider-neutral planning heuristic, not a billing estimate. Use the
-    // encoded pixel area with bounded headroom; providers may downscale.
-    (u64::from(width) * u64::from(height)).div_ceil(750).clamp(256, 8_192) as usize
-}
-
-#[cfg(test)]
-#[test]
-fn chat_budget_distinguishes_small_and_large_screenshots() {
-    use base64::Engine as _;
-    let with_png = |width: u32, height: u32| {
-        let mut header = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-        header.extend(width.to_be_bytes());
-        header.extend(height.to_be_bytes());
-        ChatInput {
-            images: vec![Image {
-                media_type: "image/png".into(),
-                data_base64: base64::engine::general_purpose::STANDARD.encode(header),
-            }],
-            ..Default::default()
-        }
-    };
-    let base = chat_input_tokens(&ChatInput::default(), "助教", 1.6);
-    let small = chat_input_tokens(&with_png(320, 240), "助教", 1.6) - base;
-    let large = chat_input_tokens(&with_png(2400, 1800), "助教", 1.6) - base;
-    assert!(small < 2048 && large > 2048, "small={small}, large={large}");
-    assert_eq!(chat_input_tokens(&with_png(0, 1800), "助教", 1.6) - base, 2048);
-}
-
-pub fn input_chars(input: &ChatInput) -> usize {
-    let mut chars = input.question.chars().count();
-    if let Some(ctx) = &input.transcript_context {
-        chars += ctx.chars().count();
-    }
-    if let Some(label) = &input.paper_label {
-        chars += label.chars().count() + 8;
-    }
-    if let Some(sum) = &input.compaction_summary {
-        chars += sum.chars().count();
-    }
-    for turn in &input.history {
-        chars += turn.content.chars().count();
-    }
-    for hit in &input.retrieved {
-        chars += hit.snippet.chars().count() + 40;
-    }
-    for past in &input.past_qa {
-        chars += past.content.chars().count().min(120) + 40;
-    }
-    chars
 }
 
 /// Non-streaming completion, used for compaction summaries. Returns the text.
@@ -1206,7 +1074,7 @@ pub async fn stream_chat(
     ep: &ChatEndpoint,
     input: &ChatInput,
 ) -> Result<impl futures_util::Stream<Item = Result<SseEvent, String>>, String> {
-    stream_chat_budgeted(ep, input, crate::context_budget::CHAT_OUTPUT).await
+    stream_chat_budgeted(ep, input, crate::context::CHAT_OUTPUT).await
 }
 
 pub(crate) async fn stream_chat_budgeted(

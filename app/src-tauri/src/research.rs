@@ -68,45 +68,6 @@ pub(crate) struct ContextUsage {
     pub(crate) memories: usize,
 }
 
-// Count serialized UTF-8 bytes conservatively instead of assuming all configured
-// providers use the same tokenizer. The system prompt and completion have separate space.
-const INPUT_BYTES: usize = 20_000;
-
-fn fit_prompt(prompt: &mut serde_json::Value, passages: &str) -> Result<String, String> {
-    loop {
-        let serialized = prompt.to_string();
-        if serialized.len() <= INPUT_BYTES {
-            return Ok(serialized);
-        }
-        if let Some(history) = prompt
-            .get_mut("history")
-            .and_then(|value| value.as_array_mut())
-        {
-            if !history.is_empty() {
-                history.drain(..history.len().min(2));
-                continue;
-            }
-        }
-        if prompt
-            .get_mut("topic_notes")
-            .and_then(|value| value.as_array_mut())
-            .and_then(Vec::pop)
-            .is_some()
-        {
-            continue;
-        }
-        if prompt
-            .get_mut(passages)
-            .and_then(|value| value.as_array_mut())
-            .and_then(Vec::pop)
-            .is_some()
-        {
-            continue;
-        }
-        return Err("问题或文献元数据超出了本轮上下文预算，请缩短问题。".into());
-    }
-}
-
 fn usage(prompt: &serde_json::Value, key: &str) -> ContextUsage {
     let passages = prompt[key]
         .as_array()
@@ -468,7 +429,7 @@ pub(crate) async fn answer(
             row.direct_passages = sources.len();
         }
         let mut prompt = serde_json::json!({ "question": question, "standard_clauses": sources, "topic_notes": notes });
-        let input = fit_prompt(&mut prompt, "standard_clauses")?;
+        let (input, _) = crate::context::fit_prompt(&mut prompt, "standard_clauses")?;
         context = usage(&prompt, "standard_clauses");
         sources.truncate(context.passages);
         let system = format!(
@@ -483,7 +444,7 @@ pub(crate) async fn answer(
             "excerpts": sources,
             "unavailable_sources": unavailable,
         });
-        let input = fit_prompt(&mut prompt, "excerpts")?;
+        let (input, _) = crate::context::fit_prompt(&mut prompt, "excerpts")?;
         context = usage(&prompt, "excerpts");
         sources.truncate(context.passages);
         llm::complete(&state.chat_endpoint()?, &research_system, &input, 2400).await?
@@ -497,7 +458,7 @@ pub(crate) async fn answer(
             let mut extraction_prompt = serde_json::json!({
                 "question": question, "task": mode, "history": recent, "excerpts": sources,
             });
-            let input = fit_prompt(&mut extraction_prompt, "excerpts")?;
+            let (input, _) = crate::context::fit_prompt(&mut extraction_prompt, "excerpts")?;
             sources.truncate(usage(&extraction_prompt, "excerpts").passages);
             let extract_instructions = format!("{extract_base} {}", mode.evidence_focus());
             let extraction = llm::complete(endpoint, &extract_instructions, &input, 4000).await?;
@@ -529,7 +490,7 @@ pub(crate) async fn answer(
             "question": question, "history": recent, "verified_quotes": sources,
             "source_coverage": coverage, "unavailable_sources": unavailable,
         });
-        let input = fit_prompt(&mut prompt, "verified_quotes")?;
+        let (input, _) = crate::context::fit_prompt(&mut prompt, "verified_quotes")?;
         context = usage(&prompt, "verified_quotes");
         sources.truncate(context.passages);
         llm::complete(&endpoint.ok_or("模型配置不可用。")?, &system, &input, 3000).await?
@@ -645,11 +606,11 @@ mod tests {
     fn budget_counts_serialized_bytes_and_preserves_newer_turns_and_evidence() {
         let mut prompt = serde_json::json!({
             "question": "问题",
-            "history": ["旧".repeat(INPUT_BYTES), "答复", "近期问题", "近期回答"],
+            "history": ["旧".repeat(crate::context::EVIDENCE_INPUT_BYTES), "答复", "近期问题", "近期回答"],
             "topic_notes": [{"text": "笔记"}],
             "excerpts": [{"sourceId":"a","excerpt":"原文"}],
         });
-        assert!(fit_prompt(&mut prompt, "excerpts").unwrap().len() <= INPUT_BYTES);
+        assert!(crate::context::fit_prompt(&mut prompt, "excerpts").unwrap().0.len() <= crate::context::EVIDENCE_INPUT_BYTES);
         assert_eq!(
             prompt["history"],
             serde_json::json!(["近期问题", "近期回答"])

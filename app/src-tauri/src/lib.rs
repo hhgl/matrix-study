@@ -1,5 +1,4 @@
 pub mod agent;
-mod agent_context;
 pub mod annotation;
 mod asr;
 mod autochapters;
@@ -15,7 +14,7 @@ pub mod formula;
 pub mod highlight;
 mod dub;
 mod compaction;
-mod context_budget;
+mod context;
 mod history;
 mod imagegen;
 mod commands;
@@ -27,7 +26,6 @@ pub mod failover;
 mod llm;
 mod media;
 pub mod memory;
-mod meter;
 /// Public so the integration test in `tests/` can validate the shipped
 /// index.json against the real serde model.
 pub mod models;

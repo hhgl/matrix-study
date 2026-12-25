@@ -672,8 +672,6 @@ pub fn log_frontend_error(kind: String, message: String, stack: Option<String>) 
 /// How much stored conversation is replayed to the model each turn.
 /// ~12k Chinese chars ≈ 7–8k tokens, leaving room for the system prompt,
 /// retrieval (P2) and the answer inside a 24k budget.
-const HISTORY_BUDGET_CHARS: usize = 12_000;
-const HISTORY_MAX_TURNS: usize = 40;
 /// How many course passages to quote per question.
 const RETRIEVAL_TOP_K: usize = 5;
 
@@ -735,7 +733,7 @@ fn prepare_turn(state: &AppState, request: ChatRequest) -> Result<(String, ChatI
     let after = latest.as_ref().map(|c| c.to_seq).unwrap_or(-1);
     let summary = latest.map(|c| c.summary);
     let rows = store.messages_after(&session_id, after)?;
-    let history = crate::history::trim(&rows, HISTORY_BUDGET_CHARS, HISTORY_MAX_TURNS);
+    let history = crate::history::trim(&rows, crate::context::CHAT_HISTORY_CHARS, crate::context::CHAT_HISTORY_TURNS);
     // Persist the screenshots next to the session so restores can show them.
     let images_json = save_attachments(state, &session_id, &request.images);
     let seq = store.append_message(&session_id, "user", &request.question, images_json.as_deref(), None)?;
@@ -891,20 +889,22 @@ pub async fn chat(
             let (input_cap, output_cap, ratio) = {
                 let state = app.state::<AppState>();
                 let window = state.context_window(&endpoint.base_url, &endpoint.model);
-                let (input_cap, output_cap) = crate::context_budget::limits(
-                    window, crate::context_budget::CHAT_TARGET, crate::context_budget::CHAT_OUTPUT,
-                );
+                let (input_cap, output_cap) =
+                    crate::context::scene_limits(crate::context::Scene::Chat, window);
                 (input_cap, output_cap, state.chars_per_token_for(&endpoint.base_url, &endpoint.model))
             };
             let mut retry_cap = input_cap;
             'same_endpoint: loop {
                 let mut input = input.clone();
-                if let Err(error) = crate::context_budget::fit_chat(&mut input, &system_prompt, ratio, retry_cap) {
-                    // A local budget rejection is not a provider failure.
-                    let _ = app.emit("chat://event", ChatEvent::Error { message: error });
-                    return;
-                }
-                let used = llm::chat_input_tokens(&input, &system_prompt, ratio);
+                let plan = match crate::context::fit_chat(&mut input, &system_prompt, ratio, retry_cap) {
+                    Ok(plan) => plan,
+                    Err(error) => {
+                        // A local budget rejection is not a provider failure.
+                        let _ = app.emit("chat://event", ChatEvent::Error { message: error });
+                        return;
+                    }
+                };
+                let used = plan.used;
                 let _ = app.emit(
                     "chat://event",
                     ChatEvent::Budget { used, input_cap, output_cap: output_cap as usize },
@@ -925,12 +925,12 @@ pub async fn chat(
                 {
                     Ok(s) => s,
                     Err(e) => {
-                        if let Some(smaller) = crate::context_budget::overflow_retry_cap(&e, used, retry_cap, false, overflow_retried) {
+                        if let Some(smaller) = crate::context::overflow_retry_cap(&e, used, retry_cap, false, overflow_retried) {
                             overflow_retried = true;
                             retry_cap = smaller;
                             continue 'same_endpoint;
                         }
-                        if crate::context_budget::is_context_overflow(&e) {
+                        if crate::context::is_context_overflow(&e) {
                             let _ = app.emit("chat://event", ChatEvent::Error { message: e });
                             return;
                         }
@@ -964,7 +964,7 @@ pub async fn chat(
 
                 let mut had_success = false;
                 let mut answer = String::new();
-                let request_chars = llm::input_chars(&input) + system_prompt.chars().count();
+                let request_chars = crate::context::chat_input_chars(&input) + system_prompt.chars().count();
                 futures_util::pin_mut!(stream);
                 use futures_util::StreamExt;
                 while let Some(item) = stream.next().await {
@@ -989,12 +989,12 @@ pub async fn chat(
                     // Mid-stream Error: record failure, mark provider, and continue to next provider.
                     // Dispatch-permission errors are learned as a protocol switch first.
                     if let ChatEvent::Error { ref message } = event {
-                        if let Some(smaller) = crate::context_budget::overflow_retry_cap(message, used, retry_cap, had_success, overflow_retried) {
+                        if let Some(smaller) = crate::context::overflow_retry_cap(message, used, retry_cap, had_success, overflow_retried) {
                             overflow_retried = true;
                             retry_cap = smaller;
                             continue 'same_endpoint;
                         }
-                        if had_success || crate::context_budget::is_context_overflow(message) {
+                        if had_success || crate::context::is_context_overflow(message) {
                             let _ = app.emit("chat://event", event);
                             return;
                         }

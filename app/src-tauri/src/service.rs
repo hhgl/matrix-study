@@ -27,7 +27,6 @@ const COURSE_INDEX_VERSION: u64 = 8;
 pub const DEFAULT_COURSE_ID: &str = "matrix-theory";
 
 /// Token budget for replayed history. Compaction keeps the session under it.
-pub const HISTORY_BUDGET_TOKENS: usize = 7_500;
 /// System prompt used only to fold old turns into a summary.
 /// Teaches the paper-chat model the [[GEN_IMAGE: ...]] marker protocol.
 /// The marker is intercepted by the backend before persisting, so it never
@@ -2535,41 +2534,41 @@ impl AppState {
     /// Calibrated characters-per-token ratio (heuristic until the provider has
     /// reported usage at least once).
     pub(crate) fn context_window(&self, base_url: &str, model: &str) -> usize {
-        let overrides: Vec<crate::context_budget::WindowOverride> =
+        let overrides: Vec<crate::context::WindowOverride> =
             std::fs::read(self.app_data_dir.join("context-windows.json"))
                 .ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-        crate::context_budget::configured_window(&overrides, base_url, model)
+        crate::context::configured_window(&overrides, base_url, model)
     }
 
     pub(crate) fn chars_per_token_for(&self, base_url: &str, model: &str) -> f64 {
         self.open_store()
             .ok()
-            .map(|store| Self::read_token_ratio(&store, &crate::meter::calibration_key(base_url, model)))
-            .unwrap_or(crate::meter::DEFAULT_CHARS_PER_TOKEN)
+            .map(|store| Self::read_token_ratio(&store, &crate::context::calibration_key(base_url, model)))
+            .unwrap_or(crate::context::DEFAULT_CHARS_PER_TOKEN)
     }
 
     fn read_token_ratio(store: &crate::store::SessionStore, key: &str) -> f64 {
         store.meta_get(key).ok().flatten()
             .and_then(|v| v.parse::<f64>().ok())
             .filter(|v| (0.5..=8.0).contains(v))
-            .unwrap_or(crate::meter::DEFAULT_CHARS_PER_TOKEN)
+            .unwrap_or(crate::context::DEFAULT_CHARS_PER_TOKEN)
     }
 
     /// Record samples under the endpoint that actually handled the request.
     pub(crate) fn record_usage_for(&self, base_url: &str, model: &str, chars: usize, tokens: usize) {
         if chars == 0 || tokens == 0 { return; }
         let Ok(store) = self.open_store() else { return };
-        let key = crate::meter::calibration_key(base_url, model);
-        let next = crate::meter::calibrate(Self::read_token_ratio(&store, &key), chars, tokens);
+        let key = crate::context::calibration_key(base_url, model);
+        let next = crate::context::calibrate(Self::read_token_ratio(&store, &key), chars, tokens);
         let _ = store.meta_set(&key, &format!("{next:.4}"));
     }
 
     /// Token estimate for a session's replayable history (post-compaction tail
     /// plus the summary itself).
     fn history_tokens(&self, messages: &[crate::store::StoredMessage], summary: Option<&str>, ratio: f64) -> usize {
-        let mut total = summary.map(|s| crate::meter::estimate_tokens(s, ratio)).unwrap_or(0);
+        let mut total = summary.map(|s| crate::context::estimate_tokens(s, ratio)).unwrap_or(0);
         for m in messages {
-            total += crate::meter::estimate_tokens(&m.content, ratio);
+            total += crate::context::estimate_tokens(&m.content, ratio);
         }
         total
     }
@@ -2581,7 +2580,7 @@ impl AppState {
         &self,
         session_id: &str,
     ) -> Result<Option<(crate::compaction::Plan, String)>, String> {
-        self.compaction_candidate_with_ratio(session_id, crate::meter::DEFAULT_CHARS_PER_TOKEN)
+        self.compaction_candidate_with_ratio(session_id, crate::context::DEFAULT_CHARS_PER_TOKEN)
     }
 
     fn compaction_candidate_with_ratio(
@@ -2595,13 +2594,13 @@ impl AppState {
         };
         let pending = store.messages_after(session_id, after_seq)?;
         let tokens = self.history_tokens(&pending, summary.as_deref(), ratio);
-        let pressure = crate::meter::pressure(tokens, HISTORY_BUDGET_TOKENS);
-        if !crate::meter::should_compact(pressure) {
+        let pressure = crate::context::pressure(tokens, crate::context::CHAT_HISTORY_TOKENS);
+        if !crate::context::should_compact(pressure) {
             return Ok(None);
         }
         // Keep ~the last RETAIN_RATIO of the budget verbatim; fold the rest.
-        let keep_chars = (HISTORY_BUDGET_TOKENS as f64
-            * crate::meter::RETAIN_RATIO
+        let keep_chars = (crate::context::CHAT_HISTORY_TOKENS as f64
+            * crate::context::RETAIN_RATIO
             * ratio) as usize;
         let Some(plan) = crate::compaction::plan(&pending, keep_chars) else {
             return Ok(None);
