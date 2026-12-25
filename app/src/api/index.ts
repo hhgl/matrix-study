@@ -1368,6 +1368,24 @@ export function deleteAgentMemory(id: string): Promise<boolean> {
   return invoke<boolean>("delete_agent_memory", { id });
 }
 
+export interface SaveAgentMemoryInput {
+  scope: string;
+  title: string;
+  content: string;
+  kind: string;
+  sourceIds?: string[];
+}
+
+export function saveAgentMemory(input: SaveAgentMemoryInput): Promise<AgentMemory> {
+  return invoke<AgentMemory>("save_agent_memory", {
+    scope: input.scope,
+    title: input.title,
+    content: input.content,
+    kind: input.kind,
+    sourceIds: input.sourceIds ?? null,
+  });
+}
+
 /** 用户级偏好（preferences.json）。缺省全关：跨会话回忆是显式开启的功能。 */
 export interface UserPreferences {
   crossSessionRecall: boolean;
@@ -1455,6 +1473,8 @@ export interface ResearchRequest {
   artifactKind?: string;
   /** Library (paper group) the conversation belongs to; null = all documents. */
   groupId?: string | null;
+  /** NotebookLM 单次确认：把本地长期记忆（≤3 条、≤1200 字）附到本次提问。 */
+  attachMemory?: boolean;
 }
 
 /** Studio 生成任务检查点：重启后展示未完成任务并允许手动重试。 */

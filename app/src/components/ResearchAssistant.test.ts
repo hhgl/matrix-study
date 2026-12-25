@@ -11,6 +11,7 @@ let progressHandlers: ((progress: ResearchProgress) => void)[] = [];
 const listSkillsMock = vi.fn();
 const listMindsMock = vi.fn();
 const deleteMindMock = vi.fn();
+const saveMindMock = vi.fn();
 const prefsMock = vi.fn();
 const setPrefsMock = vi.fn();
 const loadNotebooksMock = vi.fn();
@@ -107,6 +108,7 @@ vi.mock("../api", async (importOriginal) => {
     listSkills: (...a: unknown[]) => listSkillsMock(...a),
     listAgentMemories: (...a: unknown[]) => listMindsMock(...a),
     deleteAgentMemory: (...a: unknown[]) => deleteMindMock(...a),
+    saveAgentMemory: (...a: unknown[]) => saveMindMock(...a),
     getLlmConfig: vi.fn(() => new Promise(() => {})),
     listModels: vi.fn(() => Promise.resolve([])),
     saveResearchNote: (...a: unknown[]) => saveNoteMock(...a),
@@ -1488,6 +1490,84 @@ describe("ResearchAssistant Studio artifacts", () => {
     await item.get('[data-action="export-pdf"]').trigger("click");
     await flushPromises();
     expect(w.find('[role="alert"]').exists()).toBe(false);
+    w.unmount();
+  });
+
+  it("groups memories by active/paused/invalidated with counts", async () => {
+    loadHistoryMock.mockResolvedValue([]);
+    listMindsMock.mockResolvedValue([
+      { id: "mem-a", scope: "paper:p", title: "生效", content: "c", sourceIds: [], createdAt: 1, updatedAt: 1, state: "active" },
+      { id: "mem-b", scope: "paper:p", title: "暂停", content: "c", sourceIds: [], createdAt: 2, updatedAt: 2, state: "paused", stateReason: "用户暂停" },
+      { id: "mem-c", scope: "paper:p", title: "失效", content: "c", sourceIds: [], createdAt: 3, updatedAt: 3, state: "invalidated", stateReason: "结论有误" },
+    ]);
+    const w = mountAssistant();
+    await flushPromises();
+    await w.get('[data-role="memory-toggle"]').trigger("click");
+    await flushPromises();
+    const panel = w.get('[data-role="memory-panel"]');
+    expect(panel.get('[data-role="memory-group-active"]').text()).toContain("生效中（1）");
+    expect(panel.get('[data-role="memory-group-paused"]').text()).toContain("已暂停（1）");
+    expect(panel.get('[data-role="memory-group-invalidated"]').text()).toContain("已失效（1）");
+    w.unmount();
+  });
+
+  it("creates a memory manually from the panel form", async () => {
+    loadHistoryMock.mockResolvedValue([]);
+    listMindsMock.mockResolvedValue([]);
+    saveMindMock.mockResolvedValue({
+      id: "mem-new", scope: "paper:demo", title: "记号", content: "R = A·B",
+      sourceIds: [], createdAt: 9, updatedAt: 9, state: "active",
+    });
+    const w = mountAssistant();
+    await flushPromises();
+    await w.get('[data-role="memory-toggle"]').trigger("click");
+    await flushPromises();
+    const form = w.get('[data-role="memory-create"]');
+    await form.get('[data-role="memory-new-scope"]').setValue("paper:demo");
+    await form.get('[data-role="memory-new-title"]').setValue("记号");
+    await form.get('[data-role="memory-new-content"]').setValue("R = A·B");
+    await form.get('[data-role="memory-new-kind"]').setValue("preference");
+    await form.trigger("submit");
+    await flushPromises();
+    expect(saveMindMock).toHaveBeenCalledWith({ scope: "paper:demo", title: "记号", content: "R = A·B", kind: "preference" });
+    const panel = w.get('[data-role="memory-panel"]');
+    expect(panel.text()).toContain("记号");
+    w.unmount();
+  });
+
+  it("asks once before attaching local memories to a NotebookLM prompt", async () => {
+    loadHistoryMock.mockResolvedValue([]);
+    listMindsMock.mockResolvedValue([
+      { id: "mem-a", scope: "conversation:conv-1", title: "偏好", content: "先给结论", sourceIds: [], createdAt: 1, updatedAt: 1, state: "active" },
+    ]);
+    const conversation: ResearchConversation = {
+      ...structuredClone(CONVERSATION),
+      turns: [{ ...structuredClone(CONVERSATION.turns[0]), provider: "notebooklm" }],
+    };
+    askMock.mockResolvedValue(conversation);
+    localStorage.setItem("matrixstudy.notebooklm.standalone", JSON.stringify({
+      notebookId: "nb-1", sources: { "paper-demo": "remote-1" },
+    }));
+    const w = mountAssistant();
+    await flushPromises();
+    // 先打开记忆面板让 memories 装载，再切引擎
+    await w.get('[data-role="memory-toggle"]').trigger("click");
+    await flushPromises();
+    const engineSelect = w.get('.engine-label select');
+    await engineSelect.setValue("notebooklm");
+    await flushPromises();
+    const toggle = w.get('[data-role="attach-memory-toggle"]');
+    expect(toggle.text()).toContain("将发送至 NotebookLM");
+    await toggle.get('input[type="checkbox"]').setValue(true);
+    const input = w.find('textarea[aria-label="研究问题"]');
+    expect(input.exists()).toBe(true);
+    await input.setValue("总结一下");
+    await w.find('[data-source-check="paper-demo"]').setValue(true);
+    await w.get('form.composer button[type="submit"]').trigger("submit");
+    await flushPromises();
+    const calls = askMock.mock.calls;
+    const request = calls[calls.length - 1][0] as { attachMemory?: boolean };
+    expect(request.attachMemory).toBe(true);
     w.unmount();
   });
 

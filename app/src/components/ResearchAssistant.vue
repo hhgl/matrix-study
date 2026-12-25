@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from "vue";
 import { feedbackKey, loadFeedback, saveFeedback, toggleFeedback, type FeedbackMap, type FeedbackValue } from "../lib/researchFeedback";
 import {
-  askResearch, cancelResearch, deleteAgentMemory, deleteStudioArtifact, deleteStudioTask, exportStudioArtifact, getUserPreferences, listAgentMemories, listNotebookLmNotebooks, listStudioArtifacts, listStudioTasks, setCrossSessionRecall,
+  askResearch, cancelResearch, deleteAgentMemory, deleteStudioArtifact, deleteStudioTask, exportStudioArtifact, getUserPreferences, listAgentMemories, listNotebookLmNotebooks, listStudioArtifacts, listStudioTasks, saveAgentMemory, setCrossSessionRecall,
   reviseStudioArtifact, setAgentMemoryPinned, setAgentMemoryState,
   loginNotebookLm, loadPaperNotebooks, loadResearchHistory, onResearchProgress, openStudioArtifactPage, renameStudioArtifact, saveGeneratedImage, saveResearchNote,
   saveStudioArtifact,
@@ -127,6 +127,22 @@ const scopeNotice = ref("");
 let draftVersion = 0;
 const memoriesOpen = ref(false);
 const memories = ref<AgentMemory[]>([]);
+/** 手动新增记忆（记忆面板）：scope/title/content/kind。 */
+const memoryDraft = ref({ scope: "", title: "", content: "", kind: "learning" });
+const savingMemory = ref(false);
+/** NotebookLM 单次确认：把本地记忆附到本次提问（发送后复位）。 */
+const attachMemoryOnce = ref(false);
+const activeMemories = computed(() => memories.value.filter(memory => (memory.state ?? "active") === "active"));
+const pausedMemories = computed(() => memories.value.filter(memory => memory.state === "paused"));
+const invalidatedMemories = computed(() => memories.value.filter(memory => memory.state === "invalidated"));
+/** active / paused / invalidated 分组（auto-capture pending 候选在 PR5 才有）。 */
+const memoryGroups = computed(() => ({ active: activeMemories.value, paused: pausedMemories.value, invalidated: invalidatedMemories.value }));
+const groupLabels: Record<"active" | "paused" | "invalidated", string> = {
+  active: "生效中",
+  paused: "已暂停",
+  invalidated: "已失效",
+};
+const memoryFormOpen = computed(() => memoriesOpen.value);
 const memoryError = ref("");
 const memoryLoading = ref(false);
 const stepLabels: Record<string, string> = { skill: "技能", tool: "工具", context: "上下文" };
@@ -340,6 +356,27 @@ async function toggleCrossSessionRecall() {
     recallToggling.value = false;
   }
 }
+async function createMemory() {
+  const draft = memoryDraft.value;
+  if (!draft.scope.trim() || !draft.title.trim() || !draft.content.trim() || savingMemory.value) return;
+  savingMemory.value = true;
+  memoryError.value = "";
+  try {
+    const created = await saveAgentMemory({
+      scope: draft.scope.trim(),
+      title: draft.title.trim(),
+      content: draft.content.trim(),
+      kind: draft.kind,
+    });
+    memories.value = [...memories.value, created];
+    memoryDraft.value = { scope: draft.scope.trim(), title: "", content: "", kind: draft.kind };
+  } catch (cause) {
+    memoryError.value = `保存记忆失败：${String(cause)}`;
+  } finally {
+    savingMemory.value = false;
+  }
+}
+
 /// 记忆生命周期：置顶、暂停/恢复、标记失效（带原因，保留纠正历史）。
 const MEMORY_KIND_LABELS: Record<string, string> = {
   preference: "用户偏好", learning: "学习记录", hypothesis: "研究假设", verified: "已核实结论",
@@ -677,8 +714,10 @@ async function send(options?: { artifact?: StudioArtifactKind; outlineStep?: boo
       agent: true,
       ...(studio ? { studio: true, artifactKind: options?.artifact } : {}),
       groupId: activeGroupId.value || null,
+      ...(remote ? { attachMemory: attachMemoryOnce.value } : {}),
     };
   }
+  if (remote) attachMemoryOnce.value = false;
   const sentRequest = outgoing;
   if (!studio) pending = sentRequest;
   busy.value = true;
@@ -1278,10 +1317,25 @@ function sendSuggestion(questionText: string) {
         </label>
         <p v-if="memoryLoading">读取中…</p>
         <p v-else-if="memoryError" role="alert">{{ memoryError }}</p>
-        <p v-else-if="!memories.length" class="scope">还没有长期记忆。研究过程中让助手「记住」的笔记会出现在这里。</p>
-        <ul v-else>
-          <li v-for="memory in memories" :key="memory.id" data-role="memory-item"
-            :class="{ 'memory-item--dim': !isActive(memory) }">
+        <template v-else>
+          <form v-if="memoryFormOpen" class="memory-create" data-role="memory-create" @submit.prevent="createMemory">
+            <input v-model="memoryDraft.scope" data-role="memory-new-scope" type="text" placeholder="作用域（如 paper:demo 或 notebook:id）" aria-label="记忆作用域" />
+            <input v-model="memoryDraft.title" data-role="memory-new-title" type="text" placeholder="标题" aria-label="记忆标题" />
+            <textarea v-model="memoryDraft.content" data-role="memory-new-content" rows="2" placeholder="内容（不超过 1200 字）" aria-label="记忆内容" />
+            <select v-model="memoryDraft.kind" data-role="memory-new-kind" aria-label="记忆类型">
+              <option value="learning">学习记录</option>
+              <option value="preference">偏好</option>
+              <option value="hypothesis">待验证假设</option>
+              <option value="verified">已核实结论</option>
+            </select>
+            <button type="submit" data-action="save-memory" :disabled="savingMemory">保存</button>
+          </form>
+          <p v-if="!memories.length" class="scope">还没有长期记忆。研究过程中让助手「记住」的笔记会出现在这里。</p>
+          <template v-for="(group, key) in memoryGroups" :key="key">
+            <p v-if="group.length" class="memory-group-title" :data-role="`memory-group-${key}`">{{ groupLabels[key] }}（{{ group.length }}）</p>
+            <ul v-if="group.length">
+              <li v-for="memory in group" :key="memory.id" data-role="memory-item"
+                :class="{ 'memory-item--dim': !isActive(memory) }">
             <div>
               <strong>{{ memory.title || "未命名记忆" }}</strong>
               <span class="scope">{{ memory.scope }}</span>
@@ -1308,7 +1362,9 @@ function sendSuggestion(questionText: string) {
               <button type="button" data-action="delete-memory" @click="removeMemory(memory)">删除</button>
             </div>
           </li>
-        </ul>
+            </ul>
+          </template>
+        </template>
       </section>
       <div ref="conversationEl" class="conversation" @scroll.passive="onConversationScroll">
         <div v-if="busy && running && !running.studio" class="running-block thoughts" data-role="research-running">
@@ -1427,6 +1483,10 @@ function sendSuggestion(questionText: string) {
           </div>
           <p v-if="sourceIds.length < minimumSources" class="notice">此模式至少需要选择 {{ minimumSources }} 篇文献。</p>
           <fieldset v-if="engine === 'notebooklm'" :disabled="busy">
+            <label v-if="activeMemories.length" class="memory-recall-toggle" data-role="attach-memory-toggle">
+              <input type="checkbox" v-model="attachMemoryOnce" />
+              把本地长期记忆附到本次提问（{{ activeMemories.length }} 条可用，将发送至 NotebookLM）
+            </label>
             <legend>绑定已有 NotebookLM 笔记本</legend>
             <label>NotebookLM 笔记本
               <select :value="remoteNotebook"  :disabled="listing || loggingIn"
