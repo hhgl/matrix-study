@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 26;
+pub const SCHEMA_VERSION: i64 = 27;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -507,6 +507,23 @@ impl SessionStore {
                  COMMIT;",
             )
             .map_err(e)?;
+        }
+        if version < 27 {
+            // 记忆来源（§7.4）：user_explicit / user_correction / quiz_result /
+            // model_candidate；旧数据视为 user_explicit（历史上只有手动/工具写入）。
+            let mut stmt = conn.prepare("PRAGMA table_info(agent_memories)").map_err(e)?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1)).map_err(e)?;
+            let have_origin = rows.filter_map(|r| r.ok()).any(|name| name == "origin");
+            drop(stmt);
+            if !have_origin {
+                conn.execute_batch(
+                    "BEGIN IMMEDIATE;
+                     ALTER TABLE agent_memories ADD COLUMN origin TEXT NOT NULL DEFAULT 'user_explicit';
+                     COMMIT;",
+                )
+                .map_err(e)?;
+            }
+            conn.execute_batch("PRAGMA user_version = 27;").map_err(e)?;
         }
         Ok(Self { conn })
     }
@@ -1014,7 +1031,7 @@ impl SessionStore {
             .conn
             .prepare(
                 "SELECT id, scope, title, content, source_ids, created_at, updated_at,
-                        kind, state, state_reason, pinned
+                        kind, state, state_reason, pinned, origin
                    FROM agent_memories
                   WHERE (?1 IS NULL OR scope = ?1)
                   ORDER BY pinned DESC, updated_at DESC, id DESC",
@@ -1034,12 +1051,13 @@ impl SessionStore {
                     row.get::<_, String>(8)?,
                     row.get::<_, String>(9)?,
                     row.get::<_, i64>(10)? != 0,
+                    row.get::<_, String>(11)?,
                 ))
             })
             .map_err(e)?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, scope, title, content, source_ids, created_at, updated_at, kind, state, state_reason, pinned) =
+            let (id, scope, title, content, source_ids, created_at, updated_at, kind, state, state_reason, pinned, origin) =
                 row.map_err(e)?;
             out.push(crate::memory::AgentMemory {
                 id,
@@ -1053,6 +1071,7 @@ impl SessionStore {
                 state,
                 state_reason,
                 pinned,
+                origin,
             });
         }
         Ok(out)
@@ -1065,8 +1084,8 @@ impl SessionStore {
         let source_ids = serde_json::to_string(&memory.source_ids).map_err(e)?;
         self.conn
             .execute(
-                "INSERT INTO agent_memories (id, scope, title, content, source_ids, created_at, updated_at, kind, state, state_reason, pinned)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                "INSERT INTO agent_memories (id, scope, title, content, source_ids, created_at, updated_at, kind, state, state_reason, pinned, origin)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                  ON CONFLICT(id) DO UPDATE SET
                    scope = excluded.scope,
                    title = excluded.title,
@@ -1076,7 +1095,8 @@ impl SessionStore {
                    kind = excluded.kind,
                    state = excluded.state,
                    state_reason = excluded.state_reason,
-                   pinned = excluded.pinned",
+                   pinned = excluded.pinned,
+                   origin = excluded.origin",
                 params![
                     memory.id,
                     memory.scope,
@@ -1088,7 +1108,8 @@ impl SessionStore {
                     memory.kind,
                     memory.state,
                     memory.state_reason,
-                    memory.pinned
+                    memory.pinned,
+                    memory.origin
                 ],
             )
             .map_err(e)?;

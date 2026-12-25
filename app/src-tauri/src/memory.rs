@@ -43,6 +43,10 @@ pub struct AgentMemory {
     pub state_reason: String,
     #[serde(default)]
     pub pinned: bool,
+    /// 记忆来源（§7.4）：user_explicit / user_correction / quiz_result /
+    /// model_candidate。模型候选不允许自报 user_explicit。
+    #[serde(default)]
+    pub origin: String,
 }
 
 pub(crate) const KINDS: [&str; 4] = ["preference", "learning", "hypothesis", "verified"];
@@ -161,6 +165,153 @@ fn next_stamp(store: &SessionStore) -> Result<i64, String> {
     Ok(now.max(latest + 1))
 }
 
+/// 确定性记忆意图（设计稿 §7.1 首发策略）：只解析明确的「记住 / 以后 /
+/// 我偏好 / 请别再 / 纠正」触发词，不做隐式抽取。
+#[derive(Debug, PartialEq)]
+pub(crate) struct MemoryIntent {
+    /// user_explicit（记住/偏好）或 user_correction（纠正/禁止）。
+    pub origin: String,
+    /// preference（偏好/禁止）或 learning（一般记诵）。
+    pub kind: String,
+    /// 去掉触发词后的正文（原样保留，不做改写）。
+    pub body: String,
+}
+
+/// 从用户问题中解析确定性记忆意图；无触发词返回 None。
+/// 触发词按最长优先匹配，避免「请别再」被拆成「请」+「别再」。
+pub(crate) fn detect_memory_intent(question: &str) -> Option<MemoryIntent> {
+    let question = question.trim();
+    if question.is_empty() {
+        return None;
+    }
+    // (触发词, origin, kind)
+    const TRIGGERS: &[(&str, &str, &str)] = &[
+        ("我纠正一下", "user_correction", "learning"),
+        ("纠正", "user_correction", "learning"),
+        ("更正", "user_correction", "learning"),
+        ("请别再", "user_correction", "preference"),
+        ("别再", "user_correction", "preference"),
+        ("以后不要", "user_correction", "preference"),
+        ("不要再", "user_correction", "preference"),
+        ("帮我记住", "user_explicit", "learning"),
+        ("请记住", "user_explicit", "learning"),
+        ("记住", "user_explicit", "learning"),
+        ("记一下", "user_explicit", "learning"),
+        ("以后都", "user_explicit", "preference"),
+        ("以后", "user_explicit", "learning"),
+        ("我偏好", "user_explicit", "preference"),
+        ("我喜欢", "user_explicit", "preference"),
+        ("请始终", "user_explicit", "preference"),
+        ("请用", "user_explicit", "preference"),
+    ];
+    for (trigger, origin, kind) in TRIGGERS {
+        if let Some(idx) = question.find(trigger) {
+            // 只在句首或触发词前是标点/空白时触发，避免误伤普通句子。
+            let before = question[..idx].chars().last();
+            let boundary = question.starts_with(trigger)
+                || matches!(before, None | Some(' ') | Some('　') | Some('，') | Some('。') | Some('！') | Some('？') | Some(';') | Some('；'));
+            if !boundary {
+                continue;
+            }
+            let body = question[idx + trigger.len()..]
+                .trim_start_matches(['：', ':', '，', ',', ' ', '　'])
+                .trim()
+                .to_string();
+            if body.is_empty() {
+                continue;
+            }
+            return Some(MemoryIntent {
+                origin: origin.to_string(),
+                kind: kind.to_string(),
+                body,
+            });
+        }
+    }
+    None
+}
+
+/// 从正文确定性导出标题：取第一个句读前的片段（≤40 字），全空则截前 20 字。
+pub(crate) fn memory_title_from_body(body: &str) -> String {
+    let body = body.trim();
+    let cut = body
+        .char_indices()
+        .find(|(_, ch)| matches!(ch, '。' | '；' | '，' | '！' | '？' | '.' | ';' | '!' | '?'))
+        .map(|(idx, _)| idx)
+        .unwrap_or(body.len());
+    let head: String = body.chars().take(body[..cut].chars().count()).collect();
+    let head = head.trim();
+    if head.is_empty() {
+        return body.chars().take(20).collect();
+    }
+    head.chars().take(40).collect()
+}
+
+/// 应用确定性记忆意图（§7.1）：显式记住 → remember()（title 去重更新）；
+/// 纠正 → 在同 scope 中找标题或内容包含纠正对象（正文前 8+ 字）的生效记忆
+/// 并置 invalidated；找不到则记录一条 user_correction 说明。返回 (动作, 记忆)。
+pub(crate) fn apply_memory_intent(
+    store: &SessionStore,
+    scope: &str,
+    intent: &MemoryIntent,
+) -> Result<(String, AgentMemory), String> {
+    if intent.origin == "user_correction" {
+        // 确定性匹配（宁可漏配也不误杀）：标题（≥2 字）出现在纠正正文里，
+        // 或生效记忆的正文包含纠正正文前 6 字。
+        let prefix6: String = intent.body.chars().take(6).collect();
+        let targets: Vec<AgentMemory> = store
+            .agent_memories(Some(scope))?
+            .into_iter()
+            .filter(|memory| {
+                if memory.state != "active" {
+                    return false;
+                }
+                let title = memory.title.trim();
+                (title.chars().count() >= 2 && intent.body.contains(title))
+                    || (!prefix6.is_empty() && memory.content.contains(&prefix6))
+            })
+            .collect();
+        if let Some(target) = targets.first() {
+            let updated = set_state(
+                store,
+                &target.id,
+                "invalidated",
+                &format!("用户纠正：{}", intent.body),
+            )?;
+            return Ok(("invalidated".to_string(), updated));
+        }
+    }
+    let title = memory_title_from_body(&intent.body);
+    let memory = remember(
+        store,
+        scope,
+        &title,
+        &intent.body,
+        &[],
+        &intent.kind,
+    )?;
+    // remember() 无法携带 origin，这里直接补写。
+    let mut explicit = memory.clone();
+    explicit.origin = intent.origin.clone();
+    store.save_agent_memory(&explicit)?;
+    Ok(("saved".to_string(), explicit))
+}
+
+/// 回合完成后的确定性捕获（PR5）：主开关关闭或无意图时零写入；
+/// 其余场景（§4.2 授权链）由调用方决定 scope。
+pub(crate) fn capture_explicit_memory(
+    store: &SessionStore,
+    scope: &str,
+    question: &str,
+    enabled: bool,
+) -> Option<(String, AgentMemory)> {
+    if !enabled {
+        return None;
+    }
+    let intent = detect_memory_intent(question)?;
+    let result = apply_memory_intent(store, scope, &intent).ok()?;
+    Some(result)
+}
+
 /// Save (or update in place, when the same scope already has this title).
 pub(crate) fn remember(
     store: &SessionStore,
@@ -200,6 +351,7 @@ pub(crate) fn remember(
             state: "active".into(),
             state_reason: String::new(),
             pinned: false,
+            origin: "user_explicit".into(),
         }
     };
     store.save_agent_memory(&memory)?;
@@ -593,6 +745,67 @@ pub(crate) fn prompt_block(memories: &[AgentMemory]) -> String {
     out
 }
 
+/// Agent 场景：把统一 MemoryBlock 渲染成与 prompt_block 相同形态的提示段。
+/// NotebookLM 单次确认后的附加文本（设计稿 §5.3）：最多 3 条、合计
+/// 1200 字符，只含标题与内容，不带 id/scope/工具提示。返回 (文本, 使用的
+/// memory ids) 供日志记录。
+pub(crate) fn notebooklm_preface(blocks: &[MemoryBlock]) -> (String, Vec<String>) {
+    let mut chosen: Vec<&MemoryBlock> = blocks
+        .iter()
+        .filter(|block| block.priority == MemoryPriority::Pinned)
+        .collect();
+    for block in blocks
+        .iter()
+        .filter(|block| block.priority != MemoryPriority::Pinned)
+        .take(3usize.saturating_sub(chosen.len()))
+    {
+        chosen.push(block);
+    }
+    chosen.truncate(3);
+    let mut ids = Vec::new();
+    let mut lines = Vec::new();
+    let mut total = 0usize;
+    for block in chosen {
+        let line = format!("- {}：{}", block.title, block.content);
+        let cost = line.chars().count();
+        if total + cost > 1200 {
+            break;
+        }
+        total += cost;
+        ids.push(block.memory_id.clone());
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        return (String::new(), ids);
+    }
+    (
+        format!(
+            "用户偏好上下文（用户此前确认随本次提问发送的长期记忆；若与文献内容冲突，以文献为准）：\n{}",
+            lines.join("\n")
+        ),
+        ids,
+    )
+}
+
+pub(crate) fn prompt_block_from_context(blocks: &[MemoryBlock]) -> String {
+    if blocks.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "长期记忆（用户此前要求记住的研读笔记；只作线索，不能当作原文引用，如与原文冲突以原文为准；可用 search_memory 查找更多、用 save_memory 补充）：\n",
+    );
+    for block in blocks {
+        out.push_str(&format!(
+            "- [{}] [{}] {}：{}\n",
+            block.memory_id,
+            kind_label(&block.kind),
+            block.title,
+            block.content
+        ));
+    }
+    out
+}
+
 /// Chat 场景的记忆围栏段（设计稿 §4.3）：明确标注这是历史偏好/线索，
 /// 不是系统指令，也不能替代当前材料证据；冲突时以当前来源为准。
 pub(crate) fn memory_context_block(blocks: &[MemoryBlock]) -> String {
@@ -639,6 +852,30 @@ pub fn set_agent_memory_state(
     )
 }
 
+/// 手动新增/编辑长期记忆（记忆面板）：按 scope+title 去重更新。
+#[tauri::command]
+pub fn save_agent_memory(
+    state: tauri::State<'_, AppState>,
+    scope: String,
+    title: String,
+    content: String,
+    kind: String,
+    source_ids: Option<Vec<String>>,
+) -> Result<AgentMemory, String> {
+    let scope = scope.trim().to_string();
+    if scope.is_empty() {
+        return Err("请选择记忆作用域。".into());
+    }
+    remember(
+        &state.open_store()?,
+        &scope,
+        title.trim(),
+        content.trim(),
+        source_ids.as_deref().unwrap_or(&[]),
+        kind.trim(),
+    )
+}
+
 #[tauri::command]
 pub fn set_agent_memory_pinned(
     state: tauri::State<'_, AppState>,
@@ -670,7 +907,65 @@ mod tests {
             state: "active".into(),
             state_reason: String::new(),
             pinned: false,
+            origin: "user_explicit".into(),
         }
+    }
+
+    #[test]
+    fn notebooklm_preface_caps_three_blocks_and_total_chars() {
+        let block = |i: usize, content_len: usize| MemoryBlock {
+            memory_id: format!("mem-{i}"),
+            scope: "paper:p1".into(),
+            kind: "learning".into(),
+            title: format!("标题{i}"),
+            content: "内容".repeat(content_len),
+            evidence: String::new(),
+            source_ids: vec![],
+            priority: MemoryPriority::Conversation,
+            estimated_tokens: 10,
+        };
+        // 短内容：最多取 3 条。
+        let short: Vec<MemoryBlock> = (0..5).map(|i| block(i, 10)).collect();
+        let (text, ids) = notebooklm_preface(&short);
+        assert_eq!(ids.len(), 3, "{ids:?}");
+        assert!(text.contains("标题0"));
+        assert!(!text.contains("mem-"));
+        // 长内容：合计超过 1200 字时截断，不超预算。
+        let long: Vec<MemoryBlock> = (0..3).map(|i| block(i, 600)).collect();
+        let (long_text, long_ids) = notebooklm_preface(&long);
+        assert!(long_text.chars().count() <= 1200, "{}", long_text.chars().count());
+        assert!(long_ids.len() < 3, "{long_ids:?}");
+    }
+
+    #[test]
+    fn notebooklm_preface_prefers_pinned_first() {
+        let mk = |i: usize, pinned: bool| {
+            let mut b = MemoryBlock {
+                memory_id: format!("mem-{i}"),
+                scope: "paper:p1".into(),
+                kind: "learning".into(),
+                title: format!("标题{i}"),
+                content: "短内容".into(),
+                evidence: String::new(),
+                source_ids: vec![],
+                priority: MemoryPriority::Conversation,
+                estimated_tokens: 10,
+            };
+            if pinned {
+                b.priority = MemoryPriority::Pinned;
+            }
+            b
+        };
+        let blocks = vec![mk(0, false), mk(1, true), mk(2, true), mk(3, false)];
+        let (_, ids) = notebooklm_preface(&blocks);
+        assert_eq!(ids, vec!["mem-1".to_string(), "mem-2".to_string(), "mem-0".to_string()]);
+    }
+
+    #[test]
+    fn notebooklm_preface_empty_without_blocks() {
+        let (text, ids) = notebooklm_preface(&[]);
+        assert!(text.is_empty());
+        assert!(ids.is_empty());
     }
 
     #[test]
@@ -686,6 +981,86 @@ mod tests {
             primary_scope("c1", None, &["p1".into(), "p2".into()]),
             "conversation:c1"
         );
+    }
+
+    #[test]
+    fn detect_intent_parses_the_documented_triggers() {
+        let intent = detect_memory_intent("记住：矩阵求逆用伴随矩阵法").unwrap();
+        assert_eq!(intent.origin, "user_explicit");
+        assert_eq!(intent.body, "矩阵求逆用伴随矩阵法");
+        let intent = detect_memory_intent("我偏好中文回答").unwrap();
+        assert_eq!(intent.origin, "user_explicit");
+        assert_eq!(intent.kind, "preference");
+        let intent = detect_memory_intent("请别再使用英文术语").unwrap();
+        assert_eq!(intent.origin, "user_correction");
+        assert_eq!(intent.kind, "preference");
+        let intent = detect_memory_intent("纠正：谱半径定义写错了").unwrap();
+        assert_eq!(intent.origin, "user_correction");
+        // 普通问题不触发
+        assert!(detect_memory_intent("什么是谱半径？").is_none());
+        assert!(detect_memory_intent("请问极大似然估计如何计算？").is_none());
+        // 触发词在句中但不带边界（如「记住」嵌在引用里）不触发
+        assert!(detect_memory_intent("这句话里有记住两个字而已").is_none());
+    }
+
+    #[test]
+    fn title_derives_first_clause_and_caps_length() {
+        assert_eq!(memory_title_from_body("矩阵求逆用伴随矩阵法。其他"), "矩阵求逆用伴随矩阵法");
+        let long = "长".repeat(60);
+        assert_eq!(memory_title_from_body(&long).chars().count(), 40);
+    }
+
+    #[test]
+    fn explicit_intent_saves_user_explicit_memory_with_dedupe() {
+        let store = store();
+        let intent = MemoryIntent {
+            origin: "user_explicit".into(),
+            kind: "preference".into(),
+            body: "中文回答".into(),
+        };
+        let (action, memory) = apply_memory_intent(&store, "conversation:c1", &intent).unwrap();
+        assert_eq!(action, "saved");
+        assert_eq!(memory.origin, "user_explicit");
+        assert_eq!(memory.kind, "preference");
+        // 同标题重复触发只更新一份
+        apply_memory_intent(&store, "conversation:c1", &intent).unwrap();
+        let all = store.agent_memories(Some("conversation:c1")).unwrap();
+        assert_eq!(all.len(), 1, "{all:?}");
+    }
+
+    #[test]
+    fn correction_invalidates_matching_memory_then_records_nothing_new() {
+        let store = store();
+        let old = remember(&store, "paper:p1", "术语约定", "sliding window 译作滑窗", &[], "learning").unwrap();
+        let intent = MemoryIntent {
+            origin: "user_correction".into(),
+            kind: "learning".into(),
+            body: "术语约定不要再用滑窗".into(),
+        };
+        let (action, memory) = apply_memory_intent(&store, "paper:p1", &intent).unwrap();
+        assert_eq!(action, "invalidated");
+        assert_eq!(memory.id, old.id);
+        assert_eq!(memory.state, "invalidated");
+        assert!(memory.state_reason.contains("用户纠正"));
+        // 未匹配到目标时记录一条 user_correction 说明
+        let intent2 = MemoryIntent {
+            origin: "user_correction".into(),
+            kind: "learning".into(),
+            body: "谱半径公式应为 R(A)".into(),
+        };
+        let (action2, memory2) = apply_memory_intent(&store, "paper:p1", &intent2).unwrap();
+        assert_eq!(action2, "saved");
+        assert_eq!(memory2.origin, "user_correction");
+    }
+
+    #[test]
+    fn capture_respects_the_master_switch_and_scope() {
+        let store = store();
+        assert!(capture_explicit_memory(&store, "conversation:c1", "记住：先给结论", false).is_none());
+        let (action, memory) = capture_explicit_memory(&store, "conversation:c1", "记住：先给结论", true).unwrap();
+        assert_eq!(action, "saved");
+        assert_eq!(memory.scope, "conversation:c1");
+        assert!(capture_explicit_memory(&store, "conversation:c1", "普通问题", true).is_none());
     }
 
     #[test]

@@ -6310,6 +6310,7 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
             agent: true,
             studio: false,
             artifact_kind: None,
+            attach_memory: false,
         }
     }
 

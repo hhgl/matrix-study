@@ -160,6 +160,10 @@ pub(crate) struct ResearchRequest {
     /// Library (paper group) the conversation belongs to; empty = all documents.
     #[serde(default)]
     pub(crate) group_id: Option<String>,
+    /// NotebookLM 单次确认：把本地长期记忆（≤3 条、≤1200 字）附到本次提问。
+    /// 默认 false——远端默认不外发本地记忆（设计稿 §5.3）。
+    #[serde(default)]
+    pub(crate) attach_memory: bool,
 }
 
 fn default_agent() -> bool {
@@ -781,15 +785,15 @@ pub(crate) async fn run_turn(
 
     // 统一记忆内核（设计稿 §5.2）：dispatch 前用 build_context 构造本轮
     // 记忆块；agent 与 evidence 路径共用同一批（授权、排序、预算一致）。
-    // NotebookLM 远端路径默认不外发（PR4 做显式开关）。
+    // NotebookLM 远端默认不外发；用户单次确认（attach_memory）后才把
+    // ≤3 条、≤1200 字的确认记忆拼到提问前（设计稿 §5.3）。
     let prefs = state.preferences();
-    let memory_scene = if binding.is_some() {
-        None
-    } else if request.agent {
+    let memory_scene = if request.agent {
         Some(crate::memory::ContextScene::Research)
     } else {
         Some(crate::memory::ContextScene::Evidence)
     };
+    let attach_notebooklm_memory = binding.is_some() && request.attach_memory;
     let memory_blocks = match memory_scene {
         None => Vec::new(),
         Some(scene) => {
@@ -816,14 +820,39 @@ pub(crate) async fn run_turn(
         }
     };
 
+    // NotebookLM 单次确认附加（设计稿 §5.3）：确认后拼 ≤3 条/1200 字，
+    // 并以步骤日志记录开关与 memory ids；默认不外发。
+    let mut memory_preface = String::new();
+    let mut notebooklm_steps: Vec<crate::agent::AgentStep> = Vec::new();
+    if attach_notebooklm_memory && !memory_blocks.is_empty() {
+        let (preface, ids) = crate::memory::notebooklm_preface(&memory_blocks);
+        if !preface.is_empty() {
+            notebooklm_steps.push(crate::agent::AgentStep {
+                kind: "context".into(),
+                name: "attach_memory".into(),
+                input: ids.join(","),
+                summary: format!(
+                    "已附加 {} 条长期记忆（共 {} 字）发送至 NotebookLM",
+                    ids.len(),
+                    preface.chars().count()
+                ),
+            });
+            memory_preface = preface;
+        }
+    }
+
     let result: Result<
         (ResearchAnswer, Vec<crate::agent::AgentStep>, Vec<String>),
         (String, Vec<crate::agent::AgentStep>),
     > = if let Some(binding) = binding {
-        crate::notebooklm::ask(state, binding, &request.question, &request.source_ids)
+        crate::notebooklm::ask(state, binding, &request.question, &request.source_ids, &memory_preface)
             .await
-            .map(|answer| (answer, Vec::new(), Vec::new()))
-            .map_err(|message| (message, context_steps.clone()))
+            .map(|answer| (answer, notebooklm_steps.clone(), Vec::new()))
+            .map_err(|message| {
+                let mut steps = context_steps.clone();
+                steps.extend(notebooklm_steps.clone());
+                (message, steps)
+            })
     } else if request.agent {
         let on_step = |step: &crate::agent::AgentStep| on_progress(progress_payload(request, step));
         crate::agent::answer(
@@ -863,7 +892,7 @@ pub(crate) async fn run_turn(
         .map_err(|message| (message, context_steps.clone()))
     };
 
-    let (status, error, answer, steps, suggested_questions, skills_loaded) = match result {
+    let (status, error, answer, mut steps, suggested_questions, skills_loaded) = match result {
         Ok((mut answer, mut steps, skills)) => {
             let mut all = context_steps.clone();
             all.append(&mut steps);
@@ -908,6 +937,31 @@ pub(crate) async fn run_turn(
             }
         }
     };
+
+    // PR5 确定性记忆捕获（§7.1 首发策略）：主开关开启时解析「记住 / 纠正」
+    // 等明确触发词并写入 conversation:{id} scope；普通问题零写入。
+    if status == STATUS_COMPLETED {
+        if let Ok(store) = state.open_store() {
+            let scope = format!("conversation:{}", request.conversation_id);
+            if let Some((action, memory)) = crate::memory::capture_explicit_memory(
+                &store,
+                &scope,
+                &request.question,
+                prefs.memories_enabled,
+            ) {
+                let step = crate::agent::AgentStep {
+                    kind: "context".into(),
+                    name: "capture_memory".into(),
+                    input: memory.id.clone(),
+                    summary: match action.as_str() {
+                        "invalidated" => format!("已按纠正使记忆「{}」失效", memory.title),
+                        _ => format!("已记住：{}", memory.title),
+                    },
+                };
+                steps.push(step);
+            }
+        }
+    }
 
     let turn = Turn {
         id: request.request_id.clone(),
@@ -997,6 +1051,21 @@ pub(crate) fn save_research_note(
     )
 }
 
+    #[test]
+    fn attach_memory_defaults_off_and_parses_explicit_true() {
+        let base = serde_json::json!({
+            "conversationId": "c", "requestId": "r", "question": "q",
+            "sourceIds": ["p2"], "notebooklm": {"notebookId": "n", "sources": {}}
+        });
+        let request: ResearchRequest = serde_json::from_value(base).unwrap();
+        assert!(!request.attach_memory);
+        let request: ResearchRequest = serde_json::from_value(serde_json::json!({
+            "conversationId": "c", "requestId": "r", "question": "q",
+            "sourceIds": ["p2"], "attachMemory": true
+        })).unwrap();
+        assert!(request.attach_memory);
+    }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1016,6 +1085,7 @@ mod tests {
             agent: false,
             studio: false,
             artifact_kind: None,
+            attach_memory: false,
         }
     }
 

@@ -215,6 +215,7 @@ pub fn run() {
             studio::export_studio_artifact,
             studio::open_studio_artifact_page,
             memory::list_agent_memories,
+            memory::save_agent_memory,
             memory::delete_agent_memory,
             memory::set_agent_memory_state,
             memory::set_agent_memory_pinned,

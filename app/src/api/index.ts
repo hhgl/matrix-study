@@ -1358,6 +1358,8 @@ export interface AgentMemory {
   /** 进入 paused/invalidated 时的原因（纠正历史）。 */
   stateReason?: string;
   pinned?: boolean;
+  /** 记忆来源（§7.4）：user_explicit / user_correction / quiz_result / model_candidate。 */
+  origin?: string;
 }
 
 export function listAgentMemories(scope?: string): Promise<AgentMemory[]> {

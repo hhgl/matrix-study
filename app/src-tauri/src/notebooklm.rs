@@ -192,11 +192,22 @@ fn decode_notebook_list(
     Err("无法读取 NotebookLM 笔记本，请重新登录后重试。".into())
 }
 
+/// 把确认后的记忆拼到问题前（设计稿 §5.3「用户偏好上下文」区）。
+/// 不附加任何 memory 工具提示、[mem-…] 内部标记或 scope 元数据。
+pub(crate) fn compose_prompt(question: &str, preface: &str) -> String {
+    if preface.is_empty() {
+        question.to_string()
+    } else {
+        format!("{preface}\n\n问题：{question}")
+    }
+}
+
 pub(crate) async fn ask(
     state: &AppState,
     binding: Binding,
     question: &str,
     selected: &[String],
+    memory_preface: &str,
 ) -> Result<ResearchAnswer, String> {
     if !valid_id(&binding.notebook_id)
         || selected.is_empty()
@@ -241,9 +252,10 @@ pub(crate) async fn ask(
         .stderr(std::process::Stdio::null())
         .spawn()
         .map_err(|_| "找不到 NotebookLM CLI，请先安装并登录。".to_string())?;
+    let prompt = compose_prompt(question, memory_preface);
     let mut input = child.stdin.take().ok_or("无法打开 NotebookLM 问题输入。")?;
     let output = tokio::time::timeout(std::time::Duration::from_secs(110), async move {
-        input.write_all(question.as_bytes()).await?;
+        input.write_all(prompt.as_bytes()).await?;
         drop(input);
         child.wait_with_output().await
     })
@@ -259,6 +271,19 @@ pub(crate) async fn ask(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prompt_defaults_to_question_without_memory() {
+        assert_eq!(compose_prompt("问题", ""), "问题");
+    }
+
+    #[test]
+    fn prompt_puts_confirmed_memory_before_the_question() {
+        let prompt = compose_prompt("问题", "用户偏好上下文：\n- 偏好：先给结论");
+        assert!(prompt.starts_with("用户偏好上下文"));
+        assert!(prompt.ends_with("问题：问题"));
+        assert!(!prompt.contains("mem-"), "{prompt}");
+    }
 
     #[test]
     fn notebook_list_reports_incomplete_session_from_cli_json() {

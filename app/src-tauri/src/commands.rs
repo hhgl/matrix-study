@@ -807,12 +807,22 @@ fn prepare_turn(state: &AppState, request: ChatRequest) -> Result<(String, ChatI
 }
 
 /// Appends the finished answer. Called once, right before emitting `Done`.
-fn persist_answer(state: &AppState, session_id: &str, answer: &str) {
+/// 回答完成后做确定性记忆捕获（§7.1）：问题里带「记住 / 纠正」触发词时
+/// 写入 conversation:{session} scope；普通问题零写入。
+fn persist_answer(state: &AppState, session_id: &str, question: &str, answer: &str) {
     if answer.trim().is_empty() {
         return;
     }
     if let Ok(mut store) = state.open_store() {
         let _ = store.append_message(session_id, "assistant", answer, None, None);
+        let prefs = state.preferences();
+        #[allow(clippy::let_unit_value)]
+        let scope = format!("conversation:{session_id}");
+        if let Some((_, memory)) =
+            crate::memory::capture_explicit_memory(&store, &scope, question, prefs.memories_enabled)
+        {
+            let _ = memory.id;
+        }
     }
 }
 
@@ -853,6 +863,7 @@ pub async fn chat(
 ) -> Result<(), String> {
     let mut max_attempts = state.effective_providers().len().max(1);
 
+    let question_text = request.question.clone();
     let (session_id, input, user_seq) = prepare_turn(&state, request)?;
     // Snapshot the course prompt: the spawned task below cannot borrow `state`.
     // Paper sessions advance the guided stage BEFORE this point (prepare_turn
@@ -1045,7 +1056,7 @@ pub async fn chat(
                         let answer = finalize_images(&app, answer.clone()).await;
                         // Persist the completed answer before telling the UI it's done,
                         // so a restart right after `Done` still has the full exchange.
-                        persist_answer(&app.state::<AppState>(), &session_for_task, &answer);
+                        persist_answer(&app.state::<AppState>(), &session_for_task, &question_text, &answer);
                         // Best-effort compaction: a failed summary must not surface.
                         if let Err(e) = app
                             .state::<AppState>()
@@ -1515,13 +1526,28 @@ mod tests {
     fn second_turn_replays_the_first_exchange_before_the_new_question() {
         let (_dir, state) = state_with_temp_store();
         let (session_id, _, _) = prepare_turn(&state, request("第一问", None)).unwrap();
-        persist_answer(&state, &session_id, "第一答");
+        persist_answer(&state, &session_id, "第一问", "第一答");
         let (same_id, input, _) = prepare_turn(&state, request("再讲一遍", Some(&session_id))).unwrap();
         assert_eq!(same_id, session_id, "must continue the same conversation");
         assert_eq!(input.history.len(), 2, "user + assistant replayed");
         assert_eq!(input.history[0].content, "第一问");
         assert_eq!(input.history[1].content, "第一答");
         assert_eq!(input.question, "再讲一遍");
+    }
+
+    #[test]
+    fn persist_answer_captures_explicit_memory_intents() {
+        let (_dir, state) = state_with_temp_store();
+        let (session_id, _, _) = prepare_turn(&state, request("记住：先给结论再推导", None)).unwrap();
+        persist_answer(&state, &session_id, "记住：先给结论再推导", "好的");
+        let store = state.open_store().unwrap();
+        let memories = store.agent_memories(Some(&format!("conversation:{session_id}"))).unwrap();
+        assert_eq!(memories.len(), 1, "{memories:?}");
+        assert_eq!(memories[0].origin, "user_explicit");
+        // 普通问题不产生记忆
+        persist_answer(&state, &session_id, "什么是若当标准形？", "标准形是……");
+        let memories = store.agent_memories(Some(&format!("conversation:{session_id}"))).unwrap();
+        assert_eq!(memories.len(), 1);
     }
 
     #[test]
@@ -1620,7 +1646,7 @@ mod tests {
     fn prepare_turn_replays_only_the_tail_after_a_compaction() {
         let (_dir, state) = state_with_temp_store();
         let (session_id, _, _) = prepare_turn(&state, request("第一问", None)).unwrap();
-        persist_answer(&state, &session_id, "第一答");
+        persist_answer(&state, &session_id, "第一问", "第一答");
         {
             let mut store = state.open_store().unwrap();
             store.append_compaction(&session_id, 0, 1, "第一问的摘要", 1).unwrap();
@@ -1675,7 +1701,7 @@ mod tests {
     fn empty_answer_is_not_persisted() {
         let (_dir, state) = state_with_temp_store();
         let (session_id, _, _) = prepare_turn(&state, request("q", None)).unwrap();
-        persist_answer(&state, &session_id, "   ");
+        persist_answer(&state, &session_id, "记住", "   ");
         let store = state.open_store().unwrap();
         assert_eq!(store.message_count(&session_id).unwrap(), 1, "only the user turn");
     }

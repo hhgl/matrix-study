@@ -384,6 +384,17 @@ const MEMORY_KIND_LABELS: Record<string, string> = {
 const invalidatingId = ref<string | null>(null);
 const invalidateReason = ref("");
 
+const originLabels: Record<string, string> = {
+  user_explicit: "用户明确",
+  user_correction: "用户纠正",
+  quiz_result: "测验",
+  model_candidate: "候选",
+};
+
+function originLabel(origin: string): string {
+  return originLabels[origin] ?? origin;
+}
+
 function kindLabel(memory: AgentMemory): string {
   return MEMORY_KIND_LABELS[memory.kind ?? "learning"] ?? "学习记录";
 }
@@ -1340,6 +1351,7 @@ function sendSuggestion(questionText: string) {
               <strong>{{ memory.title || "未命名记忆" }}</strong>
               <span class="scope">{{ memory.scope }}</span>
               <span data-role="memory-kind" class="memory-kind">{{ kindLabel(memory) }}</span>
+              <span v-if="memory.origin" data-role="memory-origin" class="memory-kind">{{ originLabel(memory.origin) }}</span>
               <span v-if="memory.pinned" class="memory-kind">📌 置顶</span>
               <p>{{ memory.content }}</p>
               <p v-if="!isActive(memory)" data-role="memory-state-reason" class="scope">
