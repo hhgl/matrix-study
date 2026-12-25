@@ -203,6 +203,10 @@ pub struct UserPreferences {
     /// 记忆块。已有显式记忆仅暂停召回，记录本身不删除。
     #[serde(default = "default_true")]
     pub memories_enabled: bool,
+    /// PR6 候选自动提取（§7，试点）：默认关；开启后完成的问答轮次入队，
+    /// 抽出的候选 pending 待审核，永不自动注入。
+    #[serde(default)]
+    pub candidate_extraction_enabled: bool,
 }
 
 fn default_true() -> bool {
@@ -211,7 +215,7 @@ fn default_true() -> bool {
 
 impl Default for UserPreferences {
     fn default() -> Self {
-        Self { cross_session_recall: false, memories_enabled: true }
+        Self { cross_session_recall: false, memories_enabled: true, candidate_extraction_enabled: false }
     }
 }
 
@@ -461,7 +465,10 @@ mod tests {
         assert!(loaded.memories_enabled);
         assert_eq!(
             serde_json::to_value(&loaded).unwrap(),
-            serde_json::json!({ "crossSessionRecall": true, "memoriesEnabled": true })
+            serde_json::json!(
+                { "crossSessionRecall": true, "memoriesEnabled": true,
+                  "candidateExtractionEnabled": false }
+            )
         );
     }
 

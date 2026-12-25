@@ -1466,6 +1466,22 @@ impl AppState {
         Ok(prefs)
     }
 
+    /// PR6 候选自动提取试点开关：关闭时取消排队/重试中的任务（§9）。
+    pub fn set_candidate_extraction_enabled(
+        &self,
+        enabled: bool,
+    ) -> Result<crate::settings::UserPreferences, String> {
+        let mut prefs = self.preferences();
+        prefs.candidate_extraction_enabled = enabled;
+        prefs.save(&self.preferences_path())?;
+        if !enabled {
+            if let Ok(mut store) = self.open_store() {
+                let _ = store.cancel_queued_memory_jobs();
+            }
+        }
+        Ok(prefs)
+    }
+
     /// 长期记忆总开关（设计稿 PR1）：只翻这一位，保留其它偏好。
     pub fn set_memories_enabled(&self, enabled: bool) -> Result<crate::settings::UserPreferences, String> {
         let mut prefs = self.preferences();
@@ -6294,6 +6310,52 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
             [&env],
         )
         .unwrap();
+    }
+
+    /// PR6 worker 端到端：chat 轮次入队 → mock 抽取模型 → pending 候选落库。
+    #[tokio::test]
+    async fn extraction_worker_turns_completed_chat_turn_into_pending_candidate() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(
+            dir.path().join("media"),
+            dir.path().join("data"),
+            dir.path().join("appdata"),
+            dir.path().join("home"),
+        );
+        // 抽取模型返回一条带证据的候选（证据必须在问题原文里）。
+        let reply = serde_json::json!({"content":[{"type":"text","text":
+            r#"{"candidates":[{"action":"add","kind":"preference","title":"先给结论","content":"回答先给结论再推导","evidence_quote":"记住：先给结论再推导"}]}"#
+        }]});
+        let base_url = spawn_mock_json_server(reply.to_string()).await;
+        install_mock_ccswitch(&dir, &base_url);
+        state.save_manual_override(&ManualOverride {
+            enabled: true, base_url, model: "test-model".into(), token: "test-token".into(),
+            vision: false, provider_name: "test".into(), failover: None,
+        })
+        .unwrap();
+        state.set_candidate_extraction_enabled(true).unwrap();
+
+        let question = "记住：先给结论再推导，然后解释为什么";
+        let session_id;
+        {
+            let mut store = state.open_store().unwrap();
+            session_id = store.create_session("course-pr6", "PR6 测试会话").unwrap();
+            let _user = store.append_message(&session_id, "user", question, None, None).unwrap();
+            // turn_id 契约 = assistant 消息 seq（生产侧 persist_answer 返回值）。
+            let assistant = store.append_message(&session_id, "assistant", "好的，先给结论……", None, None).unwrap();
+            assert!(crate::memory::enqueue_turn(&state, "chat_turn", &session_id, &assistant.to_string(), question));
+        }
+        crate::memory::process_pending_jobs(&state).await.unwrap();
+
+        let store = state.open_store().unwrap();
+        let jobs = store.memory_jobs().unwrap();
+        assert_eq!(jobs[0].status, "done", "任务应完成: {jobs:?}");
+        let memories = store.agent_memories(None).unwrap();
+        let candidate = memories.iter().find(|m| m.title == "先给结论").expect("候选已落库");
+        assert_eq!(candidate.state, "pending");
+        assert_eq!(candidate.origin, "model_candidate");
+        assert_eq!(candidate.evidence_quote, "记住：先给结论再推导");
+        assert_eq!(candidate.scope, format!("conversation:{session_id}"));
     }
 
     fn research_request(request_id: &str) -> crate::research_history::ResearchRequest {

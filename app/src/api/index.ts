@@ -1353,8 +1353,10 @@ export interface AgentMemory {
   updatedAt: number;
   /** preference | learning | hypothesis | verified（旧库缺省 learning）。 */
   kind?: "preference" | "learning" | "hypothesis" | "verified";
-  /** active | paused | invalidated（旧库缺省 active）。 */
-  state?: "active" | "paused" | "invalidated";
+  /** pending | active | paused | invalidated（旧库缺省 active；pending=自动候选待确认）。 */
+  state?: "pending" | "active" | "paused" | "invalidated";
+  /** 候选的证据摘录（PR6，来自用户问题的原文片段）。 */
+  evidenceQuote?: string;
   /** 进入 paused/invalidated 时的原因（纠正历史）。 */
   stateReason?: string;
   pinned?: boolean;
@@ -1391,6 +1393,24 @@ export function saveAgentMemory(input: SaveAgentMemoryInput): Promise<AgentMemor
 /** 用户级偏好（preferences.json）。缺省全关：跨会话回忆是显式开启的功能。 */
 export interface UserPreferences {
   crossSessionRecall: boolean;
+  /** 长期记忆总开关（旧配置缺省 true，由后端 serde default 补齐）。 */
+  memoriesEnabled?: boolean;
+  /** PR6 候选自动提取试点（默认关；关闭时取消排队任务）。 */
+  candidateExtractionEnabled: boolean;
+}
+
+/** PR6 抽取队列条目（设置调试用；候选本体在 agent_memories 的 pending 组）。 */
+export interface MemoryJob {
+  id: string;
+  sourceType: string;
+  sourceId: string;
+  turnId: string;
+  status: string;
+  attempts: number;
+  nextAttemptAt: number;
+  errorCode: string;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export function getUserPreferences(): Promise<UserPreferences> {
@@ -1399,6 +1419,18 @@ export function getUserPreferences(): Promise<UserPreferences> {
 
 export function setCrossSessionRecall(enabled: boolean): Promise<UserPreferences> {
   return invoke<UserPreferences>("set_cross_session_recall", { enabled });
+}
+
+export function setCandidateExtractionEnabled(enabled: boolean): Promise<UserPreferences> {
+  return invoke<UserPreferences>("set_candidate_extraction_enabled", { enabled });
+}
+
+export function listMemoryJobs(): Promise<MemoryJob[]> {
+  return invoke<MemoryJob[]>("list_memory_jobs");
+}
+
+export function retryMemoryJob(id: string): Promise<boolean> {
+  return invoke<boolean>("retry_memory_job", { id });
 }
 
 export function setAgentMemoryState(

@@ -558,6 +558,36 @@ pub fn set_cross_session_recall(
     state.set_cross_session_recall(enabled)
 }
 
+/// PR6 候选自动提取试点开关：关闭时取消排队/重试中的任务。
+#[tauri::command]
+pub fn set_candidate_extraction_enabled(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<crate::settings::UserPreferences, String> {
+    state.set_candidate_extraction_enabled(enabled)
+}
+
+/// PR6 审核队列列表（设置页/调试用）：候选本体走 agent_memories 的 pending 组。
+#[tauri::command]
+pub fn list_memory_jobs(state: State<'_, AppState>) -> Result<Vec<crate::store::MemoryJobRow>, String> {
+    let store = state.open_store()?;
+    store.memory_jobs()
+}
+
+/// PR6 重试一条失败/取消的任务：置回 queued 并唤醒 worker。
+#[tauri::command]
+pub fn retry_memory_job(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<bool, String> {
+    let requeued = state.open_store()?.requeue_memory_job(&id)?;
+    if requeued {
+        crate::memory::spawn_extraction_worker(app);
+    }
+    Ok(requeued)
+}
+
 /// Saves image-generation settings. An empty key disables the feature in
 /// chat: markers are replaced with a hint instead of an API call.
 #[tauri::command]
@@ -809,21 +839,22 @@ fn prepare_turn(state: &AppState, request: ChatRequest) -> Result<(String, ChatI
 /// Appends the finished answer. Called once, right before emitting `Done`.
 /// 回答完成后做确定性记忆捕获（§7.1）：问题里带「记住 / 纠正」触发词时
 /// 写入 conversation:{session} scope；普通问题零写入。
-fn persist_answer(state: &AppState, session_id: &str, question: &str, answer: &str) {
+/// 落盘一条完成的回答；返回 assistant 消息 seq（PR6 抽取队列用它回读轮次）。
+fn persist_answer(state: &AppState, session_id: &str, question: &str, answer: &str) -> Option<String> {
     if answer.trim().is_empty() {
-        return;
+        return None;
     }
-    if let Ok(mut store) = state.open_store() {
-        let _ = store.append_message(session_id, "assistant", answer, None, None);
-        let prefs = state.preferences();
-        #[allow(clippy::let_unit_value)]
-        let scope = format!("conversation:{session_id}");
-        if let Some((_, memory)) =
-            crate::memory::capture_explicit_memory(&store, &scope, question, prefs.memories_enabled)
-        {
-            let _ = memory.id;
-        }
+    let mut store = state.open_store().ok()?;
+    let seq = store.append_message(session_id, "assistant", answer, None, None).ok()?;
+    let prefs = state.preferences();
+    #[allow(clippy::let_unit_value)]
+    let scope = format!("conversation:{session_id}");
+    if let Some((_, memory)) =
+        crate::memory::capture_explicit_memory(&store, &scope, question, prefs.memories_enabled)
+    {
+        let _ = memory.id;
     }
+    Some(seq.to_string())
 }
 
 /// Replaces `[[GEN_IMAGE: ...]]` markers in a completed answer with rendered
@@ -1056,7 +1087,18 @@ pub async fn chat(
                         let answer = finalize_images(&app, answer.clone()).await;
                         // Persist the completed answer before telling the UI it's done,
                         // so a restart right after `Done` still has the full exchange.
-                        persist_answer(&app.state::<AppState>(), &session_for_task, &question_text, &answer);
+                        let turn_ref = persist_answer(
+                            &app.state::<AppState>(),
+                            &session_for_task,
+                            &question_text,
+                            &answer,
+                        );
+                        // PR6：开启试点后把本轮问答交给候选抽取队列（§7）。
+                        if let Some(turn_id) = turn_ref {
+                            crate::memory::capture_completed_turn(
+                                &app, "chat_turn", &session_for_task, &turn_id, &question_text,
+                            );
+                        }
                         // Best-effort compaction: a failed summary must not surface.
                         if let Err(e) = app
                             .state::<AppState>()

@@ -14,6 +14,7 @@ const deleteMindMock = vi.fn();
 const saveMindMock = vi.fn();
 const prefsMock = vi.fn();
 const setPrefsMock = vi.fn();
+const setCandidateMock = vi.fn();
 const loadNotebooksMock = vi.fn();
 const saveNoteMock = vi.fn();
 const listArtifactsMock = vi.fn();
@@ -125,6 +126,7 @@ vi.mock("../api", async (importOriginal) => {
     setAgentMemoryPinned: (...a: unknown[]) => pinMemoryMock(...a),
     getUserPreferences: (...a: unknown[]) => prefsMock(...a),
     setCrossSessionRecall: (...a: unknown[]) => setPrefsMock(...a),
+    setCandidateExtractionEnabled: (...a: unknown[]) => setCandidateMock(...a),
   };
 });
 
@@ -736,6 +738,51 @@ describe("ResearchAssistant memory", () => {
     await flushPromises();
     expect(setPrefsMock).toHaveBeenCalledWith(true);
     expect((w.get('[data-role="cross-session-toggle"] input[type="checkbox"]').element as HTMLInputElement).checked).toBe(true);
+    w.unmount();
+  });
+
+  it("PR6：候选候选进「待审核」组，确认转生效、拒绝删除，不进召回也不误伤 lifecycle 按钮", async () => {
+    loadHistoryMock.mockResolvedValue([]);
+    listMindsMock.mockResolvedValue([
+      {
+        id: "cand-1", scope: "conversation:c1", title: "偏好中文回答", content: "回答用中文",
+        sourceIds: ["turn-9"], createdAt: 1, updatedAt: 2,
+        state: "pending", origin: "model_candidate", evidenceQuote: "以后都用中文回答",
+      },
+      {
+        id: "mem-2", scope: "conversation:c1", title: "已生效", content: "正文",
+        sourceIds: [], createdAt: 3, updatedAt: 4, state: "active",
+      },
+    ]);
+    prefsMock.mockResolvedValue({ crossSessionRecall: false, candidateExtractionEnabled: true });
+    setCandidateMock.mockResolvedValue({ crossSessionRecall: false, candidateExtractionEnabled: false });
+    const w = mountAssistant();
+    await flushPromises();
+    await openConversation(w);
+    await w.get('[data-role="memory-toggle"]').trigger("click");
+    await flushPromises();
+    const panel = w.get('[data-role="memory-panel"]');
+    // 待审核组置顶，展示证据摘录
+    const groups = panel.findAll(".memory-group-title").map(g => g.text());
+    expect(groups[0]).toContain("待审核");
+    const pending = panel.get('[data-action="confirm-candidate"]').element.closest("li")!;
+    expect(pending.querySelector('[data-role="memory-evidence"]')?.textContent).toContain("以后都用中文回答");
+    expect(pending.querySelector('[data-role="memory-origin"]')?.textContent).toContain("候选");
+    // 确认 → active
+    stateMemoryMock.mockResolvedValue({});
+    await panel.get('[data-action="confirm-candidate"]').trigger("click");
+    await flushPromises();
+    expect(stateMemoryMock).toHaveBeenCalledWith("cand-1", "active", "");
+    // 关闭试点开关 → 后端调用
+    const toggle = w.get('[data-role="candidate-extraction-toggle"] input[type="checkbox"]');
+    await toggle.setValue(false);
+    await flushPromises();
+    expect(setCandidateMock).toHaveBeenCalledWith(false);
+    // 拒绝 → 删除
+    deleteMindMock.mockResolvedValue(true);
+    await panel.get('[data-action="reject-candidate"]').trigger("click");
+    await flushPromises();
+    expect(deleteMindMock).toHaveBeenCalledWith("cand-1");
     w.unmount();
   });
 });

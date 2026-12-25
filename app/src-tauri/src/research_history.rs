@@ -960,6 +960,14 @@ pub(crate) async fn run_turn(
                 };
                 steps.push(step);
             }
+            // PR6：完成的轮次交给候选抽取队列（偏好关闭 no-op）。
+            crate::memory::enqueue_turn(
+                &state,
+                "research_turn",
+                &request.conversation_id,
+                &request.request_id,
+                &request.question,
+            );
         }
     }
 
@@ -1014,10 +1022,16 @@ pub(crate) async fn ask_research(
     mut request: ResearchRequest,
 ) -> Result<Conversation, String> {
     let emitter = app.clone();
-    run_turn(&state, &mut request, &move |payload| {
-        let _ = emitter.emit(PROGRESS_EVENT, payload);
-    })
-    .await
+    let conversation =
+        run_turn(&state, &mut request, &move |payload| {
+            let _ = emitter.emit(PROGRESS_EVENT, payload);
+        })
+        .await?;
+    // PR6：本轮可能已入队；唤醒后台 worker（空队列时立即空转返回）。
+    if state.preferences().candidate_extraction_enabled {
+        crate::memory::spawn_extraction_worker(app.clone());
+    }
+    Ok(conversation)
 }
 
 #[tauri::command]

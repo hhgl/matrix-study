@@ -94,6 +94,15 @@ pub fn run() {
             // Build the course search index off the main path: parsing ~35 MB of
             // transcripts must not delay the first question. Retrieval simply
             // returns nothing until the build finishes.
+            // PR6：重启后若队列里还有排队/重试任务，唤醒 worker 续跑。
+            let jobs_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let state = jobs_handle.state::<service::AppState>();
+                if state.preferences().candidate_extraction_enabled {
+                    memory::spawn_extraction_worker(jobs_handle.clone());
+                }
+            });
+
             let index_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let state = index_handle.state::<service::AppState>();
@@ -132,6 +141,9 @@ pub fn run() {
             commands::save_image_gen_config,
             commands::get_user_preferences,
             commands::set_cross_session_recall,
+            commands::set_candidate_extraction_enabled,
+            commands::list_memory_jobs,
+            commands::retry_memory_job,
             commands::test_llm_connection,
             commands::load_transcript_lines,
             commands::list_courses,

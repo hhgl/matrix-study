@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from "vue";
 import { feedbackKey, loadFeedback, saveFeedback, toggleFeedback, type FeedbackMap, type FeedbackValue } from "../lib/researchFeedback";
 import {
-  askResearch, cancelResearch, deleteAgentMemory, deleteStudioArtifact, deleteStudioTask, exportStudioArtifact, getUserPreferences, listAgentMemories, listNotebookLmNotebooks, listStudioArtifacts, listStudioTasks, saveAgentMemory, setCrossSessionRecall,
+  askResearch, cancelResearch, deleteAgentMemory, deleteStudioArtifact, deleteStudioTask, exportStudioArtifact, getUserPreferences, listAgentMemories, listNotebookLmNotebooks, listStudioArtifacts, listStudioTasks, saveAgentMemory, setCandidateExtractionEnabled, setCrossSessionRecall,
   reviseStudioArtifact, setAgentMemoryPinned, setAgentMemoryState,
   loginNotebookLm, loadPaperNotebooks, loadResearchHistory, onResearchProgress, openStudioArtifactPage, renameStudioArtifact, saveGeneratedImage, saveResearchNote,
   saveStudioArtifact,
@@ -132,12 +132,14 @@ const memoryDraft = ref({ scope: "", title: "", content: "", kind: "learning" })
 const savingMemory = ref(false);
 /** NotebookLM 单次确认：把本地记忆附到本次提问（发送后复位）。 */
 const attachMemoryOnce = ref(false);
+const pendingMemories = computed(() => memories.value.filter(memory => memory.state === "pending"));
 const activeMemories = computed(() => memories.value.filter(memory => (memory.state ?? "active") === "active"));
 const pausedMemories = computed(() => memories.value.filter(memory => memory.state === "paused"));
 const invalidatedMemories = computed(() => memories.value.filter(memory => memory.state === "invalidated"));
-/** active / paused / invalidated 分组（auto-capture pending 候选在 PR5 才有）。 */
-const memoryGroups = computed(() => ({ active: activeMemories.value, paused: pausedMemories.value, invalidated: invalidatedMemories.value }));
-const groupLabels: Record<"active" | "paused" | "invalidated", string> = {
+/** pending 置顶展示：候选必须先经用户确认才会生效（§7.2）。 */
+const memoryGroups = computed(() => ({ pending: pendingMemories.value, active: activeMemories.value, paused: pausedMemories.value, invalidated: invalidatedMemories.value }));
+const groupLabels: Record<"pending" | "active" | "paused" | "invalidated", string> = {
+  pending: "待审核",
   active: "生效中",
   paused: "已暂停",
   invalidated: "已失效",
@@ -333,7 +335,9 @@ async function toggleMemories() {
   memoryError.value = "";
   try {
     memories.value = await listAgentMemories();
-    crossSessionRecall.value = (await getUserPreferences()).crossSessionRecall;
+    const prefs = await getUserPreferences();
+    crossSessionRecall.value = prefs.crossSessionRecall;
+    candidateExtraction.value = prefs.candidateExtractionEnabled;
   } catch (cause) {
     memoryError.value = String(cause);
   } finally {
@@ -355,6 +359,33 @@ async function toggleCrossSessionRecall() {
   } finally {
     recallToggling.value = false;
   }
+}
+/// PR6 候选自动提取试点开关（默认关）：开启后完成的问答轮次会进入
+/// 后台抽取队列；候选以 pending 状态进入「待审核」，确认后才生效。
+const candidateExtraction = ref(false);
+const candidateToggling = ref(false);
+async function toggleCandidateExtraction() {
+  if (candidateToggling.value) return;
+  candidateToggling.value = true;
+  const next = !candidateExtraction.value;
+  try {
+    candidateExtraction.value = (await setCandidateExtractionEnabled(next)).candidateExtractionEnabled;
+    memories.value = await listAgentMemories();
+  } catch (cause) {
+    memoryError.value = String(cause);
+  } finally {
+    candidateToggling.value = false;
+  }
+}
+function isPending(memory: AgentMemory): boolean {
+  return memory.state === "pending";
+}
+/// 候选确认 → active；拒绝 → 删除（pending 不进召回，直接删最干净）。
+async function confirmCandidate(memory: AgentMemory) {
+  await updateMemoryState(memory, "active", "");
+}
+async function rejectCandidate(memory: AgentMemory) {
+  await removeMemory(memory);
 }
 async function createMemory() {
   const draft = memoryDraft.value;
@@ -1326,6 +1357,11 @@ function sendSuggestion(questionText: string) {
           跨会话回忆
           <span class="scope">开启后其它会话的记忆可进入召回（引用未加载论文的仍被排除）</span>
         </label>
+        <label class="memory-recall-toggle" data-role="candidate-extraction-toggle">
+          <input type="checkbox" :checked="candidateExtraction" :disabled="candidateToggling" @change="toggleCandidateExtraction" />
+          自动提取候选
+          <span class="scope">开启后系统从完成的问答里发现可能的偏好/结论，先进入「待审核」，确认后才生效</span>
+        </label>
         <p v-if="memoryLoading">读取中…</p>
         <p v-else-if="memoryError" role="alert">{{ memoryError }}</p>
         <template v-else>
@@ -1346,7 +1382,7 @@ function sendSuggestion(questionText: string) {
             <p v-if="group.length" class="memory-group-title" :data-role="`memory-group-${key}`">{{ groupLabels[key] }}（{{ group.length }}）</p>
             <ul v-if="group.length">
               <li v-for="memory in group" :key="memory.id" data-role="memory-item"
-                :class="{ 'memory-item--dim': !isActive(memory) }">
+                :class="{ 'memory-item--dim': !isPending(memory) && !isActive(memory) }">
             <div>
               <strong>{{ memory.title || "未命名记忆" }}</strong>
               <span class="scope">{{ memory.scope }}</span>
@@ -1354,7 +1390,8 @@ function sendSuggestion(questionText: string) {
               <span v-if="memory.origin" data-role="memory-origin" class="memory-kind">{{ originLabel(memory.origin) }}</span>
               <span v-if="memory.pinned" class="memory-kind">📌 置顶</span>
               <p>{{ memory.content }}</p>
-              <p v-if="!isActive(memory)" data-role="memory-state-reason" class="scope">
+              <p v-if="isPending(memory)" data-role="memory-evidence" class="scope">证据：{{ memory.evidenceQuote || "（无摘录）" }}</p>
+              <p v-if="!isPending(memory) && !isActive(memory)" data-role="memory-state-reason" class="scope">
                 {{ (memory.state ?? "active") === "paused" ? "已暂停" : "已失效" }}{{ memory.stateReason ? `：${memory.stateReason}` : "" }}
               </p>
               <form v-if="invalidatingId === memory.id" class="memory-invalidate" @submit.prevent="confirmInvalidate(memory)">
@@ -1364,7 +1401,11 @@ function sendSuggestion(questionText: string) {
               </form>
             </div>
             <div class="memory-actions">
-              <template v-if="isActive(memory)">
+              <template v-if="isPending(memory)">
+                <button type="button" data-action="confirm-candidate" @click="confirmCandidate(memory)">确认</button>
+                <button type="button" data-action="reject-candidate" @click="rejectCandidate(memory)">拒绝</button>
+              </template>
+              <template v-else-if="isActive(memory)">
                 <button type="button" data-action="pause-memory" @click="updateMemoryState(memory, 'paused')">暂停</button>
                 <button type="button" data-action="invalidate-memory" @click="beginInvalidate(memory)">标记失效</button>
                 <button type="button" data-action="pin-memory" @click="togglePinned(memory)">{{ memory.pinned ? "取消置顶" : "置顶" }}</button>

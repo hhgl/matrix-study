@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 27;
+pub const SCHEMA_VERSION: i64 = 28;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -67,7 +67,22 @@ pub struct TodayActivity {
     pub annotations: i64,
 }
 
-#[derive(Debug)]
+/// PR6 队列任务行（观测 / worker 认领）。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryJobRow {
+    pub id: String,
+    pub source_type: String,
+    pub source_id: String,
+    pub turn_id: String,
+    pub status: String,
+    pub attempts: i64,
+    pub next_attempt_at: i64,
+    pub error_code: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
 pub struct SessionStore {
     conn: Connection,
 }
@@ -524,6 +539,46 @@ impl SessionStore {
                 .map_err(e)?;
             }
             conn.execute_batch("PRAGMA user_version = 27;").map_err(e)?;
+        }
+        if version < 28 {
+            // PR6 候选审核队列（§7.2）：memory_jobs 只存本地 id（不复制问答
+            // 明文，worker 按需回读）；agent_memories 增加「证据摘录」列，
+            // 支撑候选审核 UI 的「为什么记得」展示。两处都幂等。
+            let mut stmt = conn.prepare("PRAGMA table_info(agent_memories)").map_err(e)?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1)).map_err(e)?;
+            let have_evidence = rows.filter_map(|r| r.ok()).any(|name| name == "evidence_quote");
+            drop(stmt);
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 CREATE TABLE IF NOT EXISTS memory_jobs (
+                    id TEXT PRIMARY KEY,
+                    idempotency_key TEXT NOT NULL UNIQUE,
+                    source_type TEXT NOT NULL,
+                    source_id TEXT NOT NULL,
+                    turn_id TEXT NOT NULL,
+                    dedupe_hash TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    next_attempt_at INTEGER NOT NULL DEFAULT 0,
+                    extractor_version TEXT NOT NULL DEFAULT '',
+                    error_code TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_memory_jobs_status
+                    ON memory_jobs(status, next_attempt_at);",
+            )
+            .map_err(e)?;
+            if have_evidence {
+                conn.execute_batch("COMMIT;").map_err(e)?;
+            } else {
+                conn.execute_batch(
+                    "ALTER TABLE agent_memories ADD COLUMN evidence_quote TEXT NOT NULL DEFAULT '';
+                     COMMIT;",
+                )
+                .map_err(e)?;
+            }
+            conn.execute_batch("PRAGMA user_version = 28;").map_err(e)?;
         }
         Ok(Self { conn })
     }
@@ -1031,7 +1086,7 @@ impl SessionStore {
             .conn
             .prepare(
                 "SELECT id, scope, title, content, source_ids, created_at, updated_at,
-                        kind, state, state_reason, pinned, origin
+                        kind, state, state_reason, pinned, origin, evidence_quote
                    FROM agent_memories
                   WHERE (?1 IS NULL OR scope = ?1)
                   ORDER BY pinned DESC, updated_at DESC, id DESC",
@@ -1052,12 +1107,13 @@ impl SessionStore {
                     row.get::<_, String>(9)?,
                     row.get::<_, i64>(10)? != 0,
                     row.get::<_, String>(11)?,
+                    row.get::<_, String>(12)?,
                 ))
             })
             .map_err(e)?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, scope, title, content, source_ids, created_at, updated_at, kind, state, state_reason, pinned, origin) =
+            let (id, scope, title, content, source_ids, created_at, updated_at, kind, state, state_reason, pinned, origin, evidence_quote) =
                 row.map_err(e)?;
             out.push(crate::memory::AgentMemory {
                 id,
@@ -1072,9 +1128,212 @@ impl SessionStore {
                 state_reason,
                 pinned,
                 origin,
+                evidence_quote,
             });
         }
         Ok(out)
+    }
+
+    /// PR6 候选抽取队列（§7.2）。幂等键 = source_type + source_id +
+    /// turn_id + extractor_version；重复入队静默忽略。返回是否新插入。
+    pub fn enqueue_memory_job(
+        &mut self,
+        source_type: &str,
+        source_id: &str,
+        turn_id: &str,
+        question_hash: &str,
+    ) -> Result<bool, String> {
+        let stamp = now_millis();
+        let key = format!("{source_type}:{source_id}:{turn_id}:{}", crate::memory::EXTRACTOR_VERSION);
+        let n = self
+            .conn
+            .execute(
+                "INSERT OR IGNORE INTO memory_jobs
+                   (id, idempotency_key, source_type, source_id, turn_id, dedupe_hash,
+                    status, attempts, next_attempt_at, extractor_version, error_code,
+                    created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'queued', 0, 0, ?7, '', ?8, ?8)",
+                params![
+                    // 同毫秒入队多条任务时主键不能撞：id 直接带来源三元组。
+                    format!("job-{source_type}-{source_id}-{turn_id}"),
+                    key,
+                    source_type,
+                    source_id,
+                    turn_id,
+                    question_hash,
+                    crate::memory::EXTRACTOR_VERSION,
+                    stamp,
+                ],
+            )
+            .map_err(e)?;
+        Ok(n > 0)
+    }
+
+    /// 全部队列任务（调试 / 观测用）。
+    pub fn memory_jobs(&self) -> Result<Vec<MemoryJobRow>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, source_type, source_id, turn_id, status, attempts,
+                        next_attempt_at, error_code, created_at, updated_at
+                   FROM memory_jobs
+                  ORDER BY updated_at DESC, id DESC",
+            )
+            .map_err(e)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(MemoryJobRow {
+                    id: row.get(0)?,
+                    source_type: row.get(1)?,
+                    source_id: row.get(2)?,
+                    turn_id: row.get(3)?,
+                    status: row.get(4)?,
+                    attempts: row.get(5)?,
+                    next_attempt_at: row.get(6)?,
+                    error_code: row.get(7)?,
+                    created_at: row.get(8)?,
+                    updated_at: row.get(9)?,
+                })
+            })
+            .map_err(e)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(e)?);
+        }
+        Ok(out)
+    }
+
+    /// 队首到期任务：queued/retry 且到达重试时间，按入队顺序。
+    pub fn next_due_memory_job(&self, now: i64) -> Result<Option<MemoryJobRow>, String> {
+        self.conn
+            .query_row(
+                "SELECT id, source_type, source_id, turn_id, status, attempts,
+                        next_attempt_at, error_code, created_at, updated_at
+                   FROM memory_jobs
+                  WHERE status IN ('queued', 'retry') AND next_attempt_at <= ?1
+                  ORDER BY created_at ASC, id ASC LIMIT 1",
+                params![now],
+                |row| {
+                    Ok(MemoryJobRow {
+                        id: row.get(0)?,
+                        source_type: row.get(1)?,
+                        source_id: row.get(2)?,
+                        turn_id: row.get(3)?,
+                        status: row.get(4)?,
+                        attempts: row.get(5)?,
+                        next_attempt_at: row.get(6)?,
+                        error_code: row.get(7)?,
+                        created_at: row.get(8)?,
+                        updated_at: row.get(9)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(e)
+    }
+
+    /// CAS 认领：只有仍是 queued/retry 才置 running 并计数，防并发重复处理。
+    pub fn claim_memory_job(&mut self, id: &str, now: i64) -> Result<bool, String> {
+        let n = self
+            .conn
+            .execute(
+                "UPDATE memory_jobs
+                    SET status = 'running', attempts = attempts + 1, updated_at = ?2
+                  WHERE id = ?1 AND status IN ('queued', 'retry')",
+                params![id, now],
+            )
+            .map_err(e)?;
+        Ok(n > 0)
+    }
+
+    pub fn finish_memory_job(
+        &mut self,
+        id: &str,
+        status: &str,
+        error_code: &str,
+        next_attempt_at: i64,
+    ) -> Result<(), String> {
+        let now = now_millis();
+        self.conn
+            .execute(
+                "UPDATE memory_jobs
+                    SET status = ?2, error_code = ?3, next_attempt_at = ?4, updated_at = ?5
+                  WHERE id = ?1",
+                params![id, status, error_code, next_attempt_at, now],
+            )
+            .map_err(e)?;
+        Ok(())
+    }
+
+    /// UI 重试：failed/retry → queued（重置计数），返回是否命中。
+    pub fn requeue_memory_job(&mut self, id: &str) -> Result<bool, String> {
+        let n = self
+            .conn
+            .execute(
+                "UPDATE memory_jobs
+                    SET status = 'queued', attempts = 0, next_attempt_at = 0,
+                        error_code = '', updated_at = ?2
+                  WHERE id = ?1 AND status IN ('failed', 'retry')",
+                params![id, now_millis()],
+            )
+            .map_err(e)?;
+        Ok(n > 0)
+    }
+
+    /// 关闭自动提取时取消排队/重试中的任务（§9：关闭写入取消 queued jobs）。
+    pub fn cancel_queued_memory_jobs(&mut self) -> Result<usize, String> {
+        self.conn
+            .execute(
+                "UPDATE memory_jobs
+                    SET status = 'cancelled', updated_at = ?1
+                  WHERE status IN ('queued', 'retry')",
+                params![now_millis()],
+            )
+            .map_err(e)
+    }
+
+    /// 启动回收：超过 timeout 仍 running 的任务（崩溃残留）转回 retry。
+    pub fn reclaim_stale_memory_jobs(&mut self, timeout_secs: i64) -> Result<usize, String> {
+        let cutoff = now_millis() - timeout_secs * 1000;
+        self.conn
+            .execute(
+                "UPDATE memory_jobs
+                    SET status = 'retry', next_attempt_at = 0, updated_at = ?2
+                  WHERE status = 'running' AND updated_at < ?1",
+                params![cutoff, now_millis()],
+            )
+            .map_err(e)
+    }
+
+    /// 仅测试：模拟旧版本库（回拨 user_version）。
+    #[cfg(test)]
+    pub(crate) fn backdate_schema_version(&mut self, v: i64) {
+        self.conn
+            .execute_batch(&format!("PRAGMA user_version = {v};"))
+            .unwrap();
+    }
+
+    /// 仅测试：把任务 updated_at 拨回过去（构造过期 running）。
+    #[cfg(test)]
+    pub(crate) fn backdate_memory_job_updated_at(&mut self, id: &str, stamp: i64) {
+        self.conn
+            .execute(
+                "UPDATE memory_jobs SET updated_at = ?2 WHERE id = ?1",
+                params![id, stamp],
+            )
+            .unwrap();
+    }
+
+    /// 读取研究对话原始 payload（worker 按 id 回读轮次文本）。
+    pub fn research_conversation_payload(&self, id: &str) -> Result<Option<String>, String> {
+        self.conn
+            .query_row(
+                "SELECT payload FROM research_conversations WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(e)
     }
 
     pub fn save_agent_memory(
@@ -1084,8 +1343,8 @@ impl SessionStore {
         let source_ids = serde_json::to_string(&memory.source_ids).map_err(e)?;
         self.conn
             .execute(
-                "INSERT INTO agent_memories (id, scope, title, content, source_ids, created_at, updated_at, kind, state, state_reason, pinned, origin)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                "INSERT INTO agent_memories (id, scope, title, content, source_ids, created_at, updated_at, kind, state, state_reason, pinned, origin, evidence_quote)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                  ON CONFLICT(id) DO UPDATE SET
                    scope = excluded.scope,
                    title = excluded.title,
@@ -1096,7 +1355,8 @@ impl SessionStore {
                    state = excluded.state,
                    state_reason = excluded.state_reason,
                    pinned = excluded.pinned,
-                   origin = excluded.origin",
+                   origin = excluded.origin,
+                   evidence_quote = excluded.evidence_quote",
                 params![
                     memory.id,
                     memory.scope,
@@ -1109,7 +1369,8 @@ impl SessionStore {
                     memory.state,
                     memory.state_reason,
                     memory.pinned,
-                    memory.origin
+                    memory.origin,
+                    memory.evidence_quote
                 ],
             )
             .map_err(e)?;
@@ -2584,7 +2845,10 @@ mod tests {
             let conn = rusqlite::Connection::open(&path).unwrap();
             conn.execute_batch("PRAGMA user_version = 999;").unwrap();
         }
-        let err = SessionStore::open(path).unwrap_err();
+        let err = match SessionStore::open(path) {
+            Err(err) => err,
+            Ok(_) => panic!("expected schema version rejection"),
+        };
         assert!(err.contains("schema version"), "got: {err}");
     }
 
