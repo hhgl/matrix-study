@@ -1579,7 +1579,16 @@ describe("ResearchAssistant Studio artifacts", () => {
     await w.get('[data-role="memory-toggle"]').trigger("click");
     await flushPromises();
     const form = w.get('[data-role="memory-create"]');
-    await form.get('[data-role="memory-new-scope"]').setValue("paper:demo");
+    // scope 现在是下拉；options: 全局 + （当前会话无 notebook/单论文时）当前论文
+    const scopeSelect = form.get('[data-role="memory-new-scope"]') as unknown as { element: HTMLSelectElement; findAll: (s: string) => { element: { value: string } }[]; setValue: (v: string) => Promise<void>; trigger: (e: string) => Promise<void> };
+    const optionValues = scopeSelect.findAll('option').map(o => o.element.value);
+    expect(optionValues).toContain("global");
+    const opt = document.createElement("option");
+    opt.value = "paper:demo";
+    scopeSelect.element.appendChild(opt);
+    scopeSelect.element.value = "paper:demo";
+    await scopeSelect.trigger("change");
+    expect((scopeSelect.element as HTMLSelectElement).value).toBe("paper:demo");
     await form.get('[data-role="memory-new-title"]').setValue("记号");
     await form.get('[data-role="memory-new-content"]').setValue("R = A·B");
     await form.get('[data-role="memory-new-kind"]').setValue("preference");

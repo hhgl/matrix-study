@@ -128,7 +128,7 @@ let draftVersion = 0;
 const memoriesOpen = ref(false);
 const memories = ref<AgentMemory[]>([]);
 /** 手动新增记忆（记忆面板）：scope/title/content/kind。 */
-const memoryDraft = ref({ scope: "", title: "", content: "", kind: "learning" });
+const memoryDraft = ref({ scope: "global", title: "", content: "", kind: "learning" });
 const savingMemory = ref(false);
 /** NotebookLM 单次确认：把本地记忆附到本次提问（发送后复位）。 */
 const attachMemoryOnce = ref(false);
@@ -145,6 +145,13 @@ const groupLabels: Record<"pending" | "active" | "paused" | "invalidated", strin
   invalidated: "已失效",
 };
 const memoryFormOpen = computed(() => memoriesOpen.value && memoryTab.value === "list");
+/// 手动新增作用域选项：全局 / 当前专题库 / 当前论文（召回优先级 global 高于 notebook/paper）。
+const memoryScopeOptions = computed(() => {
+  const options: { value: string; label: string }[] = [{ value: "global", label: "全局（所有问答生效）" }];
+  if (notebookId.value) options.push({ value: `notebook:${notebookId.value}`, label: "当前专题库" });
+  if (sourceIds.value.length === 1) options.push({ value: `paper:${sourceIds.value[0]}`, label: "当前论文" });
+  return options;
+});
 const memoryTab = ref<"list" | "settings">("list");
 const memoryError = ref("");
 const memoryLoading = ref(false);
@@ -401,7 +408,7 @@ async function createMemory() {
       kind: draft.kind,
     });
     memories.value = [...memories.value, created];
-    memoryDraft.value = { scope: draft.scope.trim(), title: "", content: "", kind: draft.kind };
+    memoryDraft.value = { scope: "global", title: "", content: "", kind: draft.kind };
   } catch (cause) {
     memoryError.value = `保存记忆失败：${String(cause)}`;
   } finally {
@@ -1676,7 +1683,9 @@ function sendSuggestion(questionText: string) {
           <p v-else-if="memoryError" role="alert">{{ memoryError }}</p>
           <template v-else>
           <form v-if="memoryFormOpen" class="memory-create" data-role="memory-create" @submit.prevent="createMemory">
-            <input v-model="memoryDraft.scope" data-role="memory-new-scope" type="text" placeholder="作用域（如 paper:demo 或 notebook:id）" aria-label="记忆作用域" />
+            <select v-model="memoryDraft.scope" data-role="memory-new-scope" aria-label="记忆作用域">
+              <option v-for="option in memoryScopeOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+            </select>
             <input v-model="memoryDraft.title" data-role="memory-new-title" type="text" placeholder="标题" aria-label="记忆标题" />
             <textarea v-model="memoryDraft.content" data-role="memory-new-content" rows="2" placeholder="内容（不超过 1200 字）" aria-label="记忆内容" />
             <select v-model="memoryDraft.kind" data-role="memory-new-kind" aria-label="记忆类型">
