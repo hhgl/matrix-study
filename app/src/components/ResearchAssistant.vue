@@ -1790,7 +1790,7 @@ function sendSuggestion(questionText: string) {
 .memory-panel li { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
 .memory-panel li.memory-item--dim { opacity: 0.6; }
 .memory-kind { display: inline-block; margin-left: 8px; padding: 0 6px; border-radius: 8px; font-size: 11px; background: var(--bg-elev); }
-.memory-actions { display: flex; flex-direction: column; gap: 4px; }
+.memory-actions { display: flex; flex-direction: row; flex-wrap: wrap; justify-content: flex-end; gap: 4px; align-items: center; }
 .memory-invalidate { display: flex; gap: 6px; margin-top: 6px; }
 .memory-invalidate input { flex: 1; min-width: 0; }
 .memory-panel p { margin: 4px 0 0; white-space: pre-wrap; }
