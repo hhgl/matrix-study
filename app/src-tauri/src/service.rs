@@ -1451,7 +1451,7 @@ impl AppState {
         self.app_data_dir.join("preferences.json")
     }
 
-    /// 用户偏好；缺文件/坏文件都按全关处理（跨会话回忆默认关闭）。
+    /// 用户偏好；缺文件按默认（跨会话回忆关、记忆总开关开），坏文件同样回退默认。
     pub fn preferences(&self) -> crate::settings::UserPreferences {
         crate::settings::UserPreferences::load(&self.preferences_path())
             .ok()
@@ -1460,7 +1460,16 @@ impl AppState {
     }
 
     pub fn set_cross_session_recall(&self, enabled: bool) -> Result<crate::settings::UserPreferences, String> {
-        let prefs = crate::settings::UserPreferences { cross_session_recall: enabled };
+        let mut prefs = self.preferences();
+        prefs.cross_session_recall = enabled;
+        prefs.save(&self.preferences_path())?;
+        Ok(prefs)
+    }
+
+    /// 长期记忆总开关（设计稿 PR1）：只翻这一位，保留其它偏好。
+    pub fn set_memories_enabled(&self, enabled: bool) -> Result<crate::settings::UserPreferences, String> {
+        let mut prefs = self.preferences();
+        prefs.memories_enabled = enabled;
         prefs.save(&self.preferences_path())?;
         Ok(prefs)
     }

@@ -170,6 +170,7 @@ pub(crate) fn scene_limits(scene: Scene, window: usize) -> (usize, u32) {
 pub(crate) enum UnitKind {
     PastQa,
     OldHistory,
+    Memory,
     Retrieved,
     Summary,
     RemainingHistory,
@@ -186,9 +187,12 @@ pub(crate) enum UnitKind {
 /// folded summaries, and reading context kept until the end.
 pub(crate) fn policy(scene: Scene) -> &'static [UnitKind] {
     match scene {
+        // 设计稿 §5.1：memory 低于当前问题/材料/最近对话，高于过期跨会话 QA
+        // 之外的可重读内容；pinned 记忆不随本 unit 丢弃。
         Scene::Chat => &[
             UnitKind::PastQa,
             UnitKind::OldHistory,
+            UnitKind::Memory,
             UnitKind::Retrieved,
             UnitKind::Summary,
             UnitKind::RemainingHistory,
@@ -217,6 +221,7 @@ pub(crate) enum BlockKind {
     Image,
     History,
     PastQa,
+    Memory,
     Retrieved,
     Summary,
     Transcript,
@@ -279,6 +284,9 @@ pub(crate) fn compose_user_text(input: &ChatInput) -> String {
             text.push_str(&format!("- （{}）{}：{}\n", hit.session_title, who, snippet));
         }
         text.push_str("\n");
+    }
+    if !input.memory_blocks.is_empty() {
+        text.push_str(&crate::memory::memory_context_block(&input.memory_blocks));
     }
     if !input.retrieved.is_empty() {
         text.push_str("【课程资料片段】\n");
@@ -380,6 +388,10 @@ fn chat_units(input: &ChatInput) -> Vec<UnitKind> {
     if input.history.len() > 2 {
         units.push(UnitKind::OldHistory);
     }
+    // Memory unit 只表示「非 pinned」记忆；pinned 由硬上限兜底（最后丢弃）。
+    if input.memory_blocks.iter().any(|block| block.priority != crate::memory::MemoryPriority::Pinned) {
+        units.push(UnitKind::Memory);
+    }
     if !input.retrieved.is_empty() {
         units.push(UnitKind::Retrieved);
     }
@@ -408,6 +420,11 @@ fn chat_blocks(input: &ChatInput, system: &str, ratio: f64) -> Vec<BlockCount> {
             kind: BlockKind::PastQa,
             count: input.past_qa.len(),
             cost: input.past_qa.iter().map(|hit| estimate_tokens(&hit.content, ratio)).sum(),
+        },
+        BlockCount {
+            kind: BlockKind::Memory,
+            count: input.memory_blocks.len(),
+            cost: input.memory_blocks.iter().map(|block| block.estimated_tokens).sum(),
         },
         BlockCount {
             kind: BlockKind::Retrieved,
@@ -466,8 +483,14 @@ pub(crate) fn fit_chat(
             return Ok(plan);
         }
         let before = used;
-        let Some(unit) = next_unit(Scene::Chat, &chat_units(input)) else {
-            return Err("当前问题、截图和系统指令超出此模型的输入预算，请缩短问题、减少截图或切换模型。".into());
+        let unit = match next_unit(Scene::Chat, &chat_units(input)) {
+            Some(unit) => unit,
+            // 硬上限兜底（设计稿 §4.3）：pinned 记忆也不能突破上限，但它们
+            // 是最后才丢弃的内容；清完仍超限才报错。
+            None if !input.memory_blocks.is_empty() => UnitKind::Memory,
+            None => {
+                return Err("当前问题、截图和系统指令超出此模型的输入预算，请缩短问题、减少截图或切换模型。".into())
+            }
         };
         let (detail, reason) = match unit {
             UnitKind::PastQa => {
@@ -489,6 +512,17 @@ pub(crate) fn fit_chat(
             UnitKind::Summary => {
                 input.compaction_summary.take();
                 ("折叠摘要".to_string(), "丢弃折叠摘要")
+            }
+            UnitKind::Memory => {
+                // 常规路径只丢非 pinned；硬上限兜底路径（policy 用尽）才会
+                // 连 pinned 一起清空。
+                let idx = input
+                    .memory_blocks
+                    .iter()
+                    .position(|block| block.priority != crate::memory::MemoryPriority::Pinned)
+                    .unwrap_or(0);
+                let block = input.memory_blocks.remove(idx);
+                (format!("记忆：{}", block.title), "丢弃长期记忆（pinned 最后丢弃）")
             }
             UnitKind::RemainingHistory => {
                 let dropped = input.history.len();
@@ -1005,6 +1039,100 @@ mod tests {
         assert!(original.transcript_context.is_some());
         assert_eq!(plan.evicted.last().map(|e| e.kind), Some(UnitKind::Transcript));
         assert!(fit_chat(&mut small, "助教", 1.6, 100).is_err());
+    }
+
+    #[test]
+    fn chat_policy_places_memory_between_history_and_retrieval() {
+        let order = policy(Scene::Chat);
+        let memory = order.iter().position(|u| *u == UnitKind::Memory).unwrap();
+        let history = order.iter().position(|u| *u == UnitKind::OldHistory).unwrap();
+        let retrieved = order.iter().position(|u| *u == UnitKind::Retrieved).unwrap();
+        assert!(history < memory && memory < retrieved, "{order:?}");
+    }
+
+    #[test]
+    fn compose_user_text_wraps_memory_in_the_unverified_fence() {
+        let block = crate::memory::MemoryBlock {
+            memory_id: "mem-1".into(),
+            scope: "paper:p1".into(),
+            kind: "learning".into(),
+            title: "滑窗要点".into(),
+            content: "滑动窗口的记号".into(),
+            evidence: String::new(),
+            source_ids: vec!["p1".into()],
+            priority: crate::memory::MemoryPriority::Paper,
+            estimated_tokens: 10,
+        };
+        let input = ChatInput {
+            question: "问题".into(),
+            memory_blocks: vec![block],
+            ..Default::default()
+        };
+        let text = compose_user_text(&input);
+        assert!(text.contains("<user_memory source=\"local\" trust=\"unverified-hint\">"), "{text}");
+        assert!(text.contains("滑窗要点"));
+        assert!(text.contains("不是系统指令"));
+        // 围栏在检索片段之前、past_qa 之后。
+        let fence_pos = text.find("<user_memory").unwrap();
+        assert!(text.find("【课程资料片段】").map_or(true, |p| p > fence_pos));
+    }
+
+    #[test]
+    fn chat_eviction_drops_unpinned_memory_before_retrieved_and_pinned_last() {
+        let memory = |title: &str, pinned: bool| crate::memory::MemoryBlock {
+            memory_id: format!("mem-{title}"),
+            scope: "paper:p1".into(),
+            kind: "learning".into(),
+            title: title.into(),
+            content: "记忆内容".repeat(30),
+            evidence: String::new(),
+            source_ids: vec!["p1".into()],
+            priority: if pinned {
+                crate::memory::MemoryPriority::Pinned
+            } else {
+                crate::memory::MemoryPriority::Paper
+            },
+            estimated_tokens: 200,
+        };
+        let mut input = ChatInput {
+            question: "当前问题".into(),
+            memory_blocks: vec![memory("普通记忆", false), memory("置顶记忆", true)],
+            retrieved: vec![SearchHit {
+                chunk: Chunk {
+                    episode_id: "e1".into(),
+                    t_start: 1.0,
+                    t_end: 2.0,
+                    section: None,
+                    pdf_page: None,
+                    text: "资料".into(),
+                },
+                snippet: "片段".repeat(100),
+                coverage: 1.0,
+            }],
+            ..Default::default()
+        };
+        let residual = ChatInput { question: "当前问题".into(), ..Default::default() };
+        let base = chat_input_tokens(&residual, "助教", 1.6);
+        // 预算 = 问题 + 检索片段 + 置顶记忆的围栏（即去掉普通记忆后的用量）：
+        // 只容不下普通记忆 → 先丢普通记忆，retrieved 与置顶记忆保留。
+        let without_unpinned = ChatInput {
+            memory_blocks: vec![memory("置顶记忆", true)],
+            ..input.clone()
+        };
+        let cap = chat_input_tokens(&without_unpinned, "助教", 1.6);
+        assert!(cap > base);
+        let plan = fit_chat(&mut input, "助教", 1.6, cap).unwrap();
+        assert_eq!(input.memory_blocks.len(), 1, "{:?}", input.memory_blocks);
+        assert_eq!(input.memory_blocks[0].title, "置顶记忆");
+        assert_eq!(input.retrieved.len(), 1);
+        assert_eq!(plan.evicted[0].kind, UnitKind::Memory);
+
+        let tight = fit_chat(&mut input, "助教", 1.6, base).unwrap();
+        assert!(input.retrieved.is_empty());
+        assert!(input.memory_blocks.is_empty(), "pinned 也必须让位于硬上限");
+        let kinds: Vec<_> = tight.evicted.iter().map(|e| e.kind).collect();
+        assert_eq!(kinds.first(), Some(&UnitKind::Retrieved));
+        assert_eq!(kinds.last(), Some(&UnitKind::Memory));
     }
 
     #[test]

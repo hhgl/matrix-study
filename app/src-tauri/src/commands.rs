@@ -751,9 +751,31 @@ fn prepare_turn(state: &AppState, request: ChatRequest) -> Result<(String, ChatI
         Some(pb) => Some(state.playback_label(&pb.episode_id, pb.position_sec)?),
         None => None,
     };
+    // PR2: 长期记忆块 —— 统一内核入口 build_context。scope 只由本轮显式
+    // ids 构成（conversation + 当前课程/论文对应 paper scope）；总开关与
+    // 跨会话回忆都是用户偏好，默认开/关同设计稿。
+    let prefs = state.preferences();
+    let course_id = state.course().id;
+    let memory_blocks = crate::memory::build_context(
+        &store,
+        &crate::memory::MemoryContextRequest {
+            scene: crate::memory::ContextScene::Chat,
+            conversation_id: Some(&session_id),
+            course_id: Some(&course_id),
+            notebook_id: None,
+            source_ids: &[],
+            query: &request.question,
+            include_global: true,
+            include_cross_session: prefs.cross_session_recall,
+            enabled: prefs.memories_enabled,
+            token_budget: 0,
+        },
+    )
+    .unwrap_or_default();
     let mut input = ChatInput {
         question: request.question,
         history,
+        memory_blocks,
         transcript_context: request.transcript_context,
         playback_label,
         paper_label,
@@ -1321,6 +1343,88 @@ mod tests {
             images: Vec::new(),
             attachment_ref: None,
         }
+    }
+
+    // ------------------------------------------------------------------
+    // PR2: Chat 记忆接入（prepare_turn → ChatInput.memory_blocks）
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn prepare_turn_attaches_memory_blocks_from_the_course_scope() {
+        let (_dir, state) = state_with_temp_store();
+        let course_id = state.course().id;
+        let store = state.open_store().unwrap();
+        crate::memory::remember(
+            &store, &format!("paper:{course_id}"), "记号偏好", "滑窗记号 S_k 表示前缀和", &[course_id.clone()], "",
+        ).unwrap();
+
+        let (_, input, _) = prepare_turn(&state, request("滑窗记号 S_k 是什么？", None)).unwrap();
+        assert_eq!(input.memory_blocks.len(), 1, "{:?}", input.memory_blocks);
+        assert_eq!(input.memory_blocks[0].title, "记号偏好");
+        assert_eq!(input.memory_blocks[0].scope, format!("paper:{course_id}"));
+    }
+
+    #[test]
+    fn prepare_turn_memory_does_not_leak_from_other_courses() {
+        let (_dir, state) = state_with_temp_store();
+        let store = state.open_store().unwrap();
+        crate::memory::remember(
+            &store, "paper:other-course", "他课记忆", "泛函分析的内容", &["other-course".into()], "",
+        ).unwrap();
+
+        let (_, input, _) = prepare_turn(&state, request("泛函分析的内容是什么？", None)).unwrap();
+        assert!(input.memory_blocks.is_empty(), "{:?}", input.memory_blocks);
+    }
+
+    #[test]
+    fn prepare_turn_memory_respects_the_master_switch() {
+        let (_dir, state) = state_with_temp_store();
+        let course_id = state.course().id;
+        let store = state.open_store().unwrap();
+        crate::memory::remember(
+            &store, "paper:matrix-theory", "偏好", "回答保持简洁", &["matrix-theory".into()], "preference",
+        ).unwrap();
+
+        // 总开关关：不注入；记录保留。
+        state.set_memories_enabled(false).unwrap();
+        let (_, input, _) = prepare_turn(&state, request("回答保持简洁吗？", None)).unwrap();
+        assert!(input.memory_blocks.is_empty());
+        assert_eq!(store.agent_memories(None).unwrap().len(), 1);
+
+        // 总开关开：注入。
+        state.set_memories_enabled(true).unwrap();
+        let (_, input, _) = prepare_turn(&state, request("回答保持简洁吗？", None)).unwrap();
+        assert_eq!(input.memory_blocks.len(), 1);
+    }
+
+    #[test]
+    fn prepare_turn_cross_session_memory_follows_the_explicit_toggle() {
+        let (_dir, state) = state_with_temp_store();
+        let store = state.open_store().unwrap();
+        crate::memory::remember(
+            &store, "conversation:old", "旧会话结论", "秩不等式 Sylvester", &["matrix-theory".into()], "",
+        ).unwrap();
+
+        // 默认关：其它会话的记忆不进 Chat。
+        let (_, input, _) = prepare_turn(&state, request("秩不等式 Sylvester 是什么？", None)).unwrap();
+        assert!(input.memory_blocks.is_empty(), "{:?}", input.memory_blocks);
+
+        // 显式开：且来源授权照常生效（来源已授权，可注入）。
+        state.set_cross_session_recall(true).unwrap();
+        let (_, input, _) = prepare_turn(&state, request("秩不等式 Sylvester 是什么？", None)).unwrap();
+        assert_eq!(input.memory_blocks.len(), 1);
+        assert_eq!(input.memory_blocks[0].priority, crate::memory::MemoryPriority::CrossSession);
+    }
+
+    #[test]
+    fn prepare_turn_skips_legacy_unknown_provenance_memories() {
+        let (_dir, state) = state_with_temp_store();
+        let store = state.open_store().unwrap();
+        // 旧数据：source_ids 为空的未知来源条目不注入。
+        crate::memory::remember(&store, "paper:matrix-theory", "来历不明", "spectral 内容", &[], "").unwrap();
+
+        let (_, input, _) = prepare_turn(&state, request("spectral 内容是什么？", None)).unwrap();
+        assert!(input.memory_blocks.is_empty(), "{:?}", input.memory_blocks);
     }
 
     #[test]

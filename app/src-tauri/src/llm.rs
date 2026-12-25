@@ -63,6 +63,10 @@ pub struct ChatInput {
     /// Earlier turns of this session, oldest first. Rendered before the new
     /// user message so the model sees the conversation it is continuing.
     pub history: Vec<ChatTurn>,
+    /// 长期记忆块（统一内核 PR2）：`memory.rs::build_context` 的产物，按
+    /// `<user_memory>` 围栏单独成段；预算/裁剪由 context.rs 的 Memory
+    /// eviction unit 负责，绝不并入 retrieved/past_qa。
+    pub memory_blocks: Vec<crate::memory::MemoryBlock>,
     /// Optional transcript snippet (paused-video context), pre-formatted text.
     pub transcript_context: Option<String>,
     /// "《集数》 m:ss" for the transcript header, when the video is playing.

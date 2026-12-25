@@ -199,11 +199,19 @@ pub struct UserPreferences {
     /// 开启后，召回池扩展到其它会话的记忆（仍受来源授权过滤）。
     #[serde(default)]
     pub cross_session_recall: bool,
+    /// 长期记忆总开关（设计稿 PR1）：全局默认开；关闭后所有场景不再注入
+    /// 记忆块。已有显式记忆仅暂停召回，记录本身不删除。
+    #[serde(default = "default_true")]
+    pub memories_enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for UserPreferences {
     fn default() -> Self {
-        Self { cross_session_recall: false }
+        Self { cross_session_recall: false, memories_enabled: true }
     }
 }
 
@@ -445,13 +453,30 @@ mod tests {
     fn user_preferences_roundtrip_the_cross_session_toggle() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("preferences.json");
-        let prefs = UserPreferences { cross_session_recall: true };
+        let prefs = UserPreferences { cross_session_recall: true, ..UserPreferences::default() };
         prefs.save(&path).unwrap();
         let loaded = UserPreferences::load(&path).unwrap().unwrap();
         assert!(loaded.cross_session_recall);
+        // memories_enabled 默认 true，序列化保留显式 true；缺省文件兼容旧配置。
+        assert!(loaded.memories_enabled);
         assert_eq!(
             serde_json::to_value(&loaded).unwrap(),
-            serde_json::json!({ "crossSessionRecall": true })
+            serde_json::json!({ "crossSessionRecall": true, "memoriesEnabled": true })
         );
+    }
+
+    #[test]
+    fn memories_enabled_defaults_on_and_off_disables_recollection() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        // 旧配置文件没有 memoriesEnabled：默认开。
+        std::fs::write(&path, r#"{ "crossSessionRecall": false }"#).unwrap();
+        let loaded = UserPreferences::load(&path).unwrap().unwrap();
+        assert!(loaded.memories_enabled);
+        // 显式关：反序列化为 false，且 Default 实现为开。
+        std::fs::write(&path, r#"{ "crossSessionRecall": false, "memoriesEnabled": false }"#).unwrap();
+        let loaded = UserPreferences::load(&path).unwrap().unwrap();
+        assert!(!loaded.memories_enabled);
+        assert!(UserPreferences::default().memories_enabled);
     }
 }
