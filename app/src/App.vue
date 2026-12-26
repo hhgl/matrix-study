@@ -72,7 +72,8 @@ import { withWatchdog, READING_WATCHDOG_MS } from "./lib/watchdog";
 import { loadPaperReadings, readingFor, recordReading, savePaperReadings, type PaperReadingMap } from "./lib/paperReading";
 import type { Section, SectionLocation } from "./lib/segmentQuery";
 import { nearestVideoLocation } from "./lib/segmentQuery";
-import { resolveAsset, onAutoChapters, autoChapters, dubEpisode, listDubbed, onDubProgress, type AutoChaptersEvent, type DubProgress } from "./api";
+import { resolveAsset, onAutoChapters, autoChapters, dubEpisode, listDubbed, onDubProgress, attachTextbook, type AutoChaptersEvent, type DubProgress } from "./api";
+import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { textbookLabel, textbookList } from "./lib/textbooks";
 import { useLlmConfig } from "./composables/useLlmConfig";
 import { trace, reportError } from "./lib/frontendLog";
@@ -1745,6 +1746,23 @@ function pageForSection(sectionNumber: string | undefined): number | undefined {
   return Math.max(1, section.pages?.[book.pdfFile] ?? 1);
 }
 
+/** Lets the user pick a downloaded PDF and attach it as the course textbook. */
+async function loadLocalTextbook() {
+  const courseId = courses.active?.id;
+  if (!courseId) return;
+  const picked = await openFileDialog({
+    multiple: false,
+    filters: [{ name: "PDF", extensions: ["pdf"] }],
+  });
+  if (typeof picked !== "string" || !picked) return;
+  try {
+    await attachTextbook(courseId, picked);
+    await loadCourseContent();
+  } catch (e) {
+    loadError.value = e instanceof Error ? e.message : String(e);
+  }
+}
+
 /** Loads everything that belongs to the active course package. */
 async function loadCourseContent() {
   const courseId = courses.active?.id;
@@ -2426,6 +2444,9 @@ async function reloadLlm() {
           />
           <div v-else-if="!isSpec" class="placeholder">
             {{ pdfMissing ? "该课程没有 PDF 教材" : "PDF 加载中…" }}
+            <button v-if="pdfMissing" type="button" class="tool-btn" data-role="load-textbook" @click="loadLocalTextbook">
+              📂 加载本地课件
+            </button>
           </div>
           </div>
           <TextbookNotes v-if="!isDocument && courses.active" v-show="centerTab === 'textbook-notes'"
@@ -3262,13 +3283,27 @@ body,
 }
 .placeholder {
   display: flex;
+  flex-direction: column;
+  gap: 10px;
   align-items: center;
   justify-content: center;
   height: 100%;
-  color: var(--muted);
-  font-size: 13px;
   padding: 20px;
   text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+.placeholder .tool-btn {
+  background: var(--bg-elev);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 14px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.placeholder .tool-btn:hover {
+  background: var(--bg-hover);
 }
 .episode-label {
   padding: 6px 10px;
