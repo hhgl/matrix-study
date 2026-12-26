@@ -29,6 +29,31 @@ const videoRef = ref<HTMLVideoElement | null>(null);
 defineExpose({
   getVideo: () => videoRef.value,
   captureFrame: () => (videoRef.value ? captureVideoFrame(videoRef.value) : Promise.reject(new Error("视频未就绪"))),
+  /// WKWebView 在 display:none → 恢复后视频渲染层不刷新（黑屏，声音正常）。
+  /// 强制视频层重新合成：合成层抖动 + currentTime 微移触发解码器重送帧。
+  repaint: () => {
+    const video = videoRef.value;
+    if (!video || video.readyState < 2) return;
+    if (video.paused) {
+      // 暂停态：解码器不送帧，currentTime 微移无效。play/pause 抖动强制送一帧。
+      const t = video.currentTime;
+      void video
+        .play()
+        .then(() => {
+          video.pause();
+          video.currentTime = t;
+        })
+        .catch(() => {});
+      return;
+    }
+    const t = video.currentTime;
+    video.style.transform = "translateZ(0)";
+    void video.offsetWidth; // flush style
+    video.currentTime = Math.max(0, t - 0.04);
+    requestAnimationFrame(() => {
+      video.style.transform = "";
+    });
+  },
 });
 // Ignore the next timeupdate after a programmatic seek so we don't echo it.
 let suppressTimeupdate = false;

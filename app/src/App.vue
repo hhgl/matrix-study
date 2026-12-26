@@ -562,8 +562,14 @@ function onPdfSelectCancel() {
 const videoPlayerRef = ref<InstanceType<typeof VideoPlayer> | null>(null);
 // 切到专题/研究/日记时主区只是 v-show 隐藏，video 元素还挂着会继续出声；显式暂停。
 // 不自动续播，回来由用户自己点播放。
-watch(mainView, (view) => {
-  if (mainPaneHidden(view)) videoPlayerRef.value?.getVideo()?.pause();
+watch(mainView, (view, prev) => {
+  if (mainPaneHidden(view)) {
+    videoPlayerRef.value?.getVideo()?.pause();
+  } else if (prev && mainPaneHidden(prev)) {
+    // WKWebView 的 <video> 在 v-show 隐藏 → 恢复后渲染层黑屏（声音正常）。
+    // 暂停态下 currentTime 微移不会送新帧，必须 play/pause 抖动一次强制解码器送帧。
+    requestAnimationFrame(() => videoPlayerRef.value?.repaint());
+  }
 });
 async function captureVideoFrame() {
   cropError.value = "";
