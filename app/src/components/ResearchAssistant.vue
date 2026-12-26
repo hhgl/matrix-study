@@ -32,7 +32,25 @@ const selected = ref("");
 const sourceIds = ref<string[]>([]);
 const question = ref("");
 const busy = ref(false);
-const engine = ref<"matrixstudy" | "notebooklm">("matrixstudy");
+/**
+ * Engine auto-routing: a topic with a complete NotebookLM binding answers
+ * through NotebookLM; everything else uses the local MatrixStudy engine.
+ * The selector is gone — the only manual control is the 扩展分析 override.
+ */
+const engineOverride = ref<"matrixstudy" | null>(null);
+const bindPanelOpen = ref(false);
+const engine = computed<"matrixstudy" | "notebooklm">({
+  get: () => engineOverride.value ?? (bindingValid.value ? "notebooklm" : "matrixstudy"),
+  set: (value: "matrixstudy" | "notebooklm") => {
+    if (value === "notebooklm") {
+      engineOverride.value = null;
+      bindPanelOpen.value = true;
+    } else {
+      engineOverride.value = "matrixstudy";
+    }
+  },
+});
+const showNotebookLmPanel = computed(() => engine.value === "notebooklm" || bindPanelOpen.value);
 const remoteNotebooks = ref<{ id: string; title: string }[]>([]);
 const listing = ref(false);
 const loggingIn = ref(false);
@@ -623,7 +641,11 @@ function switchTo(conversation?: ResearchConversation) {
   selected.value = conversation?.id ?? "";
   notebookId.value = conversation?.notebookId ?? null;
   restoreBinding();
-  engine.value = conversation?.turns[conversation.turns.length - 1]?.provider === "notebooklm" ? "notebooklm" : "matrixstudy";
+  // Continue an extended-analysis thread on MatrixStudy; otherwise let the
+  // binding decide (NotebookLM when complete, MatrixStudy otherwise). A turn
+  // recorded with provider null ran on MatrixStudy (the local default).
+  const lastProvider = conversation?.turns[conversation.turns.length - 1]?.provider;
+  engineOverride.value = bindingValid.value && lastProvider !== "notebooklm" ? "matrixstudy" : null;
   sourceIds.value = [...(conversation?.sourceIds ?? [])];
   mode.value = conversation?.turns[conversation.turns.length - 1]?.mode ?? "general";
   skill.value = conversation?.turns[conversation.turns.length - 1]?.skill ?? null;
@@ -654,6 +676,24 @@ function setSources(ids: string[], topicId?: string, initialQuestion?: string, i
     question.value = initialQuestion.trim();
     if (!initialMode) mode.value = "closeReading";
   }
+  // 专题进入时自动加载 NotebookLM 笔记本：无绑定则按专题标题匹配远端笔记本。
+  void autoBindTopic(groupId);
+}
+
+/// 自动加载：读取远端笔记本列表，标题与专题相同的笔记本自动关联。
+/// 未登录或列表读取失败时静默——面板里仍可手动登录/选择。
+async function autoBindTopic(topicId?: string | null) {
+  if (!topicId || remoteNotebook.value) return;
+  const topicTitle = props.paperGroups?.find(group => group.id === topicId)?.name?.trim();
+  try {
+    if (!listed.value && !listing.value) await refreshNotebooks();
+    const match = topicTitle
+      ? remoteNotebooks.value.find(item => (item.title ?? "").trim() === topicTitle)
+      : undefined;
+    if (match) associateNotebook(match.id);
+  } catch { /* 未登录等：留在 MatrixStudy，面板可手动绑定 */ }
+  // 已选笔记本但来源映射不完整：展开绑定面板提示补全。
+  if (remoteNotebook.value && !bindingValid.value && sourceIds.value.length) bindPanelOpen.value = true;
 }
 
 defineExpose({ setSources });
@@ -1475,7 +1515,7 @@ function sendSuggestion(questionText: string) {
             </button>
           </div>
           <p v-if="sourceIds.length < minimumSources" class="notice">此模式至少需要选择 {{ minimumSources }} 篇文献。</p>
-          <fieldset v-if="engine === 'notebooklm'" :disabled="busy">
+          <fieldset v-if="showNotebookLmPanel" :disabled="busy">
             <label v-if="activeMemories.length" class="memory-recall-toggle" data-role="attach-memory-toggle">
               <input type="checkbox" v-model="attachMemoryOnce" />
               把本地长期记忆附到本次提问（{{ activeMemories.length }} 条可用，将发送至 NotebookLM）
@@ -1510,18 +1550,28 @@ function sendSuggestion(questionText: string) {
               <input v-model.trim="remoteSources[id]" required />
             </label>
             <p class="scope">发送问题到已绑定的 NotebookLM 笔记本。请绑定对应版本的现有来源。</p>
+            <button v-if="engine !== 'notebooklm' && !loggingIn" type="button"
+              data-action="bind-panel-close" @click="bindPanelOpen = false">收起绑定</button>
           </fieldset>
           <div v-if="optionsOpen" class="options">
             <select v-model="mode" aria-label="研究模式" :disabled="busy">
               <option v-for="(label, id) in modeLabels" :key="id" :value="id">{{ label }}</option>
             </select>
             <SkillPicker v-if="engine === 'matrixstudy'" v-model="skill" />
-            <label class="engine-label">分析引擎
-              <select v-model="engine" :disabled="busy">
-                <option value="matrixstudy">MatrixStudy</option>
-                <option value="notebooklm">NotebookLM</option>
-              </select>
-            </label>
+            <!-- 引擎自动路由：绑定完整的专题走 NotebookLM；唯一的开关是扩展分析。 -->
+            <div class="engine-row" data-role="engine-row">
+              <span class="engine-chip" data-role="engine-chip" :data-engine="engine">{{
+                engine === "notebooklm" ? "NotebookLM" : "MatrixStudy" }}</span>
+              <button v-if="engine === 'notebooklm'" type="button" class="engine-toggle"
+                data-action="engine-extend" :disabled="busy"
+                @click="engineOverride = 'matrixstudy'">用 MatrixStudy 扩展分析</button>
+              <button v-else-if="bindingValid" type="button" class="engine-toggle"
+                data-action="engine-auto" :disabled="busy"
+                @click="engineOverride = null">返回 NotebookLM 分析</button>
+              <button v-else type="button" class="engine-toggle"
+                data-action="engine-bind" :disabled="busy"
+                @click="bindPanelOpen = true">连接 NotebookLM 笔记本</button>
+            </div>
           </div>
         </form>
         <p class="disclaimer">研究助手可能会出错，请核查引用与原文。</p>
@@ -1844,7 +1894,11 @@ h2 { font-size: clamp(26px, 4vw, 40px); margin: 0 0 10px; }
 .chip { border-radius: 999px; background: var(--bg-elev); white-space: nowrap; }
 .send.circle { border-radius: 999px; width: 36px; height: 36px; min-width: 36px; padding: 0; font-size: 16px; }
 .options { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
-.engine-label { display: flex; gap: 6px; align-items: center; color: var(--fg-dim); font-size: 13px; }
+.engine-row { display: flex; gap: 8px; align-items: center; }
+.engine-chip { padding: 3px 10px; border: 1px solid var(--line); border-radius: 999px; color: var(--fg-dim); font-size: 12px; white-space: nowrap; }
+.engine-chip[data-engine="notebooklm"] { border-color: var(--accent); color: var(--accent); }
+.engine-toggle { border: 0; background: none; padding: 3px 4px; color: var(--accent); font-size: 12px; cursor: pointer; }
+.engine-toggle:disabled { cursor: default; opacity: .6; }
 .disclaimer { text-align: center; color: var(--fg-dim); font-size: 12px; margin-top: 10px; }
 textarea, button, input, select { font: inherit; color: inherit; }
 textarea { display: block; box-sizing: border-box; width: 100%; padding: 8px; border: 0; resize: vertical; background: var(--panel); }

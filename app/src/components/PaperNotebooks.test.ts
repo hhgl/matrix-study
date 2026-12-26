@@ -67,14 +67,39 @@ it("keeps the library brief after closing and reopening", async () => {
   localStorage.clear();
 });
 
-it("enters the research assistant when clicking a card with sources", async () => {
+it("enters the research assistant when double-clicking a card with sources", async () => {
+  localStorage.clear();
+  makeStore([{ id: "n1", title: "波束空间论文", question: "", sources: ["a"], notes: [] }]);
+  const wrapper = mount(PaperNotebooks, { props, attachTo: document.body });
+  await flushPromises();
+  await wrapper.get("article.notebook-card button.card-open").trigger("dblclick");
+  expect(wrapper.emitted("research")).toEqual([[["a"], "n1"]]);
+  expect(wrapper.find("section.document-shelf").exists()).toBe(false);
+  wrapper.unmount();
+  localStorage.clear();
+});
+
+it("single click opens the detail and never research, even on cards with sources", async () => {
   localStorage.clear();
   makeStore([{ id: "n1", title: "波束空间论文", question: "", sources: ["a"], notes: [] }]);
   const wrapper = mount(PaperNotebooks, { props, attachTo: document.body });
   await flushPromises();
   await wrapper.get("article.notebook-card button.card-open").trigger("click");
+  await new Promise(resolve => setTimeout(resolve, 300));
+  expect(wrapper.emitted("research")).toBeUndefined();
+  expect(wrapper.get("main").text()).toContain("文献库说明");
+  wrapper.unmount();
+  localStorage.clear();
+});
+
+it("a double click suppresses the pending single-click detail open", async () => {
+  localStorage.clear();
+  makeStore([{ id: "n1", title: "波束空间论文", question: "", sources: ["a"], notes: [] }]);
+  const wrapper = mount(PaperNotebooks, { props, attachTo: document.body });
+  await flushPromises();
+  await wrapper.get("article.notebook-card button.card-open").trigger("dblclick");
+  await new Promise(resolve => setTimeout(resolve, 300));
   expect(wrapper.emitted("research")).toEqual([[["a"], "n1"]]);
-  expect(wrapper.find("section.document-shelf").exists()).toBe(false);
   wrapper.unmount();
   localStorage.clear();
 });
@@ -84,10 +109,10 @@ it("opens research from the card body but not from its menu", async () => {
   makeStore([{ id: "n1", title: "波束空间论文", question: "", sources: ["a"], notes: [] }]);
   const wrapper = mount(PaperNotebooks, { props, attachTo: document.body });
   await flushPromises();
-  await wrapper.get("article.notebook-card .card-emoji").trigger("click");
-  expect(wrapper.emitted("research")).toEqual([[["a"], "n1"]]);
   await wrapper.get("article.notebook-card .card-menu > button").trigger("click");
-  expect(wrapper.emitted("research")).toHaveLength(1);
+  expect(wrapper.emitted("research")).toBeUndefined();
+  await wrapper.get("article.notebook-card button.card-open").trigger("dblclick");
+  expect(wrapper.emitted("research")).toEqual([[["a"], "n1"]]);
   wrapper.unmount();
   localStorage.clear();
 });
@@ -98,6 +123,7 @@ it("opens the detail when clicking a card without sources", async () => {
   const wrapper = mount(PaperNotebooks, { props, attachTo: document.body });
   await flushPromises();
   await wrapper.get("article.notebook-card button.card-open").trigger("click");
+  await new Promise(resolve => setTimeout(resolve, 300));
   await flushPromises();
   expect(wrapper.emitted("research")).toBeUndefined();
   expect(wrapper.get("main").text()).toContain("文献库说明");

@@ -336,6 +336,264 @@ pub fn notebooklm_default() -> McpServerConfig {
     }
 }
 
+// ---------- 常驻连接（resident daemon）----------
+//
+// `McpConnection` 是一次性连接：spawn → 调用 → kill。对 NotebookLM 这类
+// 需要维持浏览器会话的服务器不行：进程一死，浏览器 profile 里的会话
+// cookie（PSIDTS 每 ~20 分钟轮换、需要活浏览器接收）很快过期，下次
+// 调用就被弹回登录页。`McpDaemon` 反过来让服务器进程常驻，请求按 id
+// 分发给等待者；进程意外退出后由调用方（`daemon_call`）自动重启一次。
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use tokio::process::{Child, ChildStdin};
+use tokio::sync::{oneshot, Mutex};
+
+pub struct McpDaemon {
+    stdin: Mutex<ChildStdin>,
+    child: Mutex<Child>,
+    pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
+    next_id: AtomicU64,
+    alive: Arc<AtomicBool>,
+}
+
+impl Drop for McpDaemon {
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::SeqCst);
+        let _ = self.child.get_mut().start_kill();
+    }
+}
+
+impl McpDaemon {
+    /// 启动服务器子进程并完成 initialize 握手。`stderr` 交给调用方决定
+    /// （日志文件或丢弃）；stdout 必须是 JSON-RPC 行协议。
+    pub async fn spawn(
+        command: impl AsRef<std::ffi::OsStr>,
+        args: &[&str],
+        stderr: std::process::Stdio,
+    ) -> Result<Arc<Self>, String> {
+        let mut child = tokio::process::Command::new(command.as_ref())
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(stderr)
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| format!("无法启动 MCP 常驻服务: {e}"))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "MCP 常驻服务 stdin 不可用".to_string())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "MCP 常驻服务 stdout 不可用".to_string())?;
+        let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let alive = Arc::new(AtomicBool::new(true));
+        let daemon = Arc::new(Self {
+            stdin: Mutex::new(stdin),
+            child: Mutex::new(child),
+            pending: Arc::clone(&pending),
+            next_id: AtomicU64::new(1),
+            alive: Arc::clone(&alive),
+        });
+        // 读循环：按 id 分发响应；通知/日志行忽略；流断开时唤醒全部等待者。
+        let task_pending = Arc::clone(&pending);
+        let task_alive = Arc::clone(&alive);
+        tokio::spawn(async move {
+            let mut reader = tokio::io::BufReader::new(stdout);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                let Ok(message) = serde_json::from_str::<Value>(line.trim()) else {
+                    continue;
+                };
+                let Some(id) = message.get("id").and_then(Value::as_u64) else {
+                    continue;
+                };
+                if let Some(sender) = task_pending.lock().await.remove(&id) {
+                    let _ = sender.send(message);
+                }
+            }
+            task_alive.store(false, Ordering::SeqCst);
+            for (_, sender) in task_pending.lock().await.drain() {
+                let _ = sender.send(Value::Null);
+            }
+        });
+        daemon
+            .request(
+                "initialize",
+                serde_json::json!({
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "matrixstudy", "version": "1.0"}
+                }),
+                Duration::from_secs(60),
+            )
+            .await
+            .map_err(|error| format!("MCP 常驻服务初始化失败：{error}"))?;
+        daemon
+            .notify("notifications/initialized")
+            .await
+            .map_err(|error| format!("MCP 常驻服务握手失败：{error}"))?;
+        Ok(daemon)
+    }
+
+    pub fn alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
+    }
+
+    async fn notify(&self, method: &str) -> Result<(), String> {
+        use tokio::io::AsyncWriteExt;
+        let message = serde_json::json!({"jsonrpc": "2.0", "method": method});
+        let mut stdin = self.stdin.lock().await;
+        stdin
+            .write_all(format!("{message}\n").as_bytes())
+            .await
+            .map_err(|e| format!("MCP 常驻服务写入失败: {e}"))?;
+        stdin
+            .flush()
+            .await
+            .map_err(|e| format!("MCP 常驻服务 flush 失败: {e}"))
+    }
+
+    /// 发送请求并等待同 id 响应；`Value::Null` 表示服务器已断开。
+    pub async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        use tokio::io::AsyncWriteExt;
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let (sender, receiver) = oneshot::channel();
+        self.pending.lock().await.insert(id, sender);
+        let request = serde_json::json!({
+            "jsonrpc": "2.0", "id": id, "method": method, "params": params,
+        });
+        let write = {
+            let mut stdin = self.stdin.lock().await;
+            stdin
+                .write_all(format!("{request}\n").as_bytes())
+                .await
+                .map_err(|_| "MCP 常驻服务已断开。".to_string())
+        };
+        if write.is_err() {
+            self.pending.lock().await.remove(&id);
+            return Err("MCP 常驻服务已断开。".into());
+        }
+        let response = tokio::time::timeout(timeout, receiver)
+            .await
+            .map_err(|_| "MCP 常驻服务响应超时。".to_string())?
+            .map_err(|_| "MCP 常驻服务没有返回结果。".to_string())?;
+        if response.is_null() {
+            return Err("MCP 常驻服务已断开。".into());
+        }
+        if let Some(error) = response.get("error") {
+            let message = error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown MCP error");
+            return Err(format!("MCP 错误: {message}"));
+        }
+        Ok(response
+            .get("result")
+            .cloned()
+            .ok_or_else(|| "MCP 常驻服务返回缺少结果字段。".to_string())?)
+    }
+
+    /// tools/call，返回拼接的文本块；`isError` 转为 Err。
+    pub async fn call_tool(
+        &self,
+        name: &str,
+        args: Value,
+        timeout: Duration,
+    ) -> Result<McpToolResult, String> {
+        let result = self
+            .request(
+                "tools/call",
+                serde_json::json!({"name": name, "arguments": args}),
+                timeout,
+            )
+            .await?;
+        if result.get("isError").and_then(Value::as_bool) == Some(true) {
+            let text = result
+                .get("content")
+                .and_then(Value::as_array)
+                .and_then(|items| items.first())
+                .and_then(|item| item.get("text"))
+                .and_then(Value::as_str)
+                .unwrap_or("工具调用失败");
+            return Err(text.to_string());
+        }
+        let mut text = String::new();
+        if let Some(content) = result.get("content").and_then(Value::as_array) {
+            for block in content {
+                if block.get("type").and_then(Value::as_str) == Some("text") {
+                    if let Some(t) = block.get("text").and_then(Value::as_str) {
+                        if !text.is_empty() {
+                            text.push('\n');
+                        }
+                        text.push_str(t);
+                    }
+                }
+            }
+        }
+        Ok(McpToolResult {
+            text,
+            is_error: false,
+        })
+    }
+}
+
+/// 常驻调用包装：连接活着就直接用；否则启动新连接。调用失败时丢弃
+/// 当前连接并重启一次（服务器进程可能已退出）。
+pub async fn daemon_call<T, F>(
+    spawn: impl Fn() -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Arc<McpDaemon>, String>> + Send>,
+    >,
+    run: impl Fn(Arc<McpDaemon>) -> F,
+) -> Result<T, String>
+where
+    F: std::future::Future<Output = Result<T, String>> + Send,
+{
+    static DAEMON: Mutex<Option<Arc<McpDaemon>>> = Mutex::const_new(None);
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        let client = {
+            let guard = DAEMON.lock().await;
+            match guard.as_ref() {
+                Some(client) if client.alive() => Arc::clone(client),
+                _ => {
+                    drop(guard);
+                    let spawned = spawn().await?;
+                    let mut guard = DAEMON.lock().await;
+                    *guard = Some(Arc::clone(&spawned));
+                    spawned
+                }
+            }
+        };
+        match run(client).await {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                let mut guard = DAEMON.lock().await;
+                *guard = None; // 下次调用重启服务
+                drop(guard);
+                if attempts >= 2 {
+                    return Err(error);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -417,5 +675,66 @@ mod tests {
         let result = conn.request("ping", serde_json::json!({})).await.unwrap();
         assert_eq!(result, Value::Null);
         conn.shutdown().await;
+    }
+
+    /// 返回正确 JSON-RPC 响应的假服务器：任意请求都回 {"result":{"ok":true}}。
+    /// 脚本写成临时文件，避免多层引号转义出错。
+    fn write_responder(dir: &std::path::Path) -> String {
+        let script = r#"
+while read line; do
+  id=$(printf '%s' "$line" | sed -E 's/.*"id":([0-9]+).*/\1/')
+  echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"ok\":true}}"
+done
+"#;
+        let path = dir.join("responder.sh");
+        std::fs::write(&path, script).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[tokio::test]
+    async fn daemon_delivers_responses_by_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = write_responder(dir.path());
+        // 注意：不带 -c，直接把脚本路径作为 sh 的参数（sh -c <路径> 会按命令执行）。
+        let daemon = McpDaemon::spawn("sh", &[script.as_str()], std::process::Stdio::null())
+            .await
+            .unwrap();
+        assert!(daemon.alive());
+        let result = daemon
+            .request("ping", serde_json::json!({"v": 1}), Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert_eq!(result.get("ok").and_then(Value::as_bool), Some(true));
+        drop(daemon); // Drop 杀子进程，不阻塞
+    }
+
+    #[tokio::test]
+    async fn daemon_call_retries_once_after_daemon_dies() {
+        use std::sync::atomic::AtomicU32;
+        let spawns = Arc::new(AtomicU32::new(0));
+        let spawn = {
+            let spawns = Arc::clone(&spawns);
+            move || {
+                let spawns = Arc::clone(&spawns);
+                Box::pin(async move {
+                    spawns.fetch_add(1, Ordering::SeqCst);
+                    // 返回一个已死的 daemon：alive=false → 触发重启路径。
+                    let dir = tempfile::tempdir().unwrap();
+                    let script = write_responder(dir.path());
+                    let daemon = McpDaemon::spawn("sh", &[script.as_str()], std::process::Stdio::null())
+                        .await
+                        .unwrap();
+                    daemon.alive.store(false, Ordering::SeqCst);
+                    Ok::<_, String>(daemon)
+                })
+                    as std::pin::Pin<
+                        Box<dyn std::future::Future<Output = Result<Arc<McpDaemon>, String>> + Send>,
+                    >
+            }
+        };
+        let run = |_: Arc<McpDaemon>| async move { Err::<(), _>("boom".to_string()) };
+        let result = daemon_call(spawn, run).await;
+        assert_eq!(result.unwrap_err(), "boom");
+        assert_eq!(spawns.load(Ordering::SeqCst), 2, "失败后应重启一次");
     }
 }

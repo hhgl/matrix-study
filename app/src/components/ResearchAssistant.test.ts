@@ -4,6 +4,9 @@ import { createPinia, setActivePinia } from "pinia";
 import ResearchAssistant from "./ResearchAssistant.vue";
 import type { AgentStep, Course, PaperNotebook, ResearchConversation, ResearchProgress, ResearchRequest, SkillCatalog, StudioArtifact } from "../api";
 
+const listLmNotebooksMock = vi.hoisted(() =>
+  vi.fn((): Promise<{ id: string; title: string }[]> => Promise.resolve([])));
+
 const askMock = vi.fn();
 const cancelMock = vi.fn();
 const loadHistoryMock = vi.fn();
@@ -105,7 +108,7 @@ vi.mock("../api", async (importOriginal) => {
     }),
     loadResearchHistory: (...a: unknown[]) => loadHistoryMock(...a),
     loadPaperNotebooks: (...a: unknown[]) => loadNotebooksMock(...a),
-    listNotebookLmNotebooks: vi.fn(() => Promise.resolve([])),
+    listNotebookLmNotebooks: listLmNotebooksMock,
     listSkills: (...a: unknown[]) => listSkillsMock(...a),
     listAgentMemories: (...a: unknown[]) => listMindsMock(...a),
     deleteAgentMemory: (...a: unknown[]) => deleteMindMock(...a),
@@ -1615,24 +1618,109 @@ describe("ResearchAssistant Studio artifacts", () => {
     }));
     const w = mountAssistant();
     await flushPromises();
-    // 先打开记忆面板让 memories 装载，再切引擎
+    // 先打开记忆面板让 memories 装载；选中来源后引擎自动路由到 NotebookLM
     await w.get('[data-role="memory-toggle"]').trigger("click");
     await flushPromises();
-    const engineSelect = w.get('.engine-label select');
-    await engineSelect.setValue("notebooklm");
+    await w.find('[data-source-check="paper-demo"]').setValue(true);
     await flushPromises();
+    expect(w.get('[data-role="engine-chip"]').attributes("data-engine")).toBe("notebooklm");
     const toggle = w.get('[data-role="attach-memory-toggle"]');
     expect(toggle.text()).toContain("将发送至 NotebookLM");
     await toggle.get('input[type="checkbox"]').setValue(true);
     const input = w.find('textarea[aria-label="研究问题"]');
     expect(input.exists()).toBe(true);
     await input.setValue("总结一下");
-    await w.find('[data-source-check="paper-demo"]').setValue(true);
     await w.get('form.composer button[type="submit"]').trigger("submit");
     await flushPromises();
     const calls = askMock.mock.calls;
     const request = calls[calls.length - 1][0] as { attachMemory?: boolean };
     expect(request.attachMemory).toBe(true);
+    w.unmount();
+  });
+
+  it("auto-routes a fully bound topic to NotebookLM with no engine picker", async () => {
+    loadHistoryMock.mockResolvedValue([]);
+    localStorage.setItem("matrixstudy.notebooklm.topic-1", JSON.stringify({
+      notebookId: "nb-9", sources: { "paper-demo": "remote-9" },
+    }));
+    const w = mountAssistant([{ id: "topic-1", name: "爱立信文献", paperIds: ["paper-demo"] }]);
+    await flushPromises();
+    const assistant = w.vm as unknown as { setSources: (ids: string[], topicId?: string) => void };
+    assistant.setSources(["paper-demo"], "topic-1");
+    await flushPromises();
+    // 不再出现引擎下拉；芯片自动指向 NotebookLM，给出扩展入口。
+    expect(w.find(".engine-label").exists()).toBe(false);
+    const chip = w.get('[data-role="engine-chip"]');
+    expect(chip.attributes("data-engine")).toBe("notebooklm");
+    expect(chip.text()).toContain("NotebookLM");
+    expect(w.get('[data-action="engine-extend"]').text()).toContain("MatrixStudy");
+    askMock.mockResolvedValue({
+      ...structuredClone(CONVERSATION),
+      turns: [{ ...structuredClone(CONVERSATION.turns[0]), provider: "notebooklm" }],
+    });
+    await w.find('textarea[aria-label="研究问题"]').setValue("总结");
+    await w.get('form.composer button[type="submit"]').trigger("submit");
+    await flushPromises();
+    const calls = askMock.mock.calls;
+    const request = calls[calls.length - 1][0] as { notebooklm?: unknown };
+    expect(request.notebooklm).toBeDefined();
+    w.unmount();
+  });
+
+  it("routes unbound threads to MatrixStudy and offers the binding entry", async () => {
+    loadHistoryMock.mockResolvedValue([]);
+    const w = mountAssistant([{ id: "topic-1", name: "爱立信文献", paperIds: ["paper-demo"] }]);
+    await flushPromises();
+    const assistant = w.vm as unknown as { setSources: (ids: string[], topicId?: string) => void };
+    assistant.setSources(["paper-demo"], "topic-1");
+    await flushPromises();
+    const chip = w.get('[data-role="engine-chip"]');
+    expect(chip.attributes("data-engine")).toBe("matrixstudy");
+    expect(chip.text()).toContain("MatrixStudy");
+    await w.get('[data-action="engine-bind"]').trigger("click");
+    // 打开绑定面板，可再收起。
+    expect(w.find("fieldset").exists()).toBe(true);
+    await w.get('[data-action="bind-panel-close"]').trigger("click");
+    expect(w.find("fieldset").exists()).toBe(false);
+    w.unmount();
+  });
+
+  it("auto-binds a remote notebook whose title matches the topic", async () => {
+    loadHistoryMock.mockResolvedValue([]);
+    listLmNotebooksMock.mockResolvedValue([{ id: "nb-match", title: "爱立信文献" }]);
+    const w = mountAssistant([{ id: "topic-1", name: "爱立信文献", paperIds: ["paper-demo"] }]);
+    await flushPromises();
+    const assistant = w.vm as unknown as { setSources: (ids: string[], topicId?: string) => void };
+    assistant.setSources(["paper-demo"], "topic-1");
+    await flushPromises();
+    await flushPromises();
+    const binding = JSON.parse(localStorage.getItem("matrixstudy.notebooklm.topic-1")!) as { notebookId: string };
+    expect(binding.notebookId).toBe("nb-match");
+    // 映射还不完整：面板自动展开引导补全，引擎留在 MatrixStudy。
+    expect(w.find("fieldset").exists()).toBe(true);
+    w.unmount();
+  });
+
+  it("lets the user switch an auto-bound thread to MatrixStudy extension analysis", async () => {
+    loadHistoryMock.mockResolvedValue([]);
+    localStorage.setItem("matrixstudy.notebooklm.topic-1", JSON.stringify({
+      notebookId: "nb-9", sources: { "paper-demo": "remote-9" },
+    }));
+    const w = mountAssistant([{ id: "topic-1", name: "爱立信文献", paperIds: ["paper-demo"] }]);
+    await flushPromises();
+    const assistant = w.vm as unknown as { setSources: (ids: string[], topicId?: string) => void };
+    assistant.setSources(["paper-demo"], "topic-1");
+    await flushPromises();
+    await w.get('[data-action="engine-extend"]').trigger("click");
+    expect(w.get('[data-role="engine-chip"]').attributes("data-engine")).toBe("matrixstudy");
+    expect(w.get('[data-action="engine-auto"]').text()).toContain("NotebookLM");
+    askMock.mockResolvedValue(structuredClone(CONVERSATION));
+    await w.find('textarea[aria-label="研究问题"]').setValue("扩展");
+    await w.get('form.composer button[type="submit"]').trigger("submit");
+    await flushPromises();
+    const calls = askMock.mock.calls;
+    const request = calls[calls.length - 1][0] as { notebooklm?: unknown };
+    expect(request.notebooklm).toBeUndefined();
     w.unmount();
   });
 

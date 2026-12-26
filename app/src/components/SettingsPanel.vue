@@ -86,7 +86,9 @@ const NOTEBOOKLM_PRESET: McpServerConfig = {
   name: "notebooklm",
   command: "npx",
   args: ["notebooklm-mcp@latest"],
-  env: {},
+  // macOS 26+ 系统 Chrome 在持久化 profile 启动时崩溃（troubleshooting: exit 21），
+  // 官方修复是强制使用自带的 Patchright Chromium。
+  env: { BROWSER_CHANNEL: "chromium" },
   cwd: null,
 };
 
@@ -123,7 +125,15 @@ async function saveMcp() {
   mcpSaving.value = true;
   try {
     const args = mcpArgs.value.trim() ? mcpArgs.value.trim().split(/\s+/) : [];
-    const result = await mcpUpsertServer({ name, command, args, env: {}, cwd: null });
+    // Upsert: 保留同名服务已有的 env（UI 不编辑 env，直接覆盖会清掉 BROWSER_CHANNEL 等配置）。
+    const existing = mcpServers.value.find((s) => s.name === name);
+    const result = await mcpUpsertServer({
+      name,
+      command,
+      args,
+      env: existing?.env ?? {},
+      cwd: existing?.cwd ?? null,
+    });
     mcpServers.value = result.servers;
     mcpMessage.value = "已保存 MCP 服务";
     // A changed config invalidates the cached tool listing.
@@ -429,6 +439,7 @@ async function test() {
           <li v-for="server in mcpServers" :key="server.name" data-role="mcp-server-row">
             <span class="mcp-server-name">{{ server.name }}</span>
             <code class="mcp-server-cmd">{{ mcpCommandLine(server) }}</code>
+            <code v-if="Object.keys(server.env ?? {}).length" class="mcp-server-env">env: {{ Object.entries(server.env ?? {}).map(([k, v]) => `${k}=${v}`).join(" ") }}</code>
             <span class="mcp-server-actions">
               <button data-action="mcp-list-tools" :disabled="mcpToolsLoading" @click="listMcpTools(server.name)">
                 {{ mcpToolsLoading ? "查询中…" : "查看工具" }}
@@ -620,6 +631,11 @@ async function test() {
   opacity: 0.75;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mcp-server-env {
+  font-size: 10px;
+  opacity: 0.6;
   white-space: nowrap;
 }
 .mcp-server-actions {

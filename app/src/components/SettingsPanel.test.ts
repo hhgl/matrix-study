@@ -352,6 +352,36 @@ describe("SettingsPanel", () => {
     expect(w.get("[data-role='mcp-message']").text()).toContain("已保存");
   });
 
+  it("preserves an existing server's env when re-saving", async () => {
+    mcpListServersMock.mockResolvedValue({
+      servers: [
+        {
+          name: "notebooklm",
+          command: "npx",
+          args: ["notebooklm-mcp@latest"],
+          env: { BROWSER_CHANNEL: "chromium" },
+          cwd: null,
+        },
+      ],
+    });
+    const w = mountPanel();
+    await flushPromises();
+    await w.get("[data-role='mcp-name']").setValue("notebooklm");
+    await w.get("[data-role='mcp-command']").setValue("npx");
+    await w.get("[data-role='mcp-args']").setValue("notebooklm-mcp@latest");
+    await w.get("[data-action='mcp-save']").trigger("click");
+    await flushPromises();
+    expect(mcpUpsertServerMock).toHaveBeenCalledWith({
+      name: "notebooklm",
+      command: "npx",
+      args: ["notebooklm-mcp@latest"],
+      env: { BROWSER_CHANNEL: "chromium" },
+      cwd: null,
+    });
+    const row = w.get("[data-role='mcp-server-row']");
+    expect(row.text()).toContain("BROWSER_CHANNEL=chromium");
+  });
+
   it("removes an MCP server from the list", async () => {
     mcpListServersMock.mockResolvedValue({
       servers: [

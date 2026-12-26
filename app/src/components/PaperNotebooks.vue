@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { deletePaperNotebook, loadPaperNotebooks, queueNotebookPapers, type Course, type PaperNotebook as Notebook } from "../api";
 
@@ -108,7 +108,20 @@ function openNotebook(id: string) {
   selected.value = id;
 }
 
-/** Single click on a card enters the research assistant with its sources; an empty notebook still opens its detail. */
+/**
+ * Card navigation: single click opens the topic detail (manage documents),
+ * double click jumps straight into the research assistant with its sources.
+ * The timer disambiguates click from the first click of a double click.
+ */
+let cardClickTimer: number | undefined;
+function onCardClick(item: Notebook) {
+  window.clearTimeout(cardClickTimer);
+  cardClickTimer = window.setTimeout(() => openNotebook(item.id), 240);
+}
+function onCardDblclick(item: Notebook) {
+  window.clearTimeout(cardClickTimer);
+  openCard(item);
+}
 function openCard(item: Notebook) {
   const ids = sources.value.filter((source) => item.sources.includes(source.id)).map(({ id }) => id);
   if (!ids.length) {
@@ -192,6 +205,10 @@ watch(selected, () => {
   noteSource.value = props.currentSource ?? "";
   menuOpenId.value = "";
   deletingId.value = "";
+});
+
+onBeforeUnmount(() => {
+  window.clearTimeout(cardClickTimer);
 });
 
 onMounted(async () => {
@@ -312,7 +329,8 @@ function exportMarkdown() {
         </div>
       </div>
       <div v-if="visibleNotebooks.length" class="library-body" :class="libraryView">
-        <article v-for="item in visibleNotebooks" :key="item.id" class="notebook-card" @click="openCard(item)">
+        <article v-for="item in visibleNotebooks" :key="item.id" class="notebook-card"
+          @click="onCardClick(item)" @dblclick="onCardDblclick(item)">
           <div class="card-top">
             <span class="card-emoji" aria-hidden="true">{{ emojiFor(item) }}</span>
             <div class="card-menu" @click.stop>
@@ -328,7 +346,9 @@ function exportMarkdown() {
               </div>
             </div>
           </div>
-          <button v-if="renamingId !== item.id" type="button" class="card-open" @click.stop="openCard(item)">
+          <button v-if="renamingId !== item.id" type="button" class="card-open"
+            :title="`${item.title}（单击管理文献，双击进入研究助手）`"
+            @click.stop="onCardClick(item)" @dblclick.stop="onCardDblclick(item)">
             <strong>{{ item.title }}</strong>
             <p class="card-meta">{{ formatDate(item.updatedAt) }} · {{ item.sources.length }} 个来源</p>
           </button>
