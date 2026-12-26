@@ -6,6 +6,10 @@ import { computed, ref, watch } from "vue";
 import {
   getImageGenConfig,
   listPrompts,
+  mcpListServers,
+  mcpListTools,
+  mcpRemoveServer,
+  mcpUpsertServer,
   saveImageGenConfig,
   saveManualOverride,
   savePrompt,
@@ -13,6 +17,8 @@ import {
   type ImageGenConfig,
   type LlmConfig,
   type ManualOverride,
+  type McpServerConfig,
+  type McpTool,
   type PromptView,
 } from "../api";
 import { colorThemes, type ColorTheme } from "../lib/colorTheme";
@@ -60,6 +66,99 @@ async function saveImageGen() {
     imageError.value = e instanceof Error ? e.message : String(e);
   } finally {
     imageSaving.value = false;
+  }
+}
+
+// MCP servers: each entry is a stdio subprocess (mcp.json in the app data
+// dir). The agent gets `mcp_discover` / `mcp_call` tools when the list is
+// non-empty, so removing every server disables the surface entirely.
+const mcpServers = ref<McpServerConfig[]>([]);
+const mcpName = ref("");
+const mcpCommand = ref("");
+const mcpArgs = ref("");
+const mcpSaving = ref(false);
+const mcpMessage = ref("");
+const mcpError = ref("");
+const mcpTools = ref<McpTool[]>([]);
+const mcpToolsLoading = ref(false);
+
+const NOTEBOOKLM_PRESET: McpServerConfig = {
+  name: "notebooklm",
+  command: "npx",
+  args: ["notebooklm-mcp@latest"],
+  env: {},
+  cwd: null,
+};
+
+async function loadMcp() {
+  mcpError.value = "";
+  try {
+    mcpServers.value = (await mcpListServers()).servers;
+  } catch (e) {
+    mcpError.value = e instanceof Error ? e.message : String(e);
+  }
+}
+
+function mcpCommandLine(server: McpServerConfig): string {
+  return [server.command, ...server.args].join(" ");
+}
+
+function mcpPresetNotebooklm() {
+  mcpName.value = NOTEBOOKLM_PRESET.name;
+  mcpCommand.value = NOTEBOOKLM_PRESET.command;
+  mcpArgs.value = NOTEBOOKLM_PRESET.args.join(" ");
+  mcpMessage.value = "";
+  mcpError.value = "";
+}
+
+async function saveMcp() {
+  const name = mcpName.value.trim();
+  const command = mcpCommand.value.trim();
+  if (!name || !command) {
+    mcpError.value = "服务名和启动命令不能为空。";
+    return;
+  }
+  mcpError.value = "";
+  mcpMessage.value = "";
+  mcpSaving.value = true;
+  try {
+    const args = mcpArgs.value.trim() ? mcpArgs.value.trim().split(/\s+/) : [];
+    const result = await mcpUpsertServer({ name, command, args, env: {}, cwd: null });
+    mcpServers.value = result.servers;
+    mcpMessage.value = "已保存 MCP 服务";
+    // A changed config invalidates the cached tool listing.
+    mcpTools.value = [];
+  } catch (e) {
+    mcpError.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    mcpSaving.value = false;
+  }
+}
+
+async function removeMcp(name: string) {
+  mcpError.value = "";
+  mcpMessage.value = "";
+  try {
+    const result = await mcpRemoveServer(name);
+    mcpServers.value = result.servers;
+    mcpMessage.value = `已移除 ${name}`;
+    mcpTools.value = [];
+  } catch (e) {
+    mcpError.value = e instanceof Error ? e.message : String(e);
+  }
+}
+
+async function listMcpTools(name: string) {
+  mcpError.value = "";
+  mcpToolsLoading.value = true;
+  mcpTools.value = [];
+  try {
+    mcpTools.value = await mcpListTools(name);
+    if (mcpTools.value.length === 0) mcpMessage.value = `${name} 未注册任何工具`;
+  } catch (e) {
+    mcpError.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    mcpToolsLoading.value = false;
   }
 }
 
@@ -128,6 +227,7 @@ watch(
     });
     void loadPrompts();
     void loadImageGen();
+    void loadMcp();
   },
   { immediate: true },
 );
@@ -322,6 +422,43 @@ async function test() {
         </footer>
       </section>
 
+      <h3 class="section-title">MCP 服务</h3>
+      <section class="mcp" data-role="mcp-section">
+        <p class="current">已配置的 MCP 服务（stdio 子进程）。配置后研究助手的工具循环会自动获得 mcp_discover / mcp_call 两个工具，可发现并调用这些服务。</p>
+        <ul class="mcp-servers" v-if="mcpServers.length">
+          <li v-for="server in mcpServers" :key="server.name" data-role="mcp-server-row">
+            <span class="mcp-server-name">{{ server.name }}</span>
+            <code class="mcp-server-cmd">{{ mcpCommandLine(server) }}</code>
+            <span class="mcp-server-actions">
+              <button data-action="mcp-list-tools" :disabled="mcpToolsLoading" @click="listMcpTools(server.name)">
+                {{ mcpToolsLoading ? "查询中…" : "查看工具" }}
+              </button>
+              <button data-action="mcp-remove" @click="removeMcp(server.name)">移除</button>
+            </span>
+          </li>
+        </ul>
+        <p v-else class="current" data-role="mcp-empty">尚未配置任何 MCP 服务。</p>
+        <ul v-if="mcpTools.length" class="mcp-tools" data-role="mcp-tools">
+          <li v-for="tool in mcpTools" :key="tool.name">
+            <b>{{ tool.name }}</b>
+            <span v-if="tool.description">：{{ tool.description.slice(0, 160) }}</span>
+          </li>
+        </ul>
+        <div class="grid">
+          <label>服务名<input v-model="mcpName" data-role="mcp-name" placeholder="notebooklm" /></label>
+          <label>启动命令<input v-model="mcpCommand" data-role="mcp-command" placeholder="npx" /></label>
+          <label>参数（空格分隔）<input v-model="mcpArgs" data-role="mcp-args" placeholder="notebooklm-mcp@latest" /></label>
+        </div>
+        <p v-if="mcpError" class="error" data-role="mcp-error">{{ mcpError }}</p>
+        <p v-if="mcpMessage" class="ok" data-role="mcp-message">{{ mcpMessage }}</p>
+        <footer class="actions">
+          <button data-action="mcp-preset-notebooklm" @click="mcpPresetNotebooklm">预置 NotebookLM</button>
+          <button class="primary" data-action="mcp-save" :disabled="mcpSaving" @click="saveMcp">
+            {{ mcpSaving ? "保存中…" : "保存 MCP 服务" }}
+          </button>
+        </footer>
+      </section>
+
       <h3 class="section-title">提示词</h3>
       <section class="prompts" data-role="prompts-section">
         <p class="current">每类回答的行为提示词。留空即用内置默认；改动保存到应用数据目录的 prompts.json，下次请求生效。</p>
@@ -456,6 +593,50 @@ async function test() {
 .error {
   color: var(--danger);
   font-size: 12px;
+}
+.mcp {
+  display: grid;
+  gap: 8px;
+}
+.mcp-servers {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.mcp-servers li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.mcp-server-name {
+  font-weight: 600;
+}
+.mcp-server-cmd {
+  flex: 1;
+  font-size: 11px;
+  opacity: 0.75;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mcp-server-actions {
+  display: flex;
+  gap: 6px;
+}
+.mcp-tools {
+  list-style: none;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border, #3a3f4b);
+  border-radius: 8px;
+  font-size: 12px;
+  display: grid;
+  gap: 4px;
+  max-height: 160px;
+  overflow-y: auto;
 }
 .prompts {
   display: grid;

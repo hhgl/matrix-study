@@ -13,6 +13,11 @@ const setSkillEnabledMock = vi.fn();
 const syncSkillsMock = vi.fn();
 const getImageGenMock = vi.fn();
 const saveImageGenMock = vi.fn();
+const mcpListServersMock = vi.fn();
+const mcpUpsertServerMock = vi.fn();
+const mcpRemoveServerMock = vi.fn();
+const mcpListToolsMock = vi.fn();
+const mcpCallToolMock = vi.fn();
 
 const SKILL_CATALOG = {
   skills: [
@@ -62,6 +67,11 @@ vi.mock("../api", async (importOriginal) => {
     syncSkills: (...a: unknown[]) => syncSkillsMock(...a),
     getImageGenConfig: (...a: unknown[]) => getImageGenMock(...a),
     saveImageGenConfig: (...a: unknown[]) => saveImageGenMock(...a),
+    mcpListServers: (...a: unknown[]) => mcpListServersMock(...a),
+    mcpUpsertServer: (...a: unknown[]) => mcpUpsertServerMock(...a),
+    mcpRemoveServer: (...a: unknown[]) => mcpRemoveServerMock(...a),
+    mcpListTools: (...a: unknown[]) => mcpListToolsMock(...a),
+    mcpCallTool: (...a: unknown[]) => mcpCallToolMock(...a),
   };
 });
 
@@ -105,6 +115,13 @@ beforeEach(() => {
   savePromptMock.mockReset().mockResolvedValue(undefined);
   getImageGenMock.mockReset().mockRejectedValue(new Error("not configured"));
   saveImageGenMock.mockReset().mockResolvedValue(undefined);
+  mcpListServersMock.mockReset().mockResolvedValue({ servers: [] });
+  mcpUpsertServerMock.mockReset().mockImplementation((server: { name: string }) =>
+    Promise.resolve({ servers: [server] }),
+  );
+  mcpRemoveServerMock.mockReset().mockResolvedValue({ servers: [] });
+  mcpListToolsMock.mockReset().mockResolvedValue([]);
+  mcpCallToolMock.mockReset().mockResolvedValue({ text: "ok", isError: false });
   syncSkillsMock.mockReset().mockResolvedValue({
     source: "/home/.claude/skills",
     dest: "/app/skills",
@@ -292,6 +309,80 @@ describe("SettingsPanel", () => {
     await w.get("[data-action='save-imagegen']").trigger("click");
     await flushPromises();
     expect(w.get("[data-role='imagegen-error']").text()).toContain("disk full");
+  });
+
+  it("lists configured MCP servers and offers the notebooklm preset", async () => {
+    mcpListServersMock.mockResolvedValue({
+      servers: [
+        {
+          name: "notebooklm",
+          command: "npx",
+          args: ["notebooklm-mcp@latest"],
+          env: {},
+          cwd: null,
+        },
+      ],
+    });
+    const w = mountPanel();
+    await flushPromises();
+    const rows = w.findAll("[data-role='mcp-server-row']");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].text()).toContain("notebooklm");
+    expect(rows[0].text()).toContain("npx notebooklm-mcp@latest");
+    // preset button prefills the form instead of duplicating an existing name
+    await w.get("[data-action='mcp-preset-notebooklm']").trigger("click");
+    expect((w.get("[data-role='mcp-name']").element as HTMLInputElement).value).toBe("notebooklm");
+  });
+
+  it("saves an MCP server with whitespace-split args", async () => {
+    const w = mountPanel();
+    await flushPromises();
+    await w.get("[data-role='mcp-name']").setValue("notebooklm");
+    await w.get("[data-role='mcp-command']").setValue("npx");
+    await w.get("[data-role='mcp-args']").setValue("notebooklm-mcp@latest  --transport stdio");
+    await w.get("[data-action='mcp-save']").trigger("click");
+    await flushPromises();
+    expect(mcpUpsertServerMock).toHaveBeenCalledWith({
+      name: "notebooklm",
+      command: "npx",
+      args: ["notebooklm-mcp@latest", "--transport", "stdio"],
+      env: {},
+      cwd: null,
+    });
+    expect(w.get("[data-role='mcp-message']").text()).toContain("已保存");
+  });
+
+  it("removes an MCP server from the list", async () => {
+    mcpListServersMock.mockResolvedValue({
+      servers: [
+        { name: "old", command: "x", args: [], env: {}, cwd: null },
+      ],
+    });
+    const w = mountPanel();
+    await flushPromises();
+    await w.get("[data-action='mcp-remove']").trigger("click");
+    await flushPromises();
+    expect(mcpRemoveServerMock).toHaveBeenCalledWith("old");
+    expect(w.get("[data-role='mcp-message']").text()).toContain("已移除");
+  });
+
+  it("lists a server's tools on demand", async () => {
+    mcpListServersMock.mockResolvedValue({
+      servers: [
+        { name: "notebooklm", command: "npx", args: ["notebooklm-mcp@latest"], env: {}, cwd: null },
+      ],
+    });
+    mcpListToolsMock.mockResolvedValue([
+      { name: "ask_question", description: "Ask the notebook a question", inputSchema: {} },
+    ]);
+    const w = mountPanel();
+    await flushPromises();
+    await w.get("[data-action='mcp-list-tools']").trigger("click");
+    await flushPromises();
+    expect(mcpListToolsMock).toHaveBeenCalledWith("notebooklm");
+    const tools = w.get("[data-role='mcp-tools']").text();
+    expect(tools).toContain("ask_question");
+    expect(tools).toContain("Ask the notebook");
   });
 
 });

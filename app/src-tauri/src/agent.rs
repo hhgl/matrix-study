@@ -140,6 +140,8 @@ impl<'a> Toolbox<'a> {
             "search_readings" => self.search_readings(input),
             "save_memory" => self.save_memory(input),
             "search_memory" => self.search_memory(input),
+            "mcp_discover" => self.mcp_discover(input),
+            "mcp_call" => self.mcp_call(input),
             other => Err(format!("没有名为 {other} 的工具。")),
         };
         let hint = input_hint(name, input);
@@ -643,6 +645,67 @@ impl<'a> Toolbox<'a> {
         let count = hits.len();
         Ok((out.join("\n"), format!("找到 {count} 条长期记忆")))
     }
+
+    /// `mcp_discover`: list one configured server's tools for the model.
+    fn mcp_discover(&mut self, input: &Value) -> Result<(String, String), String> {
+        let server = input["server"].as_str().unwrap_or("").trim().to_string();
+        if server.is_empty() {
+            return Err("mcp_discover 需要 server 参数（mcp.json 里配置的服务名）。".into());
+        }
+        let tools = crate::mcp::run_sync(async { self.state.mcp_list_tools(&server).await })?;
+        if tools.is_empty() {
+            return Ok((
+                format!("服务 {server} 没有注册任何工具。"),
+                format!("{server}: 0 个工具"),
+            ));
+        }
+        let mut out = Vec::new();
+        for tool in &tools {
+            let description: String = tool
+                .description
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(200)
+                .collect();
+            out.push(format!("- {}：{}", tool.name, description));
+        }
+        let count = tools.len();
+        Ok((
+            out.join("\n"),
+            format!("{server}: {count} 个工具"),
+        ))
+    }
+
+    /// `mcp_call`: invoke one tool on one configured server.
+    fn mcp_call(&mut self, input: &Value) -> Result<(String, String), String> {
+        let server = input["server"].as_str().unwrap_or("").trim().to_string();
+        let tool = input["tool"].as_str().unwrap_or("").trim().to_string();
+        if server.is_empty() || tool.is_empty() {
+            return Err("mcp_call 需要 server 和 tool 参数。".into());
+        }
+        let arguments = input.get("arguments").cloned().unwrap_or_else(|| json!({}));
+        let arguments = match arguments {
+            Value::Null => json!({}),
+            other => other,
+        };
+        let result = crate::mcp::run_sync(async move {
+            self.state.mcp_call_tool(&server, &tool, arguments).await
+        })?;
+        let summary: String = result
+            .text
+            .chars()
+            .take(80)
+            .collect::<String>()
+            .replace('\n', " ");
+        let summary = if result.is_error {
+            format!("失败: {summary}")
+        } else {
+            summary
+        };
+        Ok((result.text, summary))
+    }
 }
 
 fn section_label(item: &paper::SectionText) -> (String, String) {
@@ -713,6 +776,12 @@ fn input_hint(name: &str, input: &Value) -> String {
             .chars()
             .take(40)
             .collect(),
+        "mcp_discover" => input["server"].as_str().unwrap_or("").to_string(),
+        "mcp_call" => {
+            let server = input["server"].as_str().unwrap_or("");
+            let tool = input["tool"].as_str().unwrap_or("");
+            format!("{server} · {tool}")
+        }
         "search_passages" | "search_readings" | "search_memory" => input["query"]
             .as_str()
             .unwrap_or("")
@@ -843,8 +912,41 @@ fn compacted_notes_block(notes: &[String]) -> String {
     out
 }
 
-fn tool_defs() -> Vec<Value> {
+/// Tool defs for configured MCP servers: a discovery tool plus a generic
+/// caller. Only injected when `mcp.json` lists at least one server, so plain
+/// installs never pay for them.
+fn mcp_tool_defs() -> Vec<Value> {
     vec![
+        json!({
+            "name": "mcp_discover",
+            "description": "列出一个已配置 MCP 服务的可用工具（名称与说明）。调用 mcp_call 前先用它了解有哪些工具。",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "server": {"type": "string", "description": "服务名，见 mcp.json（如 notebooklm）"}
+                },
+                "required": ["server"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "mcp_call",
+            "description": "调用一个已配置 MCP 服务上的工具。参数结构先用 mcp_discover 查询该工具的 inputSchema。",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "server": {"type": "string", "description": "服务名（如 notebooklm）"},
+                    "tool": {"type": "string", "description": "工具名（来自 mcp_discover）"},
+                    "arguments": {"type": "object", "description": "工具入参，遵循该工具的 inputSchema"}
+                },
+                "required": ["server", "tool"],
+                "additionalProperties": false
+            }
+        }),
+    ]
+}
+
+fn tool_defs() -> Vec<Value> {    vec![
         json!({
             "name": "list_skills",
             "description": "列出本机已安装、可加载的论文阅读技能（id 与用途）。",
@@ -1657,6 +1759,9 @@ pub(crate) async fn answer(
     let mut seed_has_optional = !optional.is_empty();
 
     let mut defs = tool_defs();
+    if !state.mcp_config().servers.is_empty() {
+        defs.extend(mcp_tool_defs());
+    }
     if !allow_memory_write {
         defs.retain(|definition| definition["name"] != "save_memory");
     }
@@ -2371,6 +2476,33 @@ mod tests {
             section_label(&legacy),
             ("VI-B".to_string(), "Open-loop evaluation".to_string())
         );
+    }
+
+    #[test]
+    #[test]
+    fn mcp_tool_defs_declare_discover_and_call() {
+        let defs = mcp_tool_defs();
+        assert_eq!(defs.len(), 2);
+        assert_eq!(defs[0]["name"], "mcp_discover");
+        assert_eq!(defs[1]["name"], "mcp_call");
+        assert_eq!(
+            defs[1]["input_schema"]["required"],
+            json!(["server", "tool"])
+        );
+    }
+
+    #[test]
+    fn input_hint_for_mcp_tools_names_server_and_tool() {
+        let hint = input_hint(
+            "mcp_call",
+            &json!({"server": "notebooklm", "tool": "ask_question"}),
+        );
+        assert!(
+            hint.contains("notebooklm") && hint.contains("ask_question"),
+            "{hint}"
+        );
+        let hint = input_hint("mcp_discover", &json!({"server": "notebooklm"}));
+        assert!(hint.contains("notebooklm"), "{hint}");
     }
 
     #[test]

@@ -24,6 +24,7 @@ pub use commands::{course_id_from, paper_base_dir};
 mod config;
 pub mod failover;
 mod llm;
+mod mcp;
 mod media;
 pub mod memory;
 /// Public so the integration test in `tests/` can validate the shipped
@@ -136,6 +137,11 @@ pub fn run() {
             commands::list_prompts,
             commands::save_prompt,
             commands::select_model,
+            commands::mcp_list_servers,
+            commands::mcp_upsert_server,
+            commands::mcp_remove_server,
+            commands::mcp_list_tools,
+            commands::mcp_call_tool,
             commands::save_generated_image,
             commands::get_image_gen_config,
             commands::save_image_gen_config,

@@ -1451,6 +1451,61 @@ impl AppState {
         self.app_data_dir.join("preferences.json")
     }
 
+    /// MCP servers config (`mcp.json` in the app data dir).
+    fn mcp_path(&self) -> PathBuf {
+        crate::mcp::config_path(&self.app_data_dir)
+    }
+
+    /// Configured MCP servers; missing file means none.
+    pub fn mcp_config(&self) -> crate::mcp::McpConfig {
+        crate::mcp::McpConfig::load(&self.mcp_path())
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    pub fn mcp_upsert_server(
+        &self,
+        server: crate::mcp::McpServerConfig,
+    ) -> Result<crate::mcp::McpConfig, String> {
+        let mut config = self.mcp_config();
+        config.upsert(server);
+        config.save(&self.mcp_path())?;
+        Ok(config)
+    }
+
+    pub fn mcp_remove_server(&self, name: &str) -> Result<crate::mcp::McpConfig, String> {
+        let mut config = self.mcp_config();
+        config.remove(name);
+        config.save(&self.mcp_path())?;
+        Ok(config)
+    }
+
+    /// Tools advertised by one server (spawn → tools/list → shutdown).
+    pub async fn mcp_list_tools(&self, name: &str) -> Result<Vec<crate::mcp::McpTool>, String> {
+        let server = self
+            .mcp_config()
+            .server(name)
+            .ok_or_else(|| format!("没有配置名为 {name} 的 MCP 服务。"))?
+            .clone();
+        crate::mcp::list_tools(&server).await
+    }
+
+    /// One tool call against one configured server.
+    pub async fn mcp_call_tool(
+        &self,
+        name: &str,
+        tool: &str,
+        args: serde_json::Value,
+    ) -> Result<crate::mcp::McpToolResult, String> {
+        let server = self
+            .mcp_config()
+            .server(name)
+            .ok_or_else(|| format!("没有配置名为 {name} 的 MCP 服务。"))?
+            .clone();
+        crate::mcp::call_tool(&server, tool, args).await
+    }
+
     /// 用户偏好；缺文件按默认（跨会话回忆关、记忆总开关开），坏文件同样回退默认。
     pub fn preferences(&self) -> crate::settings::UserPreferences {
         crate::settings::UserPreferences::load(&self.preferences_path())

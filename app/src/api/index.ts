@@ -452,6 +452,59 @@ export function saveImageGenConfig(config: ImageGenConfig): Promise<void> {
   return invoke<void>("save_image_gen_config", { config });
 }
 
+// ---- MCP (Model Context Protocol) servers ---------------------------------
+
+/** One configured MCP server (a subprocess command plus arguments). */
+export interface McpServerConfig {
+  name: string;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  cwd?: string | null;
+}
+
+/** `mcp.json` — the server list shown in settings. */
+export interface McpConfig {
+  servers: McpServerConfig[];
+}
+
+/** A tool advertised by a server (`tools/list`). */
+export interface McpTool {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+/** Result of `tools/call`. */
+export interface McpToolResult {
+  text: string;
+  isError: boolean;
+}
+
+export function mcpListServers(): Promise<McpConfig> {
+  return invoke<McpConfig>("mcp_list_servers");
+}
+
+export function mcpUpsertServer(server: McpServerConfig): Promise<McpConfig> {
+  return invoke<McpConfig>("mcp_upsert_server", { server });
+}
+
+export function mcpRemoveServer(name: string): Promise<McpConfig> {
+  return invoke<McpConfig>("mcp_remove_server", { name });
+}
+
+export function mcpListTools(name: string): Promise<McpTool[]> {
+  return invoke<McpTool[]>("mcp_list_tools", { name });
+}
+
+export function mcpCallTool(
+  name: string,
+  tool: string,
+  args: Record<string, unknown> = {},
+): Promise<McpToolResult> {
+  return invoke<McpToolResult>("mcp_call_tool", { name, tool, args });
+}
+
 /**
  * Saves a generated image (local asset path decoded from its markdown URL)
  * to a user-chosen destination via the native save dialog. Resolves with a

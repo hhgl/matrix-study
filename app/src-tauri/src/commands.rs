@@ -538,6 +538,50 @@ pub fn select_model(
     state.select_model(selection)
 }
 
+/// Configured MCP servers (`mcp.json`).
+#[tauri::command]
+pub fn mcp_list_servers(state: State<'_, AppState>) -> crate::mcp::McpConfig {
+    state.mcp_config()
+}
+
+/// Adds or replaces one MCP server; returns the new server list.
+#[tauri::command]
+pub fn mcp_upsert_server(
+    state: State<'_, AppState>,
+    server: crate::mcp::McpServerConfig,
+) -> Result<crate::mcp::McpConfig, String> {
+    state.mcp_upsert_server(server)
+}
+
+/// Removes one MCP server by name; returns the new server list.
+#[tauri::command]
+pub fn mcp_remove_server(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<crate::mcp::McpConfig, String> {
+    state.mcp_remove_server(&name)
+}
+
+/// Tools advertised by one MCP server (spawn → initialize → tools/list).
+#[tauri::command]
+pub async fn mcp_list_tools(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<Vec<crate::mcp::McpTool>, String> {
+    state.mcp_list_tools(&name).await
+}
+
+/// Calls one tool on one MCP server.
+#[tauri::command]
+pub async fn mcp_call_tool(
+    state: State<'_, AppState>,
+    name: String,
+    tool: String,
+    args: serde_json::Value,
+) -> Result<crate::mcp::McpToolResult, String> {
+    state.mcp_call_tool(&name, &tool, args).await
+}
+
 /// Current image-generation settings (MaiziAI-compatible). The panel prefills
 /// from this; the key round-trips to the webview, same as manual override.
 #[tauri::command]
