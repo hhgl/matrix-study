@@ -194,6 +194,27 @@ const chevron = computed(() => {
 .handle {
   width: 100%;
   height: 100%;
+  position: relative;
+}
+/* 每条分隔带中央画一根 1px 细线：分区边界可见，同时保留 6px 拖拽热区。 */
+.handle::before {
+  content: "";
+  position: absolute;
+  background: var(--line);
+}
+.divider.vertical .handle::before {
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-0.5px);
+}
+.divider.horizontal .handle::before {
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 1px;
+  transform: translateY(-0.5px);
 }
 .divider.vertical:hover .handle,
 .divider.vertical.dragging .handle {
