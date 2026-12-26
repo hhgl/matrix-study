@@ -373,6 +373,7 @@ pub fn build_index(course: &OcwCourse, spans: &[usize]) -> Index {
             sections,
         }],
         episodes: Vec::new(),
+        supplements: Vec::new(),
     }
 }
 

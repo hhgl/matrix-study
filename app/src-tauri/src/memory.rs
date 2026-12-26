@@ -265,6 +265,19 @@ pub(crate) fn memory_title_from_body(body: &str) -> String {
 /// 应用确定性记忆意图（§7.1）：显式记住 → remember()（title 去重更新）；
 /// 纠正 → 在同 scope 中找标题或内容包含纠正对象（正文前 8+ 字）的生效记忆
 /// 并置 invalidated；找不到则记录一条 user_correction 说明。返回 (动作, 记忆)。
+/// 一般偏好升级判定（§4.2）：偏好类 + 无局部上下文指代词 → 升级为 global，
+/// 让跨论文/课程的通用习惯每轮召回；含指代词则留在调用方给的局部 scope。
+fn is_general_preference(scope: &str, intent: &MemoryIntent) -> bool {
+    if intent.kind != "preference" || scope == "global" {
+        return false;
+    }
+    const LOCAL_MARKERS: &[&str] = &[
+        "这篇", "本章", "这节", "这课", "这份", "该论文", "当前论文", "这个专题",
+        "本专题", "此论文", "这门课", "这一章", "这一节",
+    ];
+    !LOCAL_MARKERS.iter().any(|marker| intent.body.contains(marker))
+}
+
 pub(crate) fn apply_memory_intent(
     store: &SessionStore,
     scope: &str,
@@ -297,9 +310,14 @@ pub(crate) fn apply_memory_intent(
         }
     }
     let title = memory_title_from_body(&intent.body);
+    let effective_scope = if is_general_preference(scope, intent) {
+        "global"
+    } else {
+        scope
+    };
     let memory = remember(
         store,
-        scope,
+        effective_scope,
         &title,
         &intent.body,
         &[],
@@ -1628,9 +1646,10 @@ mod tests {
         assert_eq!(action, "saved");
         assert_eq!(memory.origin, "user_explicit");
         assert_eq!(memory.kind, "preference");
-        // 同标题重复触发只更新一份
+        assert_eq!(memory.scope, "global", "无指代词的偏好升级 global");
+        // 同标题重复触发只更新一份（升级后落在 global）
         apply_memory_intent(&store, "conversation:c1", &intent).unwrap();
-        let all = store.agent_memories(Some("conversation:c1")).unwrap();
+        let all = store.agent_memories(Some("global")).unwrap();
         assert_eq!(all.len(), 1, "{all:?}");
     }
 
@@ -1667,6 +1686,35 @@ mod tests {
         assert_eq!(action, "saved");
         assert_eq!(memory.scope, "conversation:c1");
         assert!(capture_explicit_memory(&store, "conversation:c1", "普通问题", true).is_none());
+    }
+
+    #[test]
+    fn general_preferences_land_in_global_scope() {
+        let store = store();
+        // 无局部指代词的偏好 → global
+        let intent = MemoryIntent {
+            origin: "user_explicit".into(),
+            kind: "preference".into(),
+            body: "先看结论再看推导过程".into(),
+        };
+        let (_, memory) = apply_memory_intent(&store, "conversation:c1", &intent).unwrap();
+        assert_eq!(memory.scope, "global", "一般偏好应落 global");
+        // 含局部指代词的偏好 → 保持原 scope
+        let intent2 = MemoryIntent {
+            origin: "user_explicit".into(),
+            kind: "preference".into(),
+            body: "这篇论文按时间顺序总结".into(),
+        };
+        let (_, memory2) = apply_memory_intent(&store, "conversation:c1", &intent2).unwrap();
+        assert_eq!(memory2.scope, "conversation:c1", "含指代词应留在原 scope");
+        // 学习记录不升级
+        let intent3 = MemoryIntent {
+            origin: "user_explicit".into(),
+            kind: "learning".into(),
+            body: "先看结论再看推导过程".into(),
+        };
+        let (_, memory3) = apply_memory_intent(&store, "conversation:c1", &intent3).unwrap();
+        assert_eq!(memory3.scope, "conversation:c1", "学习记录不升级 global");
     }
 
     #[test]

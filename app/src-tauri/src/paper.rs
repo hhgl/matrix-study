@@ -655,6 +655,7 @@ pub fn build_index(meta: &PaperMeta, sections: &[SectionText]) -> Index {
         textbooks: Vec::new(),
         chapters,
         episodes: Vec::new(),
+        supplements: Vec::new(),
     }
 }
 

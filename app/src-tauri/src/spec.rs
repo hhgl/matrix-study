@@ -518,6 +518,7 @@ pub fn build_index(
         textbooks: Vec::new(),
         chapters,
         episodes: Vec::new(),
+        supplements: Vec::new(),
     }
 }
 

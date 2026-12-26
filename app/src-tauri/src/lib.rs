@@ -210,7 +210,7 @@ pub fn run() {
             commands::probe_spec,
             commands::import_spec,
             commands::spec_html,
-            commands::attach_textbook,
+            commands::attach_textbook, commands::add_course_supplement, commands::remove_course_supplement, commands::open_course_supplement,
             research_history::ask_research,
             research_history::cancel_research,
             notebooklm::list_notebooklm_notebooks,

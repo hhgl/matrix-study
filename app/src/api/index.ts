@@ -309,6 +309,23 @@ export async function cancelTask(): Promise<void> {
 }
 
 /** Copies a user-picked PDF into the course and makes it the textbook. */
+export interface CourseSupplement {
+  name: string;
+  url: string;
+}
+
+export function addCourseSupplement(courseId: string, name: string, url: string): Promise<CourseSupplement[]> {
+  return invoke<CourseSupplement[]>("add_course_supplement", { courseId, name, url });
+}
+
+export function removeCourseSupplement(courseId: string, index: number): Promise<CourseSupplement[]> {
+  return invoke<CourseSupplement[]>("remove_course_supplement", { courseId, index });
+}
+
+export function openCourseSupplement(url: string): Promise<void> {
+  return invoke("open_course_supplement", { url });
+}
+
 export function attachTextbook(courseId: string, pdfPath: string): Promise<Course> {
   return invoke<Course>("attach_textbook", { courseId, pdfPath });
 }

@@ -70,6 +70,17 @@ pub struct Index {
     pub textbooks: Vec<TextbookInfo>,
     pub chapters: Vec<Chapter>,
     pub episodes: Vec<Episode>,
+    /// 课件补充：外部资料链接（网盘/文档），随课程展示与打开。
+    #[serde(default)]
+    pub supplements: Vec<CourseSupplement>,
+}
+
+/// One external courseware link attached to a course (`index.json`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CourseSupplement {
+    pub name: String,
+    pub url: String,
 }
 
 impl Index {
@@ -135,5 +146,28 @@ mod tests {
     fn rejects_malformed() {
         assert!(Index::from_json("{not json").is_err());
         assert!(Index::from_json("{}").is_err()); // missing fields
+    }
+}
+
+#[cfg(test)]
+mod supplement_tests {
+    use super::*;
+
+    #[test]
+    fn supplements_roundtrip_and_default_empty() {
+        // 老索引没有 supplements 字段 → 反序列化为空表（向后兼容）。
+        let old = r#"{"textbook":{"title":"T","author":"A","pdfFile":"","pageOffset":0},"chapters":[],"episodes":[]}"#;
+        let index = Index::from_json(old).unwrap();
+        assert!(index.supplements.is_empty());
+
+        // 带 supplements 的索引 → 原样读回（camelCase）。
+        let json = r#"{"textbook":{"title":"T","author":"A","pdfFile":"","pageOffset":0},"chapters":[],"episodes":[],"supplements":[{"name":"课件","url":"https://pan.baidu.com/s/x?pwd=y"}]}"#;
+        let index = Index::from_json(json).unwrap();
+        assert_eq!(index.supplements.len(), 1);
+        assert_eq!(index.supplements[0].name, "课件");
+        assert_eq!(index.supplements[0].url, "https://pan.baidu.com/s/x?pwd=y");
+        // 序列化保持 camelCase 字段名。
+        let out = serde_json::to_string(&index.supplements).unwrap();
+        assert!(out.contains("\"name\"") && out.contains("\"url\""));
     }
 }

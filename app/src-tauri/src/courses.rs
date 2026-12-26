@@ -576,6 +576,7 @@ pub fn write_placeholder_index(
             }]
         },
         episodes,
+        supplements: Vec::new(),
     };
     let json = serde_json::to_string_pretty(&index)
         .map_err(|e| format!("索引序列化失败: {e}"))?;

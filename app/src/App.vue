@@ -26,7 +26,19 @@ import KnowledgeBase from "./components/KnowledgeBase.vue";
 import { useReadingsStore } from "./stores/readings";
 import Divider from "./components/Divider.vue";
 import EpisodePicker from "./components/EpisodePicker.vue";
-import { paperInsights, paperCard as fetchPaperCard, annotateText, closeReadText, importNotebookPaper, loadIndex, type PaperNotebook } from "./api";
+import {
+  paperInsights,
+  paperCard as fetchPaperCard,
+  annotateText,
+  closeReadText,
+  importNotebookPaper,
+  loadIndex,
+  addCourseSupplement,
+  removeCourseSupplement,
+  openCourseSupplement,
+  type CourseSupplement,
+  type PaperNotebook,
+} from "./api";
 import { listPrompts } from "./api";
 import { looksChinese } from "./lib/textDetect";
 import type { Citation, Course, Derivation, Highlight, PaperCard, PaperSummary, FormulaExplanation, FormulaLevel, ResearchMode } from "./api";
@@ -1447,6 +1459,28 @@ const currentHasDub = computed(
 );
 const playingDub = computed(() => preferDub.value && currentHasDub.value);
 let stopDubProgress: (() => void) | undefined;
+/// 课件补充：随课程保存的外部资料链接（index.json supplements）。
+const supplements = ref<CourseSupplement[]>([]);
+const supplementsOpen = ref(false);
+const supplementDraft = ref({ name: "", url: "" });
+async function addSupplement() {
+  const course = courses.active;
+  if (!course) return;
+  const name = supplementDraft.value.name.trim() || "课件";
+  const url = supplementDraft.value.url.trim();
+  if (!url.startsWith("http")) return;
+  supplements.value = await addCourseSupplement(course.id, name, url);
+  supplementDraft.value = { name: "", url: "" };
+}
+async function removeSupplement(i: number) {
+  const course = courses.active;
+  if (!course) return;
+  supplements.value = await removeCourseSupplement(course.id, i);
+}
+function openSupplement(url: string) {
+  void openCourseSupplement(url).catch(() => {});
+}
+
 const dubLabel = computed(() => {
   const job = currentDubJob.value;
   if (!job || job.state === "failed") {
@@ -1726,6 +1760,7 @@ async function loadCourseContent() {
     if (indexStore.index) {
       trace(`index loaded: ${indexStore.index.episodes.length} episodes`);
       linkage.bindIndex(indexStore.index);
+      supplements.value = indexStore.index.supplements ?? [];
       textbookIndex.value = 0;
       await loadTextbook();
     }
@@ -2488,6 +2523,30 @@ async function reloadLlm() {
               🗣 {{ dubLabel }}{{ currentHasDub && currentDubJob?.state !== "running" ? "（切换）" : "" }}
             </button>
             <span class="toolbar-spacer" />
+            <div class="supplement-wrap">
+              <button
+                type="button"
+                data-action="toggle-supplements"
+                :class="{ on: supplementsOpen }"
+                :title="supplements.length ? '课件补充（点击查看/打开）' : '添加课件资料链接（网盘/文档）'"
+                @click="supplementsOpen = !supplementsOpen"
+              >
+                📎 课件{{ supplements.length ? ` ${supplements.length}` : "" }}
+              </button>
+              <div v-if="supplementsOpen" class="supplement-pop" data-role="supplement-pop">
+                <div v-for="(item, i) in supplements" :key="item.url + i" class="supplement-row">
+                  <button type="button" class="supplement-link" :title="item.url" @click="openSupplement(item.url)">
+                    {{ item.name }}
+                  </button>
+                  <button type="button" class="supplement-del" title="删除这条课件链接" @click="removeSupplement(i)">✕</button>
+                </div>
+                <div class="supplement-add">
+                  <input v-model="supplementDraft.name" type="text" placeholder="名称（如 课件PPT）" aria-label="课件名称" />
+                  <input v-model="supplementDraft.url" type="text" placeholder="https://pan.baidu.com/s/... 提取码写在链接里" aria-label="课件链接" @keydown.enter="addSupplement" />
+                  <button type="button" data-action="supplement-add" @click="addSupplement">添加</button>
+                </div>
+              </div>
+            </div>
             <button
               type="button"
               class="subtitle-toggle"
@@ -3124,6 +3183,53 @@ body,
 .subtitle-resize-handle:hover::after,
 .subtitle-resize-handle:focus-visible::after {
   background: var(--accent);
+}
+.supplement-wrap {
+  position: relative;
+}
+.supplement-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  width: 340px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--panel, #fff);
+  border: 1px solid var(--border, #ddd);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 12%);
+}
+.supplement-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.supplement-link {
+  flex: 1;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.supplement-del {
+  flex: none;
+  opacity: 0.6;
+}
+.supplement-add {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}
+.supplement-add input {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+}
+.supplement-add input:first-child {
+  flex: 0 0 96px;
 }
 .video-toolbar {
   flex-wrap: wrap;

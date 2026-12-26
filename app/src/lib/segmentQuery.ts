@@ -49,12 +49,19 @@ export interface TextbookInfo {
   pageOffset: number;
 }
 
+export interface CourseSupplement {
+  name: string;
+  url: string;
+}
+
 export interface Index {
   textbook: TextbookInfo;
   /** Extra volumes (lecture notes + reference book). Optional for old courses. */
   textbooks?: TextbookInfo[];
   chapters: Chapter[];
   episodes: Episode[];
+  /** 课件补充：随课程保存的外部资料链接。Optional for old courses. */
+  supplements?: CourseSupplement[];
 }
 
 export interface SectionLocation {

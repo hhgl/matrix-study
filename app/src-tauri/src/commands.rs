@@ -1866,6 +1866,77 @@ pub async fn add_course(
     register_course(&app, &state, std::path::Path::new(&path), title, instructor, "")
 }
 
+/// Reads `index.json` of `course_id`, applies `mutate` to its supplement list,
+/// and writes the file back (pretty-printed, same as `set_textbook`).
+fn mutate_supplements(
+    course: &crate::courses::Course,
+    mutate: impl FnOnce(&mut Vec<crate::models::CourseSupplement>),
+) -> Result<Vec<crate::models::CourseSupplement>, String> {
+    let index_path = course.data_dir().join("index.json");
+    let raw = std::fs::read_to_string(&index_path).map_err(|e| format!("读取索引失败：{e}"))?;
+    let mut index = crate::models::Index::from_json(&raw)?;
+    mutate(&mut index.supplements);
+    let pretty = serde_json::to_vec_pretty(&index).map_err(|e| e.to_string())?;
+    std::fs::write(&index_path, pretty).map_err(|e| format!("写入索引失败：{e}"))?;
+    Ok(index.supplements)
+}
+
+fn find_course(state: &AppState, course_id: &str) -> Result<crate::courses::Course, String> {
+    state
+        .library()?
+        .courses
+        .iter()
+        .find(|course| course.id == course_id)
+        .cloned()
+        .ok_or_else(|| "找不到该课程".to_string())
+}
+
+#[tauri::command]
+pub fn add_course_supplement(
+    state: tauri::State<'_, AppState>,
+    course_id: String,
+    name: String,
+    url: String,
+) -> Result<Vec<crate::models::CourseSupplement>, String> {
+    let course = find_course(&state, &course_id)?;
+    let url = url.trim().to_string();
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err("链接必须以 http(s):// 开头".to_string());
+    }
+    let name = if name.trim().is_empty() { "课件" } else { name.trim() };
+    mutate_supplements(&course, |list| {
+        list.push(crate::models::CourseSupplement {
+            name: name.to_string(),
+            url: url.clone(),
+        });
+    })
+}
+
+#[tauri::command]
+pub fn open_course_supplement(url: String, app: tauri::AppHandle) -> Result<(), String> {
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err("只允许打开 http(s) 链接".to_string());
+    }
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_url(url.clone(), None::<&str>)
+        .map_err(|e| format!("无法打开链接：{e}"))
+}
+
+#[tauri::command]
+pub fn remove_course_supplement(
+    state: tauri::State<'_, AppState>,
+    course_id: String,
+    index: usize,
+) -> Result<Vec<crate::models::CourseSupplement>, String> {
+    let course = find_course(&state, &course_id)?;
+    mutate_supplements(&course, |list| {
+        if index < list.len() {
+            list.remove(index);
+        }
+    })
+}
+
 /// Progress of a Bilibili import, mirrored to the frontend as `bilibili-progress`.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
