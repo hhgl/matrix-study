@@ -2534,11 +2534,9 @@ async function reloadLlm() {
                 📎 课件{{ supplements.length ? ` ${supplements.length}` : "" }}
               </button>
               <div v-if="supplementsOpen" class="supplement-pop" data-role="supplement-pop">
-                <div v-for="(item, i) in supplements" :key="item.url + i" class="supplement-row">
-                  <button type="button" class="supplement-link" :title="item.url" @click="openSupplement(item.url)">
-                    {{ item.name }}
-                  </button>
-                  <button type="button" class="supplement-del" title="删除这条课件链接" @click="removeSupplement(i)">✕</button>
+                <div v-for="(item, i) in supplements" :key="item.url + i" class="supplement-row" data-role="supplement-row" @click="openSupplement(item.url)">
+                  <span class="supplement-link">{{ item.name || "课件" }}</span>
+                  <button type="button" class="supplement-del" title="删除这条课件链接" @click.stop="removeSupplement(i)">✕</button>
                 </div>
                 <div class="supplement-add">
                   <input v-model="supplementDraft.name" type="text" placeholder="名称（如 课件PPT）" aria-label="课件名称" />
@@ -3209,10 +3207,14 @@ body,
 }
 .supplement-link {
   flex: 1;
+  min-width: 0;
   text-align: left;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 13px;
+  color: var(--fg, #4a3d2c);
+  cursor: pointer;
+}
+.supplement-row {
+  cursor: pointer;
 }
 .supplement-del {
   flex: none;
