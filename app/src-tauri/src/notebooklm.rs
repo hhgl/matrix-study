@@ -4,7 +4,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::HashMap, path::PathBuf, process::Stdio, sync::Arc, time::Duration};
+use std::{collections::HashMap, io::Write, path::PathBuf, process::Stdio, sync::Arc, time::Duration};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,10 +39,10 @@ pub(crate) fn compose_prompt(question: &str, preface: &str) -> String {
 
 // ---------- NotebookLM 专用常驻服务（走 crate::mcp::McpDaemon）----------
 
-fn resolve_npx() -> Option<PathBuf> {
+fn resolve_tool(name: &str) -> Option<PathBuf> {
     if let Ok(path) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path) {
-            let candidate = dir.join("npx");
+            let candidate = dir.join(name);
             if candidate.is_file() {
                 return Some(candidate);
             }
@@ -50,40 +50,15 @@ fn resolve_npx() -> Option<PathBuf> {
     }
     let home = dirs::home_dir()?;
     for candidate in [
-        home.join(".local/bin/npx"),
-        PathBuf::from("/opt/homebrew/bin/npx"),
-        PathBuf::from("/usr/local/bin/npx"),
+        home.join(".local/bin").join(name),
+        PathBuf::from("/opt/homebrew/bin").join(name),
+        PathBuf::from("/usr/local/bin").join(name),
     ] {
         if candidate.is_file() {
             return Some(candidate);
         }
     }
     None
-}
-
-/// 清理上次异常退出留下的浏览器 profile 锁；锁文件指向已死的进程才删除。
-fn cleanup_stale_locks(profile: &PathBuf) {
-    for name in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
-        let path = profile.join(name);
-        if name == "SingletonLock" {
-            if let Ok(target) = std::fs::read_link(&path) {
-                let text = target.to_string_lossy();
-                if let Some(pid_part) = text.split('-').next() {
-                    if let Ok(pid) = pid_part.parse::<i32>() {
-                        if std::process::Command::new("kill")
-                            .args(["-0", &pid.to_string()])
-                            .output()
-                            .map(|out| out.status.success())
-                            .unwrap_or(false)
-                        {
-                            continue; // 进程仍活着，别动锁
-                        }
-                    }
-                }
-            }
-        }
-        let _ = std::fs::remove_file(&path);
-    }
 }
 
 fn server_log_file() -> Stdio {
@@ -106,15 +81,34 @@ fn spawn_daemon() -> std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<Arc<crate::mcp::McpDaemon>, String>> + Send>,
 > {
     Box::pin(async move {
-        let npx = resolve_npx().ok_or(
-            "无法启动 NotebookLM 服务：请先安装 Node.js（需要 npx 命令）。".to_string(),
+        let binary = resolve_tool("notebooklm-mcp").ok_or(
+            "无法启动 NotebookLM 服务：请先安装 notebooklm-mcp-cli（需要 notebooklm-mcp 命令）。"
+                .to_string(),
         )?;
-        let profile = dirs::home_dir()
-            .map(|home| home.join("Library/Application Support/notebooklm-mcp/chrome_profile"))
-            .ok_or("无法定位 NotebookLM 配置目录。")?;
-        cleanup_stale_locks(&profile);
-        crate::mcp::McpDaemon::spawn(npx, &["-y", "notebooklm-mcp@latest"], server_log_file()).await
+        crate::mcp::McpDaemon::spawn(binary, &[], server_log_file()).await
     })
+}
+
+/// 新版 notebooklm-mcp 用 `status: "success" | "error"` 表达结果；错误可带 hint。
+fn tool_result(payload: Value) -> Result<Value, String> {
+    let failed = payload.get("status").and_then(Value::as_str) == Some("error")
+        || payload.get("success").and_then(Value::as_bool) == Some(false);
+    if failed {
+        let message = payload
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("未知错误");
+        let hint = payload
+            .get("hint")
+            .and_then(Value::as_str)
+            .filter(|hint| !hint.is_empty());
+        let text = match hint {
+            Some(hint) => format!("{message}（{hint}）"),
+            None => message.to_string(),
+        };
+        return Err(classify_error(&text));
+    }
+    Ok(payload)
 }
 
 async fn daemon_tool(name: &str, args: Value, timeout: Duration) -> Result<Value, String> {
@@ -127,14 +121,7 @@ async fn daemon_tool(name: &str, args: Value, timeout: Duration) -> Result<Value
         let result = daemon.call_tool(&name, Arc::unwrap_or_clone(args), timeout).await?;
         let payload: Value = serde_json::from_str(&result.text)
             .map_err(|_| "NotebookLM 返回内容无法解析。".to_string())?;
-        if payload.get("success").and_then(Value::as_bool) == Some(false) {
-            let message = payload
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("未知错误");
-            return Err(classify_error(message));
-        }
-        Ok(payload)
+        tool_result(payload)
         }
     })
     .await
@@ -157,34 +144,32 @@ fn classify_error(message: &str) -> String {
     message.to_string()
 }
 
-/// 把 NotebookLM 引用映射回本机文献：按标题做宽松匹配。
+/// 把 NotebookLM 引用映射回本机文献：按来源 ID 精确匹配；
+/// 未绑定的独立笔记本用远端来源标题展示。
 fn map_citations(
-    citations: &[Value],
+    references: &[Value],
     sources: &HashMap<String, (String, String)>,
+    remote_titles: &HashMap<String, String>,
 ) -> Vec<ResearchSource> {
     let mut results = Vec::new();
-    for citation in citations {
-        let label = citation
-            .get("number")
+    for reference in references {
+        let source_id = reference
+            .get("source_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if source_id.is_empty() {
+            continue;
+        }
+        let label = reference
+            .get("citation_number")
             .and_then(Value::as_u64)
             .map(|number| number.to_string())
             .unwrap_or_else(|| (results.len() + 1).to_string());
-        let source_name = citation
-            .get("sourceName")
+        let excerpt = reference
+            .get("cited_text")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let excerpt = citation
-            .get("sourceText")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let normalized = normalize_title(source_name);
-        let matched = sources.values().find(|(_, title)| {
-            let course = normalize_title(title);
-            !course.is_empty()
-                && !normalized.is_empty()
-                && (course.contains(&normalized) || normalized.contains(&course))
-        });
-        if let Some((local_id, title)) = matched {
+        if let Some((local_id, title)) = sources.get(source_id) {
             results.push(ResearchSource {
                 label,
                 source_id: local_id.clone(),
@@ -193,12 +178,20 @@ fn map_citations(
                 section: None,
                 excerpt: excerpt.to_string(),
             });
-        } else if sources.is_empty() {
-            // Standalone binding: keep the notebook's own source title.
+        } else if let Some(title) = remote_titles.get(source_id) {
             results.push(ResearchSource {
                 label,
                 source_id: String::new(),
-                title: source_name.to_string(),
+                title: title.clone(),
+                page: None,
+                section: None,
+                excerpt: excerpt.to_string(),
+            });
+        } else if sources.is_empty() && remote_titles.is_empty() {
+            results.push(ResearchSource {
+                label,
+                source_id: String::new(),
+                title: source_id.to_string(),
                 page: None,
                 section: None,
                 excerpt: excerpt.to_string(),
@@ -208,62 +201,95 @@ fn map_citations(
     results
 }
 
-fn normalize_title(text: &str) -> String {
-    text.chars()
-        .filter(|c| c.is_alphanumeric())
-        .map(|c| c.to_ascii_lowercase())
-        .collect()
-}
-
-#[derive(Deserialize)]
-struct ToolPayload {
-    #[serde(default)]
-    data: Value,
-}
-
 #[tauri::command]
-pub(crate) async fn login_notebooklm(fresh: bool, reuse_chrome: bool) -> Result<(), String> {
-    let _ = (fresh, reuse_chrome); // 旧 CLI 参数保留兼容；新路径始终打开浏览器引导登录
-    daemon_tool("setup_auth", json!({}), Duration::from_secs(360)).await?;
+pub(crate) async fn login_notebooklm(fresh: bool) -> Result<(), String> {
+    let nlm = resolve_tool("nlm").ok_or_else(|| {
+        "无法启动 NotebookLM 登录：请先安装 notebooklm-mcp-cli（需要 nlm 命令）。".to_string()
+    })?;
+    let profile_exists = dirs::home_dir()
+        .map(|home| home.join(".notebooklm-mcp-cli/profiles/default").exists())
+        .unwrap_or(false);
+    let mut args: Vec<String> = vec!["login".into()];
+    if !profile_exists {
+        args.push("--storage".into());
+        args.push("file".into());
+    }
+    if fresh {
+        args.push("--clear".into());
+        args.push("--force".into());
+    }
+    let mut child = tokio::process::Command::new(&nlm)
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("无法启动 NotebookLM 登录：{e}"))?;
+    let output = tokio::time::timeout(Duration::from_secs(360), child.wait_with_output())
+        .await
+        .map_err(|_| "等待 Google 登录超时，请重试。".to_string())?
+        .map_err(|e| format!("无法等待 NotebookLM 登录：{e}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let log_path = dirs::home_dir()
+        .map(|home| home.join(".matrixstudy/notebooklm-login.log"))
+        .unwrap_or_else(|| PathBuf::from("/tmp/notebooklm-login.log"));
+    if let Some(parent) = log_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+    {
+        let _ = writeln!(file, "--- login fresh={fresh} ---\n{stdout}\n{stderr}");
+    }
+    if !output.status.success() {
+        let tail = stderr
+            .lines()
+            .chain(stdout.lines())
+            .rev()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or("");
+        return Err(if tail.is_empty() {
+            "NotebookLM 登录未完成，请重试。".to_string()
+        } else {
+            format!("NotebookLM 登录未完成：{tail}")
+        });
+    }
+    // 让常驻服务丢掉旧客户端，读取刚保存的登录。
+    daemon_tool("refresh_auth", json!({}), Duration::from_secs(60)).await?;
     Ok(())
 }
 
 #[tauri::command]
 pub(crate) async fn list_notebooklm_notebooks() -> Result<Vec<NotebookItem>, String> {
     parse_notebook_items(
-        daemon_tool("list_notebooks", json!({}), Duration::from_secs(30)).await?,
+        daemon_tool(
+            "notebook_list",
+            json!({ "max_results": 1000 }),
+            Duration::from_secs(60),
+        )
+        .await?,
         "NotebookLM 笔记本列表格式无法读取。",
     )
 }
 
-/// Scrape the FULL remote notebook list from notebook.google.com.
-/// Slow (~1 min: opens the library page and scrolls until stable) — only
-/// wired to the explicit "刷新列表" action, not to tab opens.
-#[tauri::command]
-pub(crate) async fn discover_notebooklm_notebooks() -> Result<Vec<NotebookItem>, String> {
-    parse_notebook_items(
-        daemon_tool("discover_notebooks", json!({}), Duration::from_secs(180)).await?,
-        "NotebookLM 远端笔记本抓取结果无法读取。",
-    )
-}
-
 fn parse_notebook_items(payload: Value, malformed: &str) -> Result<Vec<NotebookItem>, String> {
-    let parsed: ToolPayload =
-        serde_json::from_value(payload).map_err(|_| malformed.to_string())?;
-    let notebooks = parsed
-        .data
+    let notebooks = payload
         .get("notebooks")
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+        .ok_or_else(|| malformed.to_string())?;
     let items = notebooks
-        .into_iter()
+        .iter()
         .filter_map(|entry| {
             let id = entry.get("id")?.as_str()?.to_string();
             let title = entry
-                .get("name")
+                .get("title")
                 .and_then(Value::as_str)
-                .or_else(|| entry.get("title").and_then(Value::as_str))
+                .or_else(|| entry.get("name").and_then(Value::as_str))
                 .unwrap_or("未命名笔记本")
                 .to_string();
             Some(NotebookItem { id, title })
@@ -275,21 +301,26 @@ fn parse_notebook_items(payload: Value, malformed: &str) -> Result<Vec<NotebookI
 fn decode_ask(
     payload: Value,
     sources: &HashMap<String, (String, String)>,
+    remote_titles: &HashMap<String, String>,
 ) -> Result<ResearchAnswer, String> {
-    let data = payload
-        .get("data")
-        .ok_or_else(|| classify_error(payload.get("error").and_then(Value::as_str).unwrap_or("NotebookLM 没有返回数据。")))?;
-    let answer = data
+    let answer = payload
         .get("answer")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|text| !text.is_empty())
-        .ok_or("NotebookLM 未返回回答。")?
+        .ok_or_else(|| {
+            classify_error(
+                payload
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("NotebookLM 未返回回答。"),
+            )
+        })?
         .to_string();
-    let citations = data
-        .get("sources")
+    let citations = payload
+        .get("references")
         .and_then(Value::as_array)
-        .map(|items| map_citations(items, sources))
+        .map(|items| map_citations(items, sources, remote_titles))
         .unwrap_or_default();
     Ok(ResearchAnswer {
         text: answer,
@@ -300,6 +331,30 @@ fn decode_ask(
         coverage: Vec::new(),
         provider: Some("notebooklm".into()),
     })
+}
+
+async fn notebook_source_titles(notebook_id: &str) -> HashMap<String, String> {
+    let mut titles = HashMap::new();
+    let Ok(payload) = daemon_tool(
+        "notebook_get",
+        json!({ "notebook_id": notebook_id }),
+        Duration::from_secs(60),
+    )
+    .await
+    else {
+        return titles;
+    };
+    if let Some(items) = payload.get("sources").and_then(Value::as_array) {
+        for item in items {
+            if let (Some(id), Some(title)) = (
+                item.get("id").and_then(Value::as_str),
+                item.get("title").and_then(Value::as_str),
+            ) {
+                titles.insert(id.to_string(), title.to_string());
+            }
+        }
+    }
+    titles
 }
 
 pub(crate) async fn ask(
@@ -336,21 +391,24 @@ pub(crate) async fn ask(
         }
     }
     let prompt = compose_prompt(question, memory_preface);
-    let notebook_url = format!(
-        "https://notebook.google.com/notebook/{}",
-        binding.notebook_id
-    );
+    let remote_titles = notebook_source_titles(&binding.notebook_id).await;
+    let mut args = serde_json::Map::new();
+    args.insert("notebook_id".into(), json!(binding.notebook_id));
+    args.insert("query".into(), json!(prompt));
+    args.insert("timeout".into(), json!(180.0));
+    if !sources.is_empty() {
+        args.insert(
+            "source_ids".into(),
+            json!(sources.keys().cloned().collect::<Vec<_>>()),
+        );
+    }
     let payload = daemon_tool(
-        "ask_question",
-        json!({
-            "question": prompt.as_str(),
-            "notebook_url": notebook_url.as_str(),
-            "source_format": "json"
-        }),
-        Duration::from_secs(180),
+        "notebook_query",
+        Value::Object(args),
+        Duration::from_secs(240),
     )
     .await?;
-    let answer = decode_ask(payload, &sources)?;
+    let answer = decode_ask(payload, &sources, &remote_titles)?;
     Ok(answer)
 }
 
@@ -378,19 +436,38 @@ mod tests {
         assert!(message.contains("重新登录"), "{message}");
         let other = classify_error("Notebook not found in library: x");
         assert_eq!(other, "Notebook not found in library: x");
+        let missing = classify_error("No authentication found. Run 'nlm login' to authenticate");
+        assert!(missing.contains("重新登录"), "{missing}");
     }
 
     #[test]
-    fn citations_match_selected_courses_by_title() {
+    fn error_status_payloads_are_classified() {
+        let err = tool_result(json!({
+            "status": "error",
+            "error": "No authentication found",
+            "hint": "Run 'nlm login'"
+        }))
+        .unwrap_err();
+        assert!(err.contains("重新登录"), "{err}");
+        let ok = tool_result(json!({ "status": "success", "notebooks": [] })).unwrap();
+        assert_eq!(ok["status"], "success");
+    }
+
+    #[test]
+    fn citations_match_remote_source_ids_to_local_courses() {
         let sources = HashMap::from([(
             "remote-a".to_string(),
             ("local-a".to_string(), "Massive MIMO Networks".to_string()),
         )]);
-        let citations = vec![
-            json!({"marker":"[1]","number":1,"sourceName":"massive mimo networks (book)","sourceText":"Quote"}),
-            json!({"marker":"[2]","number":2,"sourceName":"另一份资料","sourceText":"无关"}),
+        let titles = HashMap::from([(
+            "remote-a".to_string(),
+            "massive mimo networks (book)".to_string(),
+        )]);
+        let references = vec![
+            json!({"source_id": "remote-a", "citation_number": 1, "cited_text": "Quote"}),
+            json!({"source_id": "remote-b", "citation_number": 2, "cited_text": "无关"}),
         ];
-        let mapped = map_citations(&citations, &sources);
+        let mapped = map_citations(&references, &sources, &titles);
         assert_eq!(mapped.len(), 1);
         assert_eq!(mapped[0].source_id, "local-a");
         assert_eq!(mapped[0].title, "Massive MIMO Networks");
@@ -399,45 +476,60 @@ mod tests {
     }
 
     #[test]
-    fn ask_payload_requires_answer_and_maps_sources() {
+    fn standalone_citations_keep_remote_titles() {
+        let sources = HashMap::new();
+        let titles = HashMap::from([("remote-a".to_string(), "论文 A".to_string())]);
+        let references =
+            vec![json!({"source_id": "remote-a", "citation_number": 1, "cited_text": "Quote"})];
+        let mapped = map_citations(&references, &sources, &titles);
+        assert_eq!(mapped.len(), 1);
+        assert_eq!(mapped[0].source_id, "");
+        assert_eq!(mapped[0].title, "论文 A");
+    }
+
+    #[test]
+    fn ask_payload_requires_answer_and_maps_references() {
         let sources = HashMap::from([(
             "remote-a".to_string(),
             ("local-a".to_string(), "论文".to_string()),
         )]);
+        let titles = HashMap::from([("remote-a".to_string(), "论文".to_string())]);
         let payload = json!({
-            "success": true,
-            "data": {
-                "answer": "Answer [1]",
-                "sources": [
-                    {"marker":"[1]","number":1,"sourceName":"论文","sourceText":"Quote"}
-                ]
-            }
+            "status": "success",
+            "answer": "Answer [1]",
+            "question": "Q",
+            "conversation_id": "conv-1",
+            "sources_used": ["remote-a"],
+            "citations": {"1": "remote-a"},
+            "references": [
+                {"source_id": "remote-a", "citation_number": 1, "cited_text": "Quote"}
+            ]
         });
-        let answer = decode_ask(payload, &sources).unwrap();
+        let answer = decode_ask(payload, &sources, &titles).unwrap();
         assert_eq!(answer.text, "Answer [1]");
         assert_eq!(answer.citations.len(), 1);
         assert_eq!(answer.citations[0].page, None);
         assert_eq!(answer.provider.as_deref(), Some("notebooklm"));
 
-        let empty = json!({"success": true, "data": {"answer": "  "}});
-        assert!(decode_ask(empty, &sources).is_err());
+        let empty = json!({"status": "success", "answer": "  "});
+        assert!(decode_ask(empty, &sources, &titles).is_err());
     }
 
     #[test]
-    fn notebook_items_read_from_library_payload() {
+    fn notebook_items_read_from_remote_list_payload() {
         let payload = json!({
-            "success": true,
-            "data": {"notebooks": [
-                {"id": "backup-notebook", "name": "备用账号笔记本", "url": "https://x"}
-            ]}
+            "status": "success",
+            "notebooks": [
+                {"id": "backup-notebook", "title": "备用账号笔记本", "source_count": 1,
+                 "url": "https://notebook.google.com/notebook/backup-notebook"}
+            ],
+            "count": 1
         });
-        let parsed: ToolPayload = serde_json::from_value(payload).unwrap();
-        let notebooks = parsed.data.get("notebooks").and_then(Value::as_array).unwrap();
-        let item = NotebookItem {
-            id: notebooks[0].get("id").unwrap().as_str().unwrap().to_string(),
-            title: notebooks[0].get("name").unwrap().as_str().unwrap().to_string(),
-        };
-        assert_eq!(item.id, "backup-notebook");
-        assert_eq!(item.title, "备用账号笔记本");
+        let items = parse_notebook_items(payload, "bad").unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, "backup-notebook");
+        assert_eq!(items[0].title, "备用账号笔记本");
+
+        assert!(parse_notebook_items(json!({"status": "success"}), "bad").is_err());
     }
 }

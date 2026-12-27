@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from "vue";
 import { feedbackKey, loadFeedback, saveFeedback, toggleFeedback, type FeedbackMap, type FeedbackValue } from "../lib/researchFeedback";
 import {
-  askResearch, cancelResearch, deleteAgentMemory, deleteStudioArtifact, deleteStudioTask, discoverNotebookLmNotebooks, exportStudioArtifact, getUserPreferences, listAgentMemories, listNotebookLmNotebooks, listStudioArtifacts, listStudioTasks, saveAgentMemory, setCandidateExtractionEnabled, setCrossSessionRecall,
+  askResearch, cancelResearch, deleteAgentMemory, deleteStudioArtifact, deleteStudioTask, exportStudioArtifact, getUserPreferences, listAgentMemories, listNotebookLmNotebooks, listStudioArtifacts, listStudioTasks, saveAgentMemory, setCandidateExtractionEnabled, setCrossSessionRecall,
   reviseStudioArtifact, setAgentMemoryPinned, setAgentMemoryState,
   loginNotebookLm, loadPaperNotebooks, loadResearchHistory, onResearchProgress, openStudioArtifactPage, renameStudioArtifact, saveGeneratedImage, saveResearchNote,
   saveStudioArtifact,
@@ -53,9 +53,7 @@ const engine = computed<"matrixstudy" | "notebooklm">({
 const showNotebookLmPanel = computed(() => engine.value === "notebooklm" || bindPanelOpen.value);
 const remoteNotebooks = ref<{ id: string; title: string }[]>([]);
 const listing = ref(false);
-const discovering = ref(false);
 const loggingIn = ref(false);
-const reusingChrome = ref(false);
 const listed = ref(false);
 const listingError = ref("");
 async function refreshNotebooks() {
@@ -66,38 +64,19 @@ async function refreshNotebooks() {
     remoteNotebooks.value = await listNotebookLmNotebooks();
     listed.value = true;
   } catch (cause) {
-    listed.value = false;
-    remoteNotebooks.value = [];
+    if (!listed.value) remoteNotebooks.value = [];
     listingError.value = String(cause);
   } finally {
     listing.value = false;
   }
 }
 
-/// "刷新列表" — full remote scrape of notebook.google.com (~1 min, scrolls
-/// the library page). Falls back to the cached list when the scrape fails.
-async function discoverNotebooks() {
-  if (discovering.value) return;
-  discovering.value = true;
-  listingError.value = "";
-  try {
-    remoteNotebooks.value = await discoverNotebookLmNotebooks();
-    listed.value = true;
-  } catch (cause) {
-    listingError.value = String(cause);
-    if (!listed.value) await refreshNotebooks();
-  } finally {
-    discovering.value = false;
-  }
-}
-
-async function signIn(fresh = false, reuseChrome = false) {
+async function signIn(fresh = false) {
   if (loggingIn.value || listing.value) return;
   loggingIn.value = true;
-  reusingChrome.value = reuseChrome;
   listingError.value = "";
   try {
-    await loginNotebookLm(fresh, reuseChrome);
+    await loginNotebookLm(fresh);
     await refreshNotebooks();
   } catch (cause) {
     listingError.value = String(cause);
@@ -1584,19 +1563,14 @@ function sendSuggestion(questionText: string) {
                 <option v-for="item in remoteNotebooks" :key="item.id" :value="item.id">{{ item.title || item.id }}</option>
               </select>
             </label>
-            <button type="button" :disabled="discovering || loggingIn" @click="void discoverNotebooks()"
-              data-role="discover-notebooks">
-              {{ discovering ? "正在抓取全部笔记本…（约 1 分钟）" : "刷新笔记本列表" }}
+            <button type="button" :disabled="listing || loggingIn" @click="void refreshNotebooks()"
+              data-role="refresh-notebooks">
+              {{ listing ? "正在读取笔记本列表…" : "刷新笔记本列表" }}
             </button>
             <button v-if="!listed || listingError || loggingIn" type="button" :disabled="listing || loggingIn" @click="signIn()">
-              {{ loggingIn && !reusingChrome ? "等待 Google 登录…" : "登录 NotebookLM" }}
+              {{ loggingIn ? "等待 Google 登录…" : "登录 NotebookLM" }}
             </button>
-            <button v-if="!listed || listingError || loggingIn" type="button" :disabled="listing || loggingIn"
-              @click="signIn(false, true)">
-              {{ loggingIn && reusingChrome ? "正在连接 Chrome 会话…" : "使用 Chrome 已登录会话" }}
-            </button>
-            <p v-if="loggingIn && reusingChrome" role="status">如 macOS 弹出钥匙串提示，请允许读取 Chrome 的登录会话。</p>
-            <p v-else-if="loggingIn" role="status">请在打开的 Chrome 窗口完成 Google 登录，成功后将自动加载笔记本。</p>
+            <p v-if="loggingIn" role="status">请在打开的浏览器窗口完成 Google 登录，成功后将自动加载笔记本。</p>
             <p v-if="listingError" role="alert">{{ listingError }}</p>
             <button v-if="listingError && !loggingIn && !listing" type="button" @click="signIn(true)">
               清除旧会话并重新登录

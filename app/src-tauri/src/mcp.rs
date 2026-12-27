@@ -290,7 +290,7 @@ pub async fn call_tool(
     result
 }
 
-/// `npx notebooklm-mcp@latest` cold-starts Chrome tooling; give it time.
+/// `notebooklm-mcp` (notebooklm-mcp-cli) cold-starts its browser tooling; give it time.
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(60);
 const CALL_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -329,8 +329,8 @@ pub fn config_path(data_dir: &Path) -> PathBuf {
 pub fn notebooklm_default() -> McpServerConfig {
     McpServerConfig {
         name: "notebooklm".into(),
-        command: "npx".into(),
-        args: vec!["notebooklm-mcp@latest".into()],
+        command: "notebooklm-mcp".into(),
+        args: Vec::new(),
         env: BTreeMap::new(),
         cwd: None,
     }
