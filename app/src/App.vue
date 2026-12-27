@@ -2532,7 +2532,8 @@ async function reloadLlm() {
           class="pane right"
           :style="{ width: layout.rightWidth.value + 'px' }"
         >
-          <div class="video-toolbar">
+          <div class="video-toolbar" role="tablist" aria-label="视频区">
+            <span class="video-tab" role="tab" aria-selected="true">视频</span>
             <button
               type="button"
               data-action="dub-episode"
@@ -3260,10 +3261,25 @@ body,
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 6px 10px;
-  background: var(--panel);
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
   color: var(--fg);
   flex-shrink: 0;
+}
+/* 与左侧「教材」tab 同款的静态标签：视频区永远只有这一页。 */
+.video-tab {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+  border: 1px solid var(--line);
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  background: var(--panel);
+  color: var(--fg);
+  margin-bottom: -1px;
 }
 .video-toolbar button {
   background: var(--bg-elev);

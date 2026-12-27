@@ -1,4 +1,4 @@
-#!/usr/bin/bash
+#!/bin/bash
 # 重新编译 release 并把新二进制同步进 .app bundle（cargo build 不会更新 bundle 内的拷贝）。
 # 用法: scripts/rebuild-app.sh [--frontend-only]
 set -euo pipefail
