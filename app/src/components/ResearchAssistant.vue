@@ -102,8 +102,12 @@ function associateNotebook(id: string) {
 }
 const remoteNotebook = ref("");
 const remoteSources = ref<Record<string, string>>({});
+// Standalone notebook binding (topic library → NotebookLM tab): valid with
+// no local sources at all — the notebook's own sources answer questions.
+const standaloneBinding = computed(() => sourceIds.value.length === 0 && !!remoteNotebook.value.trim());
 const bindingValid = computed(() => !!remoteNotebook.value.trim()
-  && sourceIds.value.length > 0 && sourceIds.value.every(id => remoteSources.value[id]?.trim()));
+  && (standaloneBinding.value
+    || (sourceIds.value.length > 0 && sourceIds.value.every(id => remoteSources.value[id]?.trim()))));
 watch(engine, value => {
   if (value === "notebooklm" && !listed.value) void refreshNotebooks();
 });
@@ -713,7 +717,11 @@ async function openNotebookLmNotebook(id: string, title?: string) {
   sourceIds.value = [];
   associateNotebook(id);
   if (title) lastRemoteTitle.value = title;
+  // Jumped from the library listing: engine is decided by the binding alone.
+  engineOverride.value = null;
+  bindPanelOpen.value = false;
   if (!listed.value && !listing.value) void refreshNotebooks();
+  void nextTick(() => composer.value?.focus());
 }
 
 const lastRemoteTitle = ref("");

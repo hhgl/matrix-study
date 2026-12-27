@@ -241,3 +241,25 @@ it("deletes a notebook after confirmation", async () => {
   wrapper.unmount();
   localStorage.clear();
 });
+
+it("NotebookLM tab lists remote notebooks and clicking one emits remote-notebook", async () => {
+  localStorage.clear();
+  makeStore([]);
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "load_paper_notebooks") return [];
+    if (command === "list_notebooklm_notebooks") {
+      return [{ id: "824babdc1", title: "工程矩阵理论-周建华" }];
+    }
+    throw new Error(`unexpected command ${command}`);
+  });
+  const wrapper = mount(PaperNotebooks, { props, attachTo: document.body });
+  await flushPromises();
+  // Switch to the NotebookLM tab; the listing loads lazily.
+  await wrapper.get("nav.landing-tabs button[aria-selected='false']").trigger("click");
+  await flushPromises();
+  expect(wrapper.get("nav.landing-tabs button[aria-selected='true']").text()).toContain("NotebookLM");
+  const card = wrapper.get("article.notebook-card.remote .card-open");
+  expect(card.text()).toContain("工程矩阵理论-周建华");
+  await card.trigger("click");
+  expect(wrapper.emitted("remote-notebook")).toEqual([["824babdc1", "工程矩阵理论-周建华"]]);
+});

@@ -193,6 +193,16 @@ fn map_citations(
                 section: None,
                 excerpt: excerpt.to_string(),
             });
+        } else if sources.is_empty() {
+            // Standalone binding: keep the notebook's own source title.
+            results.push(ResearchSource {
+                label,
+                source_id: String::new(),
+                title: source_name.to_string(),
+                page: None,
+                section: None,
+                excerpt: excerpt.to_string(),
+            });
         }
     }
     results
@@ -281,8 +291,12 @@ pub(crate) async fn ask(
     selected: &[String],
     memory_preface: &str,
 ) -> Result<ResearchAnswer, String> {
+    // Standalone notebook binding (topic library → NotebookLM tab): no local
+    // documents, so there is nothing to map — the notebook's own sources
+    // answer the question and citations keep NotebookLM's source titles.
+    let standalone = selected.is_empty() && binding.sources.is_empty();
     if !valid_id(&binding.notebook_id)
-        || selected.is_empty()
+        || (selected.is_empty() && !standalone)
         || question.trim().is_empty()
         || question.chars().count() > 4000
     {
