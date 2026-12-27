@@ -3004,6 +3004,7 @@ body,
 .pane.right {
   display: flex;
   flex-direction: column;
+  border-inline-end: 1px solid var(--line);
 }
 .pane.center {
   display: flex;
