@@ -36,6 +36,27 @@ pub(crate) struct NotebookSource {
     title: String,
 }
 
+/// NotebookLM 端已生成的 Studio 产出物（只读镜像，供 Studio 面板展示）。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NotebookStudioItem {
+    id: String,
+    kind: String,
+    title: String,
+    status: String,
+    created_at: Option<String>,
+    source_count: usize,
+    error_reason: Option<String>,
+    artifact_url: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NotebookStudioListing {
+    notebook_url: Option<String>,
+    items: Vec<NotebookStudioItem>,
+}
+
 /// 把确认后的记忆拼到问题前（设计稿 §5.3「用户偏好上下文」区）。
 /// 不附加任何 memory 工具提示、[mem-…] 内部标记或 scope 元数据。
 pub(crate) fn compose_prompt(question: &str, preface: &str) -> String {
@@ -343,6 +364,132 @@ fn parse_notebook_items(payload: Value, malformed: &str) -> Result<Vec<NotebookI
     Ok(items)
 }
 
+/// 拉取某个 NotebookLM 笔记本已生成的 Studio 产出物（只读）。
+/// 分页读取 `studio_status`（含详情：来源数、链接），按创建时间倒序合并。
+#[tauri::command]
+pub(crate) async fn list_notebooklm_studio(notebook_id: String) -> Result<NotebookStudioListing, String> {
+    if !valid_id(&notebook_id) {
+        return Err("NotebookLM 笔记本 ID 无效。".into());
+    }
+    let mut items: Vec<NotebookStudioItem> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut notebook_url: Option<String> = None;
+    let mut offset = 0u64;
+    for _ in 0..50 {
+        let payload = daemon_tool(
+            "studio_status",
+            json!({
+                "notebook_id": notebook_id,
+                "action": "status",
+                "include_details": true,
+                "limit": 100,
+                "offset": offset,
+            }),
+            Duration::from_secs(90),
+        )
+        .await?;
+        if notebook_url.is_none() {
+            notebook_url = payload
+                .get("notebook_url")
+                .and_then(Value::as_str)
+                .filter(|url| !url.trim().is_empty())
+                .map(String::from);
+        }
+        let mut page = parse_notebook_studio_items(
+            &payload,
+            "NotebookLM 产出物列表格式无法读取。",
+        )?;
+        let returned = page.len();
+        for item in page.drain(..) {
+            if seen.insert(item.id.clone()) {
+                items.push(item);
+            }
+        }
+        let has_more = payload
+            .get("pagination")
+            .and_then(|page| page.get("has_more"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !has_more || returned == 0 {
+            break;
+        }
+        offset += returned as u64;
+    }
+    sort_studio_items(&mut items);
+    Ok(NotebookStudioListing { notebook_url, items })
+}
+
+/// 最新生成的排在最前；缺少创建时间的排在最后（稳定排序）。
+fn sort_studio_items(items: &mut [NotebookStudioItem]) {
+    items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+}
+
+fn parse_notebook_studio_items(
+    payload: &Value,
+    malformed: &str,
+) -> Result<Vec<NotebookStudioItem>, String> {
+    let artifacts = payload
+        .get("artifacts")
+        .and_then(Value::as_array)
+        .ok_or_else(|| malformed.to_string())?;
+    Ok(artifacts
+        .iter()
+        .filter_map(|entry| {
+            let id = entry.get("artifact_id")?.as_str()?.trim();
+            if id.is_empty() {
+                return None;
+            }
+            let kind = entry
+                .get("type")
+                .and_then(Value::as_str)
+                .filter(|kind| !kind.trim().is_empty())
+                .unwrap_or("unknown")
+                .to_string();
+            let title = entry
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|title| !title.trim().is_empty())
+                .unwrap_or(id)
+                .to_string();
+            let status = entry
+                .get("status")
+                .and_then(Value::as_str)
+                .filter(|status| !status.trim().is_empty())
+                .unwrap_or("unknown")
+                .to_string();
+            let created_at = entry
+                .get("created_at")
+                .and_then(Value::as_str)
+                .filter(|stamp| !stamp.trim().is_empty())
+                .map(String::from);
+            let source_count = entry
+                .get("source_ids")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let error_reason = entry
+                .get("error_reason")
+                .and_then(Value::as_str)
+                .filter(|reason| !reason.trim().is_empty())
+                .map(String::from);
+            let artifact_url = entry
+                .get("artifact_url")
+                .and_then(Value::as_str)
+                .filter(|url| !url.trim().is_empty())
+                .map(String::from);
+            Some(NotebookStudioItem {
+                id: id.to_string(),
+                kind,
+                title,
+                status,
+                created_at,
+                source_count,
+                error_reason,
+                artifact_url,
+            })
+        })
+        .collect())
+}
+
 fn decode_ask(
     payload: Value,
     sources: &HashMap<String, (String, String)>,
@@ -602,6 +749,71 @@ mod tests {
         assert_eq!(items[1].title, "src-b");
 
         assert!(parse_notebook_sources(json!({"status": "success"}), "bad").is_err());
+    }
+
+    #[test]
+    fn studio_items_are_parsed_with_sources_links_and_errors() {
+        let payload = json!({
+            "status": "success",
+            "artifacts": [
+                {
+                    "artifact_id": "deck-1",
+                    "type": "slide_deck",
+                    "title": "t-SNE 数学原理可视化解析",
+                    "status": "completed",
+                    "created_at": "2026-12-27T07:06:26Z",
+                    "source_ids": ["s1", "s2", "s3"],
+                    "artifact_url": "https://notebook.google.com/notebook/nb/artifact/deck-1"
+                },
+                {
+                    "artifact_id": "mm-1",
+                    "type": "mind_map",
+                    "title": "思维导图",
+                    "status": "completed",
+                    "created_at": null
+                },
+                {
+                    "artifact_id": "rep-1",
+                    "type": "report",
+                    "title": "",
+                    "status": "failed",
+                    "created_at": "2026-12-20T00:00:00Z",
+                    "error_reason": "quota exceeded"
+                },
+                {"type": "report", "title": "无 ID 条目"}
+            ]
+        });
+        assert_eq!(payload["status"], "success");
+        let items = parse_notebook_studio_items(&payload, "bad").unwrap();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].id, "deck-1");
+        assert_eq!(items[0].kind, "slide_deck");
+        assert_eq!(items[0].source_count, 3);
+        assert_eq!(items[0].artifact_url.as_deref(), Some("https://notebook.google.com/notebook/nb/artifact/deck-1"));
+        assert_eq!(items[1].source_count, 0);
+        assert!(items[1].artifact_url.is_none());
+        assert_eq!(items[1].title, "思维导图");
+        assert_eq!(items[2].title, "rep-1");
+        assert_eq!(items[2].status, "failed");
+        assert_eq!(items[2].error_reason.as_deref(), Some("quota exceeded"));
+
+        assert!(parse_notebook_studio_items(&json!({"status": "success"}), "bad").is_err());
+    }
+
+    #[test]
+    fn studio_items_sort_newest_first_and_keep_missing_dates_last() {
+        let payload = json!({
+            "status": "success",
+            "artifacts": [
+                {"artifact_id": "old", "type": "report", "title": "旧", "status": "completed", "created_at": "2026-11-01T00:00:00Z"},
+                {"artifact_id": "none", "type": "mind_map", "title": "无时间", "status": "completed"},
+                {"artifact_id": "new", "type": "slide_deck", "title": "新", "status": "completed", "created_at": "2026-12-27T07:06:26Z"}
+            ]
+        });
+        let mut items = parse_notebook_studio_items(&payload, "bad").unwrap();
+        sort_studio_items(&mut items);
+        let ids: Vec<&str> = items.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, vec!["new", "old", "none"]);
     }
 
     #[test]

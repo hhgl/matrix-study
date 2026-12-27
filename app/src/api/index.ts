@@ -1758,12 +1758,32 @@ export interface NotebookLmSource {
   title: string;
 }
 
+export interface NotebookLmStudioItem {
+  id: string;
+  kind: string;
+  title: string;
+  status: string;
+  createdAt: string | null;
+  sourceCount: number;
+  errorReason: string | null;
+  artifactUrl: string | null;
+}
+
+export interface NotebookLmStudioListing {
+  notebookUrl: string | null;
+  items: NotebookLmStudioItem[];
+}
+
 export function listNotebookLmNotebooks(): Promise<{ id: string; title: string }[]> {
   return invoke("list_notebooklm_notebooks");
 }
 
 export function listNotebookLmSources(notebookId: string): Promise<NotebookLmSource[]> {
   return invoke("list_notebooklm_sources", { notebookId });
+}
+
+export function listNotebookLmStudio(notebookId: string): Promise<NotebookLmStudioListing> {
+  return invoke("list_notebooklm_studio", { notebookId });
 }
 
 export function loginNotebookLm(fresh = false): Promise<void> {

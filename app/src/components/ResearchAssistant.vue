@@ -2,16 +2,18 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from "vue";
 import { feedbackKey, loadFeedback, saveFeedback, toggleFeedback, type FeedbackMap, type FeedbackValue } from "../lib/researchFeedback";
 import {
-  askResearch, cancelResearch, deleteAgentMemory, deleteStudioArtifact, deleteStudioTask, exportStudioArtifact, getUserPreferences, listAgentMemories, listNotebookLmNotebooks, listNotebookLmSources, listStudioArtifacts, listStudioTasks, saveAgentMemory, setCandidateExtractionEnabled, setCrossSessionRecall,
+  askResearch, cancelResearch, deleteAgentMemory, deleteStudioArtifact, deleteStudioTask, exportStudioArtifact, getUserPreferences, listAgentMemories, listNotebookLmNotebooks, listNotebookLmSources, listNotebookLmStudio, listStudioArtifacts, listStudioTasks, saveAgentMemory, setCandidateExtractionEnabled, setCrossSessionRecall,
   reviseStudioArtifact, setAgentMemoryPinned, setAgentMemoryState,
   loadPaperNotebooks, loadResearchHistory, onResearchProgress, openStudioArtifactPage, renameStudioArtifact, saveGeneratedImage, saveResearchNote,
   saveStudioArtifact,
-  type AgentMemory, type AgentStep, type ChatImage, type Course, type PaperNotebook, type ResearchConversation, type ResearchMode,
+  type AgentMemory, type AgentStep, type ChatImage, type Course, type NotebookLmStudioItem, type PaperNotebook, type ResearchConversation, type ResearchMode,
   type ResearchProgress, type ResearchRequest, type ResearchTurn, type StudioArtifact, type StudioArtifactKind, type StudioTask,
 } from "../api";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { pasteImagesInto } from "../lib/imagePaste";
 import { blobToBase64 } from "../lib/diary";
 import { renderMarkdown, renderMathText, stripCitationMarkers } from "../lib/renderMarkdown";
+import { remoteStudioItemMeta, remoteStudioMeta } from "../lib/notebookStudio";
 import { buildDeckOutlinePrompt, buildDeckPrompt, buildFlashcardsPrompt, buildMindmapPrompt, buildQuizPrompt, buildReportPrompt, DEFAULT_REPORT_TEMPLATE, deriveArtifactTitle, isCompleteHtmlDocument, KIND_ICONS, KIND_LABELS, looksLikeHtmlDocument, STUDIO_CARDS, type DeckFormat, type ReportFormat } from "../lib/studio";
 import DeckDialog from "./DeckDialog.vue";
 import DeckOutlineDialog from "./DeckOutlineDialog.vue";
@@ -592,6 +594,53 @@ async function loadStudioTasks() {
   }
 }
 
+// ---- NotebookLM 端已生成的 Studio 产出物（只读镜像） ----
+const remoteStudioItems = ref<NotebookLmStudioItem[]>([]);
+const remoteStudioLoading = ref(false);
+const remoteStudioError = ref("");
+const remoteStudioNotebookUrl = ref("");
+let remoteStudioToken = 0;
+
+async function loadRemoteStudio(): Promise<void> {
+  const token = ++remoteStudioToken;
+  const id = remoteNotebook.value.trim();
+  if (!id) {
+    remoteStudioItems.value = [];
+    remoteStudioNotebookUrl.value = "";
+    remoteStudioError.value = "";
+    remoteStudioLoading.value = false;
+    return;
+  }
+  remoteStudioLoading.value = true;
+  remoteStudioError.value = "";
+  try {
+    const listing = await listNotebookLmStudio(id);
+    if (token !== remoteStudioToken) return;
+    remoteStudioItems.value = listing.items;
+    remoteStudioNotebookUrl.value = listing.notebookUrl ?? "";
+  } catch (cause) {
+    if (token !== remoteStudioToken) return;
+    remoteStudioItems.value = [];
+    remoteStudioNotebookUrl.value = "";
+    remoteStudioError.value = String(cause);
+  } finally {
+    if (token === remoteStudioToken) remoteStudioLoading.value = false;
+  }
+}
+
+async function openRemoteStudioItem(item: NotebookLmStudioItem): Promise<void> {
+  const url = item.artifactUrl || remoteStudioNotebookUrl.value;
+  if (!url) {
+    error.value = "这个 NotebookLM 产出物没有可打开的链接。";
+    return;
+  }
+  try {
+    await openUrl(url);
+  } catch (cause) {
+    error.value = `无法打开 NotebookLM 产出物：${String(cause)}`;
+  }
+}
+
 const STUDIO_TASK_STATUS_LABELS: Record<string, string> = {
   running: "上次退出时被打断",
   failed: "上次生成失败",
@@ -645,6 +694,7 @@ onMounted(async () => {
   void restoreHistory();
   void loadNotebooks();
   void loadArtifacts();
+  void loadRemoteStudio();
   unlistenProgress = await onResearchProgress((progress: ResearchProgress) => {
     const current = running.value;
     if (!current || progress.conversationId !== current.conversationId || progress.requestId !== current.requestId) return;
@@ -1133,6 +1183,11 @@ watch(studioScope, () => {
   openArtifactMenu.value = null;
   cancelRename();
   void loadArtifacts();
+});
+
+// NotebookLM 笔记本（独立或绑定）切换时，刷新远端生成的 Studio 产出物。
+watch(remoteNotebook, () => {
+  void loadRemoteStudio();
 });
 
 async function commitRename(id: string): Promise<void> {
@@ -1702,7 +1757,7 @@ function sendSuggestion(questionText: string) {
       <button type="button" class="panel-head" :aria-expanded="studioPanelOpen"
         data-role="studio-collapse" @click="toggleStudioPanel">
         <span class="panel-title">Studio</span>
-        <span v-if="!studioPanelOpen" class="panel-hint">{{ visibleArtifacts.length + studioNotes.length }} 项</span>
+        <span v-if="!studioPanelOpen" class="panel-hint">{{ visibleArtifacts.length + studioNotes.length + (remoteNotebook ? remoteStudioItems.length : 0) }} 项</span>
         <span class="fold-chevron" :class="{ open: studioPanelOpen }" aria-hidden="true">▾</span>
       </button>
       <template v-if="studioPanelOpen">
@@ -1760,6 +1815,31 @@ function sendSuggestion(questionText: string) {
         </li>
       </ul>
       <p v-if="!visibleArtifacts.length" class="scope">还没有产出物。点击上面的卡片生成。</p>
+      <template v-if="remoteNotebook">
+      <div class="remote-studio-head">
+        <p class="panel-title">NotebookLM 产出物</p>
+        <button type="button" class="remote-studio-refresh" data-role="remote-studio-refresh"
+          :disabled="remoteStudioLoading" @click="loadRemoteStudio">
+          {{ remoteStudioLoading ? "读取中…" : "刷新" }}
+        </button>
+      </div>
+      <ul class="studio-notes" data-role="remote-studio">
+        <li v-for="item in remoteStudioItems" :key="item.id" data-role="remote-studio-item"
+          :data-kind="item.kind" :data-status="item.status">
+          <button type="button" :title="item.title" @click="openRemoteStudioItem(item)">
+            <span class="artifact-icon" data-role="artifact-icon" :data-kind="item.kind"
+              :title="remoteStudioMeta(item.kind).label" aria-hidden="true">{{ remoteStudioMeta(item.kind).icon }}</span>
+            <span class="artifact-text">
+              <strong>{{ item.title }}</strong>
+              <span class="scope">{{ remoteStudioItemMeta(item) }}</span>
+              <span v-if="item.errorReason" class="scope">{{ item.errorReason }}</span>
+            </span>
+          </button>
+        </li>
+      </ul>
+      <p v-if="remoteStudioError" class="scope" role="alert" data-role="remote-studio-error">{{ remoteStudioError }}</p>
+      <p v-else-if="!remoteStudioItems.length && !remoteStudioLoading" class="scope" data-role="remote-studio-empty">这个笔记本还没有生成内容。</p>
+      </template>
       <p class="panel-title">已保存的笔记</p>
       <ul class="studio-notes" data-role="studio-notes">
         <li v-for="{ notebook, note } in studioNotes" :key="note.id" data-role="studio-note">
@@ -2147,6 +2227,10 @@ blockquote { margin: 10px 0; white-space: pre-wrap; }
 .studio-notes .artifact-icon { font-size: 16px; line-height: 1.4; text-align: center; }
 .studio-notes .artifact-text { display: grid; gap: 2px; min-width: 0; }
 .studio-notes .scope { font-size: 12px; }
+.remote-studio-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 12px 0 8px; }
+.remote-studio-head .panel-title { margin: 0; }
+.remote-studio-refresh { flex: none; font-size: 12px; padding: 2px 8px; border-radius: 6px; }
+.remote-studio-refresh:disabled { opacity: 0.6; cursor: default; }
 .studio-notes li[data-role="studio-artifact"] button { padding-right: 30px; }
 .studio-notes .artifact-delete {
   position: absolute;

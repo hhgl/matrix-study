@@ -221,6 +221,7 @@ pub fn run() {
             research_history::cancel_research,
             notebooklm::list_notebooklm_notebooks,
             notebooklm::list_notebooklm_sources,
+            notebooklm::list_notebooklm_studio,
             notebooklm::login_notebooklm,
             research_history::load_research_history,
             research_history::save_research_note,

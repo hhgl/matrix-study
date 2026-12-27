@@ -8,6 +8,8 @@ const listLmNotebooksMock = vi.hoisted(() =>
   vi.fn((): Promise<{ id: string; title: string }[]> => Promise.resolve([])));
 const listLmSourcesMock = vi.hoisted(() =>
   vi.fn((): Promise<{ id: string; title: string }[]> => Promise.resolve([])));
+const listLmStudioMock = vi.hoisted(() => vi.fn());
+const openUrlMock = vi.hoisted(() => vi.fn((..._args: unknown[]) => Promise.resolve()));
 
 const askMock = vi.fn();
 const cancelMock = vi.fn();
@@ -98,6 +100,10 @@ const CONVERSATION: ResearchConversation = {
   ],
 };
 
+vi.mock("@tauri-apps/plugin-opener", () => ({
+  openUrl: (...a: unknown[]) => openUrlMock(...a),
+}));
+
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return {
@@ -112,6 +118,7 @@ vi.mock("../api", async (importOriginal) => {
     loadPaperNotebooks: (...a: unknown[]) => loadNotebooksMock(...a),
     listNotebookLmNotebooks: listLmNotebooksMock,
     listNotebookLmSources: listLmSourcesMock,
+    listNotebookLmStudio: listLmStudioMock,
     listSkills: (...a: unknown[]) => listSkillsMock(...a),
     listAgentMemories: (...a: unknown[]) => listMindsMock(...a),
     deleteAgentMemory: (...a: unknown[]) => deleteMindMock(...a),
@@ -165,6 +172,8 @@ beforeEach(() => {
   listMindsMock.mockReset().mockResolvedValue([]);
   listLmNotebooksMock.mockReset().mockResolvedValue([]);
   listLmSourcesMock.mockReset().mockResolvedValue([]);
+  listLmStudioMock.mockReset().mockResolvedValue({ notebookUrl: null, items: [] });
+  openUrlMock.mockReset().mockResolvedValue(undefined);
   deleteMindMock.mockReset().mockResolvedValue(true);
   prefsMock.mockReset().mockResolvedValue({ crossSessionRecall: false });
   setPrefsMock.mockReset().mockImplementation(async (enabled: boolean) => ({ crossSessionRecall: enabled }));
@@ -1833,6 +1842,71 @@ describe("ResearchAssistant Studio artifacts", () => {
     const request = calls[calls.length - 1]?.[0] as ResearchRequest;
     expect(request.notebooklm?.notebookId).toBe("8945ee75-e023-49db-95ac-ef2bb3f121e4");
     expect(request.notebooklm?.sourceIds).toEqual(["src-b"]);
+    w.unmount();
+  });
+
+  it("pulls the NotebookLM notebook's generated Studio items into the Studio panel", async () => {
+    loadHistoryMock.mockResolvedValue([]);
+    listLmStudioMock.mockResolvedValue({
+      notebookUrl: "https://notebook.google.com/notebook/nb-1",
+      items: [
+        {
+          id: "deck-1", kind: "slide_deck", title: "t-SNE 数学原理可视化解析", status: "completed",
+          createdAt: new Date(Date.now() - 4 * 3600_000).toISOString(), sourceCount: 51,
+          errorReason: null, artifactUrl: "https://notebook.google.com/notebook/nb-1/artifact/deck-1",
+        },
+        {
+          id: "mm-1", kind: "mind_map", title: "思维导图", status: "completed",
+          createdAt: null, sourceCount: 0, errorReason: null, artifactUrl: null,
+        },
+      ],
+    });
+    const w = mountAssistant();
+    await flushPromises();
+    const assistant = w.vm as unknown as { openNotebookLmNotebook: (id: string, title?: string) => Promise<void> };
+    await assistant.openNotebookLmNotebook("nb-1", "波束空间论文");
+    await flushPromises();
+    await flushPromises();
+    expect(listLmStudioMock).toHaveBeenCalledWith("nb-1");
+    const list = w.get('[data-role="remote-studio"]');
+    expect(list.text()).toContain("t-SNE 数学原理可视化解析");
+    expect(list.text()).toContain("51 个来源");
+    expect(list.text()).toContain("思维导图");
+    // 点击有链接的产出物：在浏览器打开它的 NotebookLM 页面。
+    await w.get('[data-role="remote-studio-item"][data-kind="slide_deck"] button').trigger("click");
+    await flushPromises();
+    expect(openUrlMock).toHaveBeenCalledWith("https://notebook.google.com/notebook/nb-1/artifact/deck-1");
+    // 没有 artifact_url 的条目（思维导图）回退到笔记本页面。
+    await w.get('[data-role="remote-studio-item"][data-kind="mind_map"] button').trigger("click");
+    await flushPromises();
+    expect(openUrlMock).toHaveBeenLastCalledWith("https://notebook.google.com/notebook/nb-1");
+    w.unmount();
+  });
+
+  it("shows an empty state when the NotebookLM notebook has not generated Studio content yet", async () => {
+    loadHistoryMock.mockResolvedValue([]);
+    listLmStudioMock.mockResolvedValue({ notebookUrl: "https://notebook.google.com/notebook/nb-1", items: [] });
+    const w = mountAssistant();
+    await flushPromises();
+    const assistant = w.vm as unknown as { openNotebookLmNotebook: (id: string, title?: string) => Promise<void> };
+    await assistant.openNotebookLmNotebook("nb-1", "波束空间论文");
+    await flushPromises();
+    await flushPromises();
+    expect(w.get('[data-role="remote-studio-empty"]').text()).toContain("还没有生成内容");
+    w.unmount();
+  });
+
+  it("keeps the Studio panel usable when the NotebookLM Studio list fails", async () => {
+    loadHistoryMock.mockResolvedValue([]);
+    listLmStudioMock.mockRejectedValue("NotebookLM 请求超时，请稍后重试。");
+    const w = mountAssistant();
+    await flushPromises();
+    const assistant = w.vm as unknown as { openNotebookLmNotebook: (id: string, title?: string) => Promise<void> };
+    await assistant.openNotebookLmNotebook("nb-1", "波束空间论文");
+    await flushPromises();
+    await flushPromises();
+    expect(w.get('[data-role="remote-studio-error"]').text()).toContain("NotebookLM 请求超时");
+    expect(w.get('[data-role="studio"]').text()).toContain("报告");
     w.unmount();
   });
 
