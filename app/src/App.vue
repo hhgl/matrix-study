@@ -2532,8 +2532,11 @@ async function reloadLlm() {
           class="pane right"
           :style="{ width: layout.rightWidth.value + 'px' }"
         >
-          <div class="video-toolbar" role="tablist" aria-label="视频区">
+          <!-- 与左侧一致的两行布局：tab 行 + 工具行。 -->
+          <div class="video-tabs" role="tablist" aria-label="视频区">
             <span class="video-tab" role="tab" aria-selected="true">视频</span>
+          </div>
+          <div class="video-toolbar">
             <button
               type="button"
               data-action="dub-episode"
@@ -3255,17 +3258,16 @@ body,
 .supplement-add input:first-child {
   flex: 0 0 96px;
 }
-.video-toolbar {
-  flex-wrap: wrap;
-  row-gap: 4px;
+/* tab 行：与左侧 .pane-tabs 同款（背景、底边线、内边距一致，两区顶边对齐）。 */
+.video-tabs {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 4px 8px;
+  gap: 2px;
+  padding: 4px 8px 0;
   border-bottom: 1px solid var(--line);
   background: var(--bg);
-  color: var(--fg);
   flex-shrink: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 /* 与左侧「教材」tab 同款的静态标签：视频区永远只有这一页。 */
 .video-tab {
@@ -3280,6 +3282,18 @@ body,
   background: var(--panel);
   color: var(--fg);
   margin-bottom: -1px;
+}
+.video-toolbar {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  background: var(--panel);
+  color: var(--fg);
+  border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
 }
 .video-toolbar button {
   background: var(--bg-elev);
