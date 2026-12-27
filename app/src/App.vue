@@ -2104,10 +2104,6 @@ async function reloadLlm() {
     <div v-show="!onTopics && !onResearch && !onDiary" class="main">
     <header class="titlebar">
       <span class="app-title">{{ emptyLibrary ? "资料库" : courses.active?.title ?? "课程" }}</span>
-      <button v-if="isDocument && courses.active && !onPapers && !emptyLibrary" type="button" class="chapter-auto-btn"
-        @click="openResearch([courses.active.id])">问这篇文献</button>
-      <button v-if="isPaper && courses.active && !onPapers && !emptyLibrary" type="button" class="chapter-auto-btn"
-        data-action="deep-read-paper" @click="deepReadActivePaper">深读这篇论文</button>
       <span v-if="linkage.followMode" class="badge follow-on">跟随模式</span>
       <span v-else class="badge follow-off">已暂停跟随</span>
       <button
