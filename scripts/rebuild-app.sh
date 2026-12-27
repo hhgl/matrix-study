@@ -4,10 +4,11 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT/app"
+# 先构建前端，cargo 再把它嵌进二进制（顺序反了会嵌入上一轮的旧 dist）
+npm run build
 if [[ "${1:-}" != "--frontend-only" ]]; then
   (cd src-tauri && cargo build --release)
 fi
-npm run build
 BIN=src-tauri/target/release/app
 BUNDLE=src-tauri/target/release/bundle/macos/MatrixStudy.app/Contents/MacOS/app
 cp "$BIN" "$BUNDLE"
