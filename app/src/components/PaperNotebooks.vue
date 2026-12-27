@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import { deletePaperNotebook, loadPaperNotebooks, queueNotebookPapers, type Course, type PaperNotebook as Notebook } from "../api";
+import { deletePaperNotebook, loadPaperNotebooks, loginNotebookLm, queueNotebookPapers, type Course, type PaperNotebook as Notebook } from "../api";
 
 /** NotebookLM remote notebook as listed by the MCP library (id + title). */
 interface RemoteNotebook {
@@ -50,6 +50,7 @@ const remoteNotebooks = ref<RemoteNotebook[]>([]);
 const remoteLoading = ref(false);
 const remoteError = ref("");
 const remoteListed = ref(false);
+const remoteLoggingIn = ref(false);
 const menuOpenId = ref("");
 const renamingId = ref("");
 const renameDraft = ref("");
@@ -138,6 +139,21 @@ async function refreshRemoteNotebooks() {
     remoteError.value = String(cause);
   } finally {
     remoteLoading.value = false;
+  }
+}
+
+/// Login entry for the NotebookLM account; opens the browser login via nlm.
+async function signInRemote() {
+  if (remoteLoggingIn.value || remoteLoading.value) return;
+  remoteLoggingIn.value = true;
+  remoteError.value = "";
+  try {
+    await loginNotebookLm();
+    await refreshRemoteNotebooks();
+  } catch (cause) {
+    remoteError.value = String(cause);
+  } finally {
+    remoteLoggingIn.value = false;
   }
 }
 
@@ -391,7 +407,12 @@ function exportMarkdown() {
           data-role="refresh-notebooks">
           {{ remoteLoading ? "正在读取笔记本列表…" : "刷新列表" }}
         </button>
+        <button type="button" :disabled="remoteLoggingIn || remoteLoading" @click="void signInRemote()"
+          data-role="login-notebooklm">
+          {{ remoteLoggingIn ? "等待 Google 登录…" : "登录 NotebookLM" }}
+        </button>
       </div>
+      <p v-if="remoteLoggingIn" role="status">请在打开的浏览器窗口完成 Google 登录，成功后将自动加载笔记本。</p>
       <p v-if="remoteError" class="error-inline" role="alert">{{ remoteError }}</p>
       <p v-else-if="remoteLoading" role="status">正在读取 NotebookLM 笔记本…</p>
       <div v-else-if="visibleRemoteNotebooks.length" class="library-body grid">
@@ -407,7 +428,7 @@ function exportMarkdown() {
       </div>
       <div v-else-if="remoteListed" class="empty">
         <h3>账号里没有可用的笔记本</h3>
-        <p>登录 NotebookLM 后点击「刷新列表」重新读取。</p>
+        <p>点击「登录 NotebookLM」后，再点击「刷新列表」重新读取。</p>
       </div>
       <p v-else role="status">正在加载…</p>
     </section>

@@ -263,3 +263,31 @@ it("NotebookLM tab lists remote notebooks and clicking one emits remote-notebook
   await card.trigger("click");
   expect(wrapper.emitted("remote-notebook")).toEqual([["824babdc1", "工程矩阵理论-周建华"]]);
 });
+
+it("offers a NotebookLM login button in the topic library's NotebookLM tab", async () => {
+  localStorage.clear();
+  makeStore([]);
+  let loggedIn = false;
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "load_paper_notebooks") return [];
+    if (command === "list_notebooklm_notebooks") {
+      if (!loggedIn) throw new Error("NotebookLM 登录会话已失效，请重新登录。");
+      return [{ id: "824babdc1", title: "波束空间论文" }];
+    }
+    if (command === "login_notebooklm") {
+      loggedIn = true;
+      return;
+    }
+    throw new Error(`unexpected command ${command}`);
+  });
+  const wrapper = mount(PaperNotebooks, { props, attachTo: document.body });
+  await flushPromises();
+  await wrapper.get("nav.landing-tabs button[aria-selected='false']").trigger("click");
+  await flushPromises();
+  expect(wrapper.get('[data-role="login-notebooklm"]').text()).toContain("登录 NotebookLM");
+  await wrapper.get('[data-role="login-notebooklm"]').trigger("click");
+  await flushPromises();
+  expect(invoke.mock.calls.some(([command]) => command === "login_notebooklm")).toBe(true);
+  expect(wrapper.get("article.notebook-card.remote .card-open").text()).toContain("波束空间论文");
+  wrapper.unmount();
+});
