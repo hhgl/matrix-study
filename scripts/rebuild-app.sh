@@ -1,0 +1,14 @@
+#!/usr/bin/bash
+# 重新编译 release 并把新二进制同步进 .app bundle（cargo build 不会更新 bundle 内的拷贝）。
+# 用法: scripts/rebuild-app.sh [--frontend-only]
+set -euo pipefail
+cd "$(dirname "$0")/../app"
+if [[ "${1:-}" != "--frontend-only" ]]; then
+  (cd src-tauri && cargo build --release)
+fi
+npm run build
+BIN=src-tauri/target/release/app
+BUNDLE=src-tauri/target/release/bundle/macos/MatrixStudy.app/Contents/MacOS/app
+cp "$BIN" "$BUNDLE"
+codesign --force -s - src-tauri/target/release/bundle/macos/MatrixStudy.app
+echo "bundle updated: $BUNDLE"
