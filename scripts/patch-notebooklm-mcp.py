@@ -65,6 +65,17 @@ ToolHandlers.prototype.handleDiscoverNotebooks = async function () {
         let notebooks = [];
         try {
             await page.goto("https://notebook.google.com/", { waitUntil: "domcontentloaded", timeout: 60000 });
+            await page.waitForTimeout(4000);
+            // Dismiss cookie-consent dialogs (block the list DOM otherwise)
+            for (const label of ["Accept all", "Agree", "I agree", "Accept", "Alle akzeptieren", "我同意", "全部接受"]) {
+                const btn = page.locator(`button:has-text("${label}")`).first();
+                if (await btn.isVisible({ timeout: 1000 }).catch(() => false)) {
+                    await btn.click().catch(() => {});
+                    await page.waitForTimeout(2000);
+                    break;
+                }
+            }
+            log.info(`  🌐 discover URL after consent: ${page.url()}`);
             await page.waitForSelector('a[href*="/notebook/"]', { timeout: 30000 });
             let stable = 0, lastCount = 0, lastHeight = 0;
             for (let i = 0; i < 60 && stable < 3; i++) {
