@@ -6921,6 +6921,21 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
     }
 
     #[tokio::test]
+    async fn studio_task_falls_back_to_the_knowledge_base_group() {
+        let (dir, state) = paper_state();
+        let fail_url = spawn_mock_json_server_sequence(vec![("500 Err", "{}".into())]).await;
+        install_mock_ccswitch(&dir, &fail_url);
+        let mut req = research_request("studio-group-task");
+        req.studio = true;
+        req.artifact_kind = Some("report".into());
+        req.group_id = Some("notebooklm:nb-9".into());
+        let result = crate::research_history::run_turn(&state, &mut req, &|_| {}).await;
+        assert!(result.is_err());
+        let tasks = state.open_store().unwrap().studio_tasks(None).unwrap();
+        assert_eq!(tasks[0].notebook_id, "notebooklm:nb-9");
+    }
+
+    #[tokio::test]
     async fn research_agent_continues_an_answer_cut_by_the_output_cap() {
         use crate::research::ResearchMode;
         let (dir, state) = paper_state();

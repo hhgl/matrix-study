@@ -875,7 +875,11 @@ pub(crate) async fn run_turn(
                     .unwrap_or_default(),
                 question: request.question.clone(),
                 source_ids: request.source_ids.clone(),
-                notebook_id: request.notebook_id.clone().unwrap_or_default(),
+                notebook_id: request
+                    .notebook_id
+                    .clone()
+                    .or_else(|| request.group_id.clone())
+                    .unwrap_or_default(),
                 status: STATUS_RUNNING.into(),
                 error: String::new(),
                 created_at: now,

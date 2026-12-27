@@ -1598,6 +1598,63 @@ describe("ResearchAssistant Studio artifacts", () => {
     w.unmount();
   });
 
+  it("shows only the open knowledge base's Studio artifacts, notes and tasks", async () => {
+    loadNotebooksMock.mockResolvedValue([
+      { id: "g1", title: "库一", sources: ["paper-demo"], notes: [{ id: "n1", title: "笔记一", text: "甲" }] },
+      { id: "g2", title: "库二", sources: ["paper-two"], notes: [{ id: "n2", title: "笔记二", text: "乙" }] },
+    ]);
+    const artifact = (id: string, notebookId: string, title: string) => ({
+      id, notebookId, kind: "report", title, content: "## 正文", sourceIds: ["paper-demo"], createdAt: 1,
+    });
+    listArtifactsMock.mockResolvedValue([artifact("art-g1", "g1", "库一产出"), artifact("art-g2", "g2", "库二产出")]);
+    const task = (id: string, notebookId: string, kind: string) => ({
+      id, kind, mode: "closeReading", question: "生成", sourceIds: [], notebookId,
+      status: "failed", error: "x", createdAt: 1, updatedAt: 2,
+    });
+    listTasksMock.mockResolvedValue([task("t-g1", "g1", "report"), task("t-g2", "g2", "quiz")]);
+    const w = mountAssistant([
+      { id: "g1", name: "库一", paperIds: ["paper-demo"] },
+      { id: "g2", name: "库二", paperIds: ["paper-two"] },
+    ]);
+    await flushPromises();
+    expect(listArtifactsMock).toHaveBeenCalledWith("g1");
+    expect(w.get('[data-role="studio-artifacts"]').text()).toContain("库一产出");
+    expect(w.text()).not.toContain("库二产出");
+    expect(w.get('[data-role="studio-note"]').text()).toContain("笔记一");
+    expect(w.text()).not.toContain("笔记二");
+    expect(w.findAll('[data-role="studio-task"]').length).toBe(1);
+    expect(w.get('[data-role="studio-task"]').text()).toContain("报告");
+    expect(w.get('[data-role="studio-tasks"]').text()).not.toContain("测验");
+
+    const assistant = w.vm as unknown as { setSources: (ids: string[], topic?: string) => void };
+    assistant.setSources(["paper-two"], "g2");
+    await flushPromises();
+    expect(listArtifactsMock).toHaveBeenLastCalledWith("g2");
+    expect(w.get('[data-role="studio-artifacts"]').text()).toContain("库二产出");
+    expect(w.text()).not.toContain("库一产出");
+    expect(w.get('[data-role="studio-note"]').text()).toContain("笔记二");
+    expect(w.findAll('[data-role="studio-task"]').length).toBe(1);
+    expect(w.get('[data-role="studio-task"]').text()).toContain("测验");
+    w.unmount();
+  });
+
+  it("scopes Studio content to a standalone NotebookLM notebook", async () => {
+    listArtifactsMock.mockResolvedValue([
+      { id: "art-local", notebookId: "g1", kind: "report", title: "本地产出", content: "a", sourceIds: [], createdAt: 1 },
+      { id: "art-remote", notebookId: "notebooklm:nb-9", kind: "report", title: "远端产出", content: "b", sourceIds: [], createdAt: 2 },
+    ]);
+    const w = mountAssistant([{ id: "g1", name: "库一", paperIds: ["paper-demo"] }]);
+    await flushPromises();
+    expect(w.text()).toContain("本地产出");
+    const assistant = w.vm as unknown as { openNotebookLmNotebook: (id: string, title?: string) => Promise<void> };
+    await assistant.openNotebookLmNotebook("nb-9", "波束空间论文");
+    await flushPromises();
+    expect(listArtifactsMock).toHaveBeenLastCalledWith("notebooklm:nb-9");
+    expect(w.get('[data-role="studio-artifacts"]').text()).toContain("远端产出");
+    expect(w.text()).not.toContain("本地产出");
+    w.unmount();
+  });
+
   it("groups memories by active/paused/invalidated with counts", async () => {
     loadHistoryMock.mockResolvedValue([]);
     listMindsMock.mockResolvedValue([

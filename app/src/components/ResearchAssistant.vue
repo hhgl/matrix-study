@@ -193,6 +193,10 @@ let unlistenProgress: (() => void) | undefined;
 const activeGroupId = ref("");
 const activeGroup = computed(() => props.paperGroups?.find(({ id }) => id === activeGroupId.value));
 const remoteMode = computed(() => activeGroupId.value.startsWith("notebooklm:"));
+/// Knowledge-base scope for Studio: a paper library by its id, or a remote
+/// NotebookLM notebook by its `notebooklm:<id>` key. Falls back to the local
+/// notebook id when no group is open.
+const studioScope = computed(() => activeGroupId.value || notebookId.value || "");
 watch([remoteNotebook, activeGroupId], ([id, groupId]) => {
   if (!groupId.startsWith("notebooklm:")) {
     remoteSourceItems.value = [];
@@ -569,7 +573,7 @@ async function loadNotebooks() {
 }
 async function loadArtifacts() {
   try {
-    artifacts.value = await listStudioArtifacts();
+    artifacts.value = await listStudioArtifacts(studioScope.value || undefined);
   } catch {
     // Studio artifacts are best-effort; generation errors are reported.
   }
@@ -997,7 +1001,18 @@ const availablePrompts = computed(() => {
 
 const studioCards = STUDIO_CARDS;
 
+const visibleArtifacts = computed(() => {
+  const scope = studioScope.value;
+  return scope ? artifacts.value.filter(artifact => artifact.notebookId === scope) : artifacts.value;
+});
+
+const visibleStudioTasks = computed(() => {
+  const scope = studioScope.value;
+  return scope ? studioTasks.value.filter(task => task.notebookId === scope) : studioTasks.value;
+});
+
 const studioNotes = computed(() => notebooks.value
+  .filter(notebook => !studioScope.value || notebook.id === studioScope.value)
   .flatMap(notebook => notebook.notes.map(note => ({ notebook, note })))
   .slice(-8)
   .reverse());
@@ -1110,6 +1125,15 @@ function cancelRename(): void {
   renamingId.value = null;
   renameValue.value = "";
 }
+
+// Studio follows the open knowledge base: reload when the library/notebook
+// changes, and drop any reader opened for the previous library.
+watch(studioScope, () => {
+  closeReader();
+  openArtifactMenu.value = null;
+  cancelRename();
+  void loadArtifacts();
+});
 
 async function commitRename(id: string): Promise<void> {
   const title = renameValue.value.trim();
@@ -1666,8 +1690,8 @@ function sendSuggestion(questionText: string) {
         @close="closeReader" @open-topic="openReaderTopic" @delete="removeReaderArtifact"
         @toggle-fullscreen="toggleReaderFullscreen" @revise="reviseReaderArtifact" />
       <template v-else>
-      <div v-if="studioPanelOpen && studioTasks.length" class="studio-tasks" data-role="studio-tasks">
-        <p v-for="task in studioTasks" :key="task.id" class="studio-task" data-role="studio-task">
+      <div v-if="studioPanelOpen && visibleStudioTasks.length" class="studio-tasks" data-role="studio-tasks">
+        <p v-for="task in visibleStudioTasks" :key="task.id" class="studio-task" data-role="studio-task">
           <span class="studio-task-label">{{ STUDIO_TASK_STATUS_LABELS[task.status] ?? task.status }}：{{ KIND_LABELS[task.kind as StudioArtifactKind] ?? task.kind }}</span>
           <span class="studio-task-actions">
             <button type="button" data-role="studio-task-retry" :disabled="busy" @click="retryStudioTask(task)">重试</button>
@@ -1678,7 +1702,7 @@ function sendSuggestion(questionText: string) {
       <button type="button" class="panel-head" :aria-expanded="studioPanelOpen"
         data-role="studio-collapse" @click="toggleStudioPanel">
         <span class="panel-title">Studio</span>
-        <span v-if="!studioPanelOpen" class="panel-hint">{{ artifacts.length + studioNotes.length }} 项</span>
+        <span v-if="!studioPanelOpen" class="panel-hint">{{ visibleArtifacts.length + studioNotes.length }} 项</span>
         <span class="fold-chevron" :class="{ open: studioPanelOpen }" aria-hidden="true">▾</span>
       </button>
       <template v-if="studioPanelOpen">
@@ -1693,7 +1717,7 @@ function sendSuggestion(questionText: string) {
       </div>
       <p class="panel-title">产出物</p>
       <ul class="studio-notes" data-role="studio-artifacts">
-        <li v-for="artifact in artifacts" :key="artifact.id" data-role="studio-artifact"
+        <li v-for="artifact in visibleArtifacts" :key="artifact.id" data-role="studio-artifact"
           :data-kind="artifact.kind">
           <form v-if="renamingId === artifact.id" class="artifact-rename" data-role="artifact-rename"
             @submit.prevent="commitRename(artifact.id)" @click.stop>
@@ -1735,7 +1759,7 @@ function sendSuggestion(questionText: string) {
           </div>
         </li>
       </ul>
-      <p v-if="!artifacts.length" class="scope">还没有产出物。点击上面的卡片生成。</p>
+      <p v-if="!visibleArtifacts.length" class="scope">还没有产出物。点击上面的卡片生成。</p>
       <p class="panel-title">已保存的笔记</p>
       <ul class="studio-notes" data-role="studio-notes">
         <li v-for="{ notebook, note } in studioNotes" :key="note.id" data-role="studio-note">
