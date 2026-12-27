@@ -717,11 +717,14 @@ async function openNotebookLmNotebook(id: string, title?: string) {
   sourceIds.value = [];
   associateNotebook(id);
   if (title) lastRemoteTitle.value = title;
-  // Jumped from the library listing: engine is decided by the binding alone.
-  engineOverride.value = null;
   bindPanelOpen.value = false;
   if (!listed.value && !listing.value) void refreshNotebooks();
-  void nextTick(() => composer.value?.focus());
+  // Jumped from the library listing: engine is decided by the binding alone.
+  // Runs after the pending watcher flush so a stale switchTo() cannot flip it.
+  void nextTick(() => {
+    engineOverride.value = null;
+    void composer.value?.focus();
+  });
 }
 
 const lastRemoteTitle = ref("");
