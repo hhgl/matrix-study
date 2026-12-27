@@ -11,7 +11,7 @@ import {
 } from "../api";
 import { pasteImagesInto } from "../lib/imagePaste";
 import { blobToBase64 } from "../lib/diary";
-import { renderMarkdown, stripCitationMarkers } from "../lib/renderMarkdown";
+import { renderMarkdown, renderMathText, stripCitationMarkers } from "../lib/renderMarkdown";
 import { buildDeckOutlinePrompt, buildDeckPrompt, buildFlashcardsPrompt, buildMindmapPrompt, buildQuizPrompt, buildReportPrompt, DEFAULT_REPORT_TEMPLATE, deriveArtifactTitle, isCompleteHtmlDocument, KIND_ICONS, KIND_LABELS, looksLikeHtmlDocument, STUDIO_CARDS, type DeckFormat, type ReportFormat } from "../lib/studio";
 import DeckDialog from "./DeckDialog.vue";
 import DeckOutlineDialog from "./DeckOutlineDialog.vue";
@@ -1537,7 +1537,7 @@ function sendSuggestion(questionText: string) {
         </div>
         <template v-for="(turn, index) in active?.turns" :key="turn.id">
           <article :ref="el => { if (el && index === active!.turns.length - 1) lastTurn = el as HTMLElement; }">
-            <p class="question">{{ turn.question }}</p>
+            <p class="question" v-html="renderMathText(turn.question)" />
             <div v-if="turn.images?.length" class="turn-images" data-role="turn-images">
               <img v-for="(img, i) in turn.images" :key="i" :src="img.assetUrl ?? ''" :alt="`提问截图 ${i + 1}`" />
             </div>
@@ -1593,7 +1593,7 @@ function sendSuggestion(questionText: string) {
             <div v-if="turn.suggestedQuestions?.length" class="suggestions" data-role="suggestions">
               <button v-for="q in turn.suggestedQuestions" :key="q" type="button" data-role="suggestion"
                 @click="sendSuggestion(q)">
-                <span class="q">{{ q }}</span>
+                <span class="q" v-html="renderMathText(q)" />
                 <span class="enter" aria-hidden="true">↵</span>
               </button>
             </div>

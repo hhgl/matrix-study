@@ -3,7 +3,7 @@
 // limitations / glossary. The backend caches it, so opening the tab twice
 // costs one model call at most.
 import type { PaperCard, PaperSummary } from "../api";
-import { renderMarkdown } from "../lib/renderMarkdown";
+import { renderMarkdown, renderMathText } from "../lib/renderMarkdown";
 
 const props = withDefaults(
   defineProps<{
@@ -53,34 +53,34 @@ const cardHtml = () => (props.card?.markdown ? renderMarkdown(props.card.markdow
     <template v-if="summary && !loading">
       <section class="block" data-role="insights-tldr">
         <h3>一句话</h3>
-        <p>{{ summary.tldr || "原文未说明" }}</p>
+        <p v-html="renderMathText(summary.tldr || '原文未说明')" />
       </section>
       <section class="block" data-role="insights-problem">
         <h3>要解决的问题</h3>
-        <p>{{ summary.problem || "原文未说明" }}</p>
+        <p v-html="renderMathText(summary.problem || '原文未说明')" />
       </section>
       <section class="block" data-role="insights-method">
         <h3>核心方法</h3>
-        <p>{{ summary.method || "原文未说明" }}</p>
+        <p v-html="renderMathText(summary.method || '原文未说明')" />
       </section>
       <section v-if="summary.results.length" class="block" data-role="insights-results">
         <h3>关键结果</h3>
         <ul>
-          <li v-for="(item, i) in summary.results" :key="i">{{ item }}</li>
+          <li v-for="(item, i) in summary.results" :key="i" v-html="renderMathText(item)" />
         </ul>
       </section>
       <section v-if="summary.limitations.length" class="block" data-role="insights-limits">
         <h3>局限与未验证之处</h3>
         <ul>
-          <li v-for="(item, i) in summary.limitations" :key="i">{{ item }}</li>
+          <li v-for="(item, i) in summary.limitations" :key="i" v-html="renderMathText(item)" />
         </ul>
       </section>
       <section v-if="summary.terms.length" class="block" data-role="insights-terms">
         <h3>术语表</h3>
         <table>
           <tr v-for="(term, i) in summary.terms" :key="i">
-            <td class="term">{{ term.term }}</td>
-            <td>{{ term.meaning }}</td>
+            <td class="term" v-html="renderMathText(term.term)" />
+            <td v-html="renderMathText(term.meaning)" />
           </tr>
         </table>
       </section>

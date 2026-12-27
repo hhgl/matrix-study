@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { parseQuiz, type QuizQuestion } from "../lib/studio";
-import { renderMarkdown } from "../lib/renderMarkdown";
+import { renderMarkdown, renderMathText } from "../lib/renderMarkdown";
 
 const props = defineProps<{ markdown: string }>();
 
@@ -89,7 +89,7 @@ const correctCount = computed(() => questions.value.filter((q, i) => isCorrect(q
         data-role="quiz-question"
       >
         <p class="quiz-stem">
-          <span class="quiz-num">{{ index + 1 }}</span>{{ question.stem }}
+          <span class="quiz-num">{{ index + 1 }}</span><span v-html="renderMathText(question.stem)" />
           <span v-if="question.options.length" class="quiz-type" data-role="quiz-type">
             {{ isMultiple(question) ? "多选题" : "单选题" }}
           </span>
@@ -105,7 +105,7 @@ const correctCount = computed(() => questions.value.filter((q, i) => isCorrect(q
             :disabled="Boolean(submitted[index])"
             @click="choose(question, index, option.label)"
           >
-            <span class="quiz-letter">{{ option.label }}</span>{{ option.text }}
+            <span class="quiz-letter">{{ option.label }}</span><span v-html="renderMathText(option.text)" />
           </button>
         </div>
         <button
@@ -129,9 +129,9 @@ const correctCount = computed(() => questions.value.filter((q, i) => isCorrect(q
         </button>
         <div v-if="answered(index)" class="quiz-answer" data-role="quiz-answer">
           <p v-if="question.answer || question.answerLabel" class="quiz-answer-line">
-            答案：{{ question.answer || question.answerLabel }}
+            答案：<span v-html="renderMathText(question.answer || question.answerLabel)" />
           </p>
-          <p v-if="question.explanation" class="quiz-explanation">{{ question.explanation }}</p>
+          <p v-if="question.explanation" class="quiz-explanation" v-html="renderMathText(question.explanation)" />
           <button type="button" class="quiz-reset" data-action="reset-question" @click="reset(index)">
             重做这题
           </button>

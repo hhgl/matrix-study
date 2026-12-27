@@ -140,4 +140,22 @@ describe("ReadingPanel", () => {
     await stored.find('[data-action="remove-reading"]').trigger("click");
     expect(stored.emitted("remove")).toHaveLength(1);
   });
+
+  it("renders LaTeX in the structure, word meaning, translation and writing", () => {
+    const reading = {
+      ...READING,
+      structure: ["包含 \\(\\alpha\\) 的主干"],
+      words: [{ w: "x", pos: "term", meaning: "参数 \\(\\theta\\)" }],
+      translation: "解得 \\(x\\)",
+      writing: { ...READING.writing, technique: "用 \\(\\otimes\\)" },
+    };
+    const w = mount(ReadingPanel, {
+      props: { sentence: "A sentence.", page: 1, state: { status: "ready", reading, error: "" } },
+    });
+    expect(w.find('[data-role="reading-step"] .katex').exists()).toBe(true);
+    expect(w.find(".meaning .katex").exists()).toBe(true);
+    expect(w.find(".translation .katex").exists()).toBe(true);
+    expect(w.find('[data-role="reading-writing"] .katex').exists()).toBe(true);
+  });
+
 });

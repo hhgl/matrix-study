@@ -4,7 +4,7 @@
 // as Markdown+KaTeX, the symbols it used, and the jumps back to the video.
 import { computed, ref, watch } from "vue";
 import { resolveAsset, type Derivation } from "../api";
-import { renderMarkdown } from "../lib/renderMarkdown";
+import { renderMarkdown, renderMathText } from "../lib/renderMarkdown";
 import { formatClock } from "../lib/formatClock";
 
 const props = defineProps<{ derivation: Derivation }>();
@@ -122,8 +122,8 @@ async function copy(kind: "latex" | "markdown") {
         <img :src="imageUrl" alt="视频截图" />
       </button>
       <div class="head-text">
-        <h3 class="title">{{ derivation.title }}</h3>
-        <p v-if="derivation.summary" class="summary">{{ derivation.summary }}</p>
+        <h3 class="title" v-html="renderMathText(derivation.title)" />
+        <p v-if="derivation.summary" class="summary" v-html="renderMathText(derivation.summary)" />
         <div class="meta">
           <button
             type="button"
@@ -164,7 +164,7 @@ async function copy(kind: "latex" | "markdown") {
         <tr v-for="symbol in derivation.symbols" :key="symbol.name">
           <!-- eslint-disable-next-line vue/no-v-html -->
           <td class="symbol-name" v-html="symbolHtml(symbol.name)" />
-          <td class="symbol-meaning">{{ symbol.meaning }}</td>
+          <td class="symbol-meaning" v-html="renderMathText(symbol.meaning)" />
         </tr>
       </tbody>
     </table>

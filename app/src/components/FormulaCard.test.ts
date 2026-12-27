@@ -107,4 +107,26 @@ describe("FormulaCard", () => {
     const w = mount(FormulaCard, { props: { explanation: sample({ confidence: "low" }) } });
     expect(w.text()).toContain("识别存疑");
   });
+
+  it("renders math in the title, step title, check question and pitfalls", async () => {
+    const w = mount(FormulaCard, {
+      props: {
+        explanation: sample({
+          title: "估计 \\(R\\) 的误差",
+          steps: [{ title: "套用 \\(\\delta\\)", latex: "x", why: "why \\(\\delta\\)" }],
+          pitfalls: ["\\(\\delta\\) 越小越松"],
+          check: { question: "\\(m\\) 翻倍？", answer: "\\(\\sqrt{2}\\) 倍" },
+        }),
+      },
+    });
+    await w.find("[data-action='toggle-steps']").trigger("click");
+    await w.find("[data-action='toggle-pitfalls']").trigger("click");
+    expect(w.find("h3.title .katex").exists()).toBe(true);
+    expect(w.find('[data-role="formula-steps"] .why .katex').exists()).toBe(true);
+    expect(w.find(".pitfalls .katex").exists()).toBe(true);
+    expect(w.find(".check .q .katex").exists()).toBe(true);
+    expect(w.find(".check .a .katex").exists()).toBe(true);
+    expect(w.text()).not.toContain("\\(");
+  });
+
 });

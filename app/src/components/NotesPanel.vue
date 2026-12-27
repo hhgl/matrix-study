@@ -7,6 +7,7 @@ import { useHighlightsStore } from "../stores/highlights";
 import { useCoursesStore } from "../stores/courses";
 import { isHighlightColor, type HighlightColor } from "../lib/highlightColors";
 import HighlightColorPicker from "./HighlightColorPicker.vue";
+import { renderMathText } from "../lib/renderMarkdown";
 
 /** `section` is the clause/section the highlight sits in, so a spec (which has no pages) can still jump. */
 const emit = defineEmits<{ (e: "jump", page: number, section?: string): void }>();
@@ -108,9 +109,9 @@ async function exportMarkdown() {
         <div v-if="h.question" class="qa" data-role="note-qa">
           <p class="qa-q">
             <span class="qa-label">提问</span>
-            <span data-role="note-question">{{ h.question }}</span>
+            <span data-role="note-question" v-html="renderMathText(h.question)" />
           </p>
-          <p v-if="h.answer" class="qa-a" data-role="note-answer">{{ h.answer }}</p>
+          <p v-if="h.answer" class="qa-a" data-role="note-answer" v-html="renderMathText(h.answer)" />
           <p v-else class="qa-missing" data-role="note-answer-missing">回答还没有记在这条高亮上</p>
         </div>
         <div v-if="h.closeReading" class="reading" data-role="highlight-reading">
@@ -119,17 +120,17 @@ async function exportMarkdown() {
           </button>
           <div v-if="readingOpen[h.id]" class="reading-body" data-role="reading-body">
             <ol class="steps">
-              <li v-for="(step, i) in h.closeReading.structure" :key="i">{{ step }}</li>
+              <li v-for="(step, i) in h.closeReading.structure" :key="i" v-html="renderMathText(step)" />
             </ol>
             <p v-for="word in h.closeReading.words" :key="word.w" class="word">
-              <strong>{{ word.w }}</strong><span v-if="word.pos">{{ word.pos }}</span> — {{ word.meaning }}
+              <strong>{{ word.w }}</strong><span v-if="word.pos">{{ word.pos }}</span> — <span v-html="renderMathText(word.meaning)" />
             </p>
-            <p v-if="h.closeReading.translation" class="translation">译文：{{ h.closeReading.translation }}</p>
+            <p v-if="h.closeReading.translation" class="translation">译文：<span v-html="renderMathText(h.closeReading.translation)" /></p>
             <template v-if="h.closeReading.writing">
-              <p v-if="h.closeReading.writing.technique" class="writing">手法：{{ h.closeReading.writing.technique }}</p>
+              <p v-if="h.closeReading.writing.technique" class="writing">手法：<span v-html="renderMathText(h.closeReading.writing.technique)" /></p>
               <p v-if="h.closeReading.writing.pattern" class="writing">句型：<code>{{ h.closeReading.writing.pattern }}</code></p>
-              <p v-if="h.closeReading.writing.rewrite" class="writing rewrite">{{ h.closeReading.writing.rewrite }}</p>
-              <p v-if="h.closeReading.writing.tip" class="writing">何时用：{{ h.closeReading.writing.tip }}</p>
+              <p v-if="h.closeReading.writing.rewrite" class="writing rewrite" v-html="renderMathText(h.closeReading.writing.rewrite)" />
+              <p v-if="h.closeReading.writing.tip" class="writing">何时用：<span v-html="renderMathText(h.closeReading.writing.tip)" /></p>
             </template>
           </div>
         </div>

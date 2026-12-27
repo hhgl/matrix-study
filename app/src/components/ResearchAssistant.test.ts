@@ -1859,4 +1859,21 @@ describe("ResearchAssistant Studio artifacts", () => {
     w.unmount();
   });
 
+
+  it("renders LaTeX in the question bubble and the suggested-question chips", async () => {
+    const conv = structuredClone(CONVERSATION);
+    conv.turns[0].question = "S6 注意力 \\(\\alpha_{ij}\\) 怎么算？";
+    conv.turns[0].suggestedQuestions = ["\\(\\alpha_{ij}\\) 与 \\(\\otimes\\) 的关系？"];
+    loadHistoryMock.mockResolvedValue([conv]);
+    const w = mountAssistant();
+    await flushPromises();
+    const question = w.get("p.question");
+    expect(question.find(".katex").exists()).toBe(true);
+    expect(question.text()).not.toContain("\\(");
+    const chip = w.get('[data-role="suggestion"]');
+    expect(chip.find(".katex").exists()).toBe(true);
+    expect(chip.text()).not.toContain("\\(");
+    w.unmount();
+  });
+
 });

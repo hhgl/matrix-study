@@ -99,4 +99,20 @@ describe("PaperInsightsPanel", () => {
     await empty.find('[data-action="generate-card"]').trigger("click");
     expect(empty.emitted("generate-card")).toEqual([[false]]);
   });
+
+  it("renders LaTeX in the overview fields", () => {
+    const w = mountPanel({
+      summary: {
+        ...SUMMARY,
+        tldr: "提出 \\(\\mathcal{O}(n)\\) 方法",
+        results: ["快 \\(\\sqrt{n}\\) 倍"],
+        terms: [{ term: "\\(\\alpha\\)", meaning: "衰减 \\(\\alpha\\)" }],
+      },
+    });
+    expect(w.find('[data-role="insights-tldr"] .katex').exists()).toBe(true);
+    expect(w.find('[data-role="insights-results"] .katex').exists()).toBe(true);
+    expect(w.find('[data-role="insights-terms"] .katex').exists()).toBe(true);
+    expect(w.text()).not.toContain("\\(");
+  });
+
 });

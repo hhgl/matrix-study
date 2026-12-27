@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import type { StudioArtifactKind } from "../api";
-import { hideImageMarkers, renderMarkdown } from "../lib/renderMarkdown";
+import { hideImageMarkers, renderMarkdown, renderMathText } from "../lib/renderMarkdown";
 import { extractHtmlDocument, isCompleteHtmlDocument, KIND_ICONS, KIND_LABELS, looksLikeHtmlDocument } from "../lib/studio";
 import FlashcardView from "./FlashcardView.vue";
 import MindMapView from "./MindMapView.vue";
@@ -124,7 +124,7 @@ function submitRevise(): void {
       <header class="reader-head">
         <div class="reader-head-text">
           <h2><span class="reader-kind-icon" data-role="reader-kind-icon" :title="kindLabel"
-            aria-hidden="true">{{ kindIcon }}</span>{{ title }}</h2>
+            aria-hidden="true">{{ kindIcon }}</span><span v-html="renderMathText(title)" /></h2>
           <p v-if="meta" class="reader-meta">{{ meta }}</p>
         </div>
         <div class="reader-head-actions">
@@ -166,9 +166,8 @@ function submitRevise(): void {
         </div>
         <aside v-if="outline.length >= 3" class="reader-toc" data-role="reader-toc" aria-label="目录">
           <p class="toc-title">目录</p>
-          <button v-for="item in outline" :key="item.index" type="button" @click="scrollTo(item)">
-            {{ item.text }}
-          </button>
+          <button v-for="item in outline" :key="item.index" type="button" @click="scrollTo(item)"
+            v-html="renderMathText(item.text)" />
         </aside>
       </div>
     </section>

@@ -7,6 +7,7 @@
 import { computed, reactive, ref, watch } from "vue";
 import type { HighlightColor } from "../lib/highlightColors";
 import HighlightColorPicker from "./HighlightColorPicker.vue";
+import { renderMathText } from "../lib/renderMarkdown";
 
 const props = withDefaults(
   defineProps<{
@@ -143,7 +144,7 @@ async function copy() {
       <button type="button" class="fold-head" data-action="toggle-original" @mousedown.prevent @click="toggle('original')">
         <span class="chev">▸</span><span class="name">原文</span><span class="hint">{{ preview(text) }}</span>
       </button>
-      <p v-if="open.original" class="body original" data-role="original-text">{{ text }}</p>
+      <p v-if="open.original" class="body original" data-role="original-text" v-html="renderMathText(text)" />
     </section>
 
     <section class="fold" :class="{ open: open.translation }" data-role="fold-translation">
@@ -156,7 +157,7 @@ async function copy() {
         <p v-else-if="status === 'error'" class="state error" data-role="annotation-error">
           {{ translation || "标注失败" }}
         </p>
-        <p v-else class="translation" data-role="annotation-translation">{{ translation }}</p>
+        <p v-else class="translation" data-role="annotation-translation" v-html="renderMathText(translation)" />
       </div>
     </section>
 
@@ -171,7 +172,7 @@ async function copy() {
           {{ explanation || translation || "标注失败" }}
         </p>
         <template v-else>
-          <p v-if="explanation" class="explanation" data-role="annotation-explanation">{{ explanation }}</p>
+          <p v-if="explanation" class="explanation" data-role="annotation-explanation" v-html="renderMathText(explanation)" />
           <button type="button" class="copy" data-action="copy-annotation" @mousedown.prevent @click="copy">
             {{ copied ? "已复制" : "复制译文与解释" }}
           </button>
@@ -184,9 +185,9 @@ async function copy() {
         <span class="chev">▸</span><span class="name">提问</span><span class="hint">{{ preview(question) }}</span>
       </button>
       <div v-if="open.qa" class="body">
-        <p class="qa-question" data-role="annotation-question">{{ question }}</p>
+        <p class="qa-question" data-role="annotation-question" v-html="renderMathText(question)" />
         <p v-if="answering" class="state" data-role="annotation-answering">AI 正在回答…</p>
-        <p v-if="answer" class="qa-answer" data-role="annotation-answer">{{ answer }}</p>
+        <p v-if="answer" class="qa-answer" data-role="annotation-answer" v-html="renderMathText(answer)" />
         <p v-else-if="!answering" class="state" data-role="annotation-no-answer">回答还没有记在这条批注上</p>
       </div>
     </section>

@@ -4,6 +4,7 @@
 import { computed } from "vue";
 import type { CloseReading } from "../api";
 import { markTerms } from "../lib/sentence";
+import { renderMathText } from "../lib/renderMarkdown";
 import SpeakButton from "./SpeakButton.vue";
 
 /** 精读 of the passage the reader picked, owned by the parent. */
@@ -97,7 +98,7 @@ const isTerm = (pos: string) => pos.trim().toLowerCase() === "term";
               class="step"
               :style="{ paddingLeft: `${i * 14 + 30}px` }"
               data-role="reading-step"
-            ><span class="n">{{ i + 1 }}</span>{{ step }}</li>
+            ><span class="n">{{ i + 1 }}</span><span v-html="renderMathText(step)" /></li>
           </ol>
           <p v-else class="state">模型没有给出结构拆解。</p>
         </section>
@@ -110,7 +111,7 @@ const isTerm = (pos: string) => pos.trim().toLowerCase() === "term";
               <SpeakButton :text="word.w" />
               <span v-if="word.phonetic" class="phonetic" data-role="reading-phonetic">{{ word.phonetic }}</span>
               <span v-if="word.pos" class="pos" :class="{ term: isTerm(word.pos) }">{{ isTerm(word.pos) ? "术语" : word.pos }}</span>
-              <span class="meaning">{{ word.meaning }}</span>
+              <span class="meaning" v-html="renderMathText(word.meaning)" />
             </li>
           </ul>
           <p v-else class="state">这句话没有需要单独解释的术语或难词。</p>
@@ -118,16 +119,16 @@ const isTerm = (pos: string) => pos.trim().toLowerCase() === "term";
 
         <section class="block" data-role="reading-translation">
           <h3>译文</h3>
-          <p class="translation">{{ reading.translation }}</p>
+          <p class="translation" v-html="renderMathText(reading.translation)" />
         </section>
 
         <section class="block" data-role="reading-writing">
           <h3>写法学习<span class="hint">学会这样写</span></h3>
           <dl class="writing">
-            <template v-if="reading.writing.technique"><dt>手法</dt><dd>{{ reading.writing.technique }}</dd></template>
+            <template v-if="reading.writing.technique"><dt>手法</dt><dd v-html="renderMathText(reading.writing.technique)" /></template>
             <template v-if="reading.writing.pattern"><dt>句型</dt><dd><code>{{ reading.writing.pattern }}</code></dd></template>
-            <template v-if="reading.writing.rewrite"><dt>仿写</dt><dd>{{ reading.writing.rewrite }}</dd></template>
-            <template v-if="reading.writing.tip"><dt>何时用</dt><dd>{{ reading.writing.tip }}</dd></template>
+            <template v-if="reading.writing.rewrite"><dt>仿写</dt><dd v-html="renderMathText(reading.writing.rewrite)" /></template>
+            <template v-if="reading.writing.tip"><dt>何时用</dt><dd v-html="renderMathText(reading.writing.tip)" /></template>
           </dl>
         </section>
       </template>

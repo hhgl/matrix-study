@@ -190,4 +190,25 @@ describe("MarginNote", () => {
     await w.find('[data-action="pin-note"]').trigger("click");
     expect(w.emitted("unpin")).toBeTruthy();
   });
+
+  it("renders math in the passage, translation, explanation and Q&A", async () => {
+    const w = mount(MarginNote, {
+      props: {
+        status: "ready",
+        translation: "梯度 \\(\\nabla f\\)",
+        explanation: "其中 \\(\\theta\\) 是参数",
+        text: "原式 $x^2$",
+        question: "\\(\\alpha\\) 是什么",
+        answer: "缩放因子 \\(\\alpha_{ij}\\)",
+      },
+    });
+    await open(w, "original");
+    await open(w, "understanding");
+    expect(w.find('[data-role="annotation-translation"] .katex').exists()).toBe(true);
+    expect(w.find('[data-role="annotation-explanation"] .katex').exists()).toBe(true);
+    expect(w.find('[data-role="original-text"] .katex').exists()).toBe(true);
+    expect(w.find('[data-role="annotation-question"] .katex').exists()).toBe(true);
+    expect(w.find('[data-role="annotation-answer"] .katex').exists()).toBe(true);
+  });
+
 });

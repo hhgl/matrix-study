@@ -93,4 +93,22 @@ describe("DerivationCard", () => {
     expect(text).toContain("P \\le");
     expect(text).toContain("| 符号 | 含义 |");
   });
+
+  it("renders math in the title, summary and symbol meanings", async () => {
+    const wrapper = mount(DerivationCard, {
+      props: {
+        derivation: sample({
+          title: "对 \\(P\\) 的界",
+          summary: "最终 \\(\\sigma^2\\)",
+          symbols: [{ name: "\\mu", meaning: "期望 \\(E[X]\\)" }],
+        }),
+      },
+    });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find("h3.title .katex").exists()).toBe(true);
+    expect(wrapper.find("p.summary .katex").exists()).toBe(true);
+    expect(wrapper.find(".symbol-meaning .katex").exists()).toBe(true);
+    expect(wrapper.text()).not.toContain("\\(");
+  });
+
 });

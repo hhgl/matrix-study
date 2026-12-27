@@ -4,7 +4,7 @@
 // 前置知识 / 易错点·自测 — with a depth switch (直觉 / 本科 / 严格).
 import { computed, reactive, ref, watch } from "vue";
 import { resolveAsset, type FormulaExplanation, type FormulaLevel } from "../api";
-import { renderMarkdown } from "../lib/renderMarkdown";
+import { renderMarkdown, renderMathText } from "../lib/renderMarkdown";
 
 const props = defineProps<{ explanation: FormulaExplanation }>();
 const emit = defineEmits<{
@@ -124,7 +124,7 @@ async function copy(kind: "latex" | "markdown") {
   <article class="formula-card" data-role="formula-card">
     <header class="head">
       <div class="title-block">
-        <h3 class="title">{{ explanation.title }}</h3>
+        <h3 class="title" v-html="renderMathText(explanation.title)" />
         <span class="meta">
           p.{{ explanation.pdfPage }}
           <span class="badge" :class="'conf-' + explanation.confidence">{{ confidenceLabel }}</span>
@@ -198,11 +198,11 @@ async function copy(kind: "latex" | "markdown") {
       <ol v-if="open.steps && explanation.steps.length" class="steps" data-role="formula-steps">
         <li v-for="(s, i) in explanation.steps" :key="i">
           <div class="step-head">
-            <span class="step-title">{{ i + 1 }}. {{ s.title }}</span>
+            <span class="step-title"><template>{{ i + 1 }}. </template><span v-html="renderMathText(s.title)" /></span>
             <button type="button" class="ask" data-action="ask-step" @click="askStep(s)">追问这一步</button>
           </div>
           <div class="latex" v-html="mathHtml(s.latex)" />
-          <p class="why">{{ s.why }}</p>
+          <p class="why" v-html="renderMathText(s.why)" />
         </li>
       </ol>
       <p v-else-if="open.steps" class="body dim">直觉版只讲"在做什么"。切到「本科」或「严格」可看到带理由的逐步推导。</p>
@@ -215,8 +215,8 @@ async function copy(kind: "latex" | "markdown") {
       </button>
       <ul v-if="open.prerequisites" class="prereq" data-role="formula-prerequisites">
         <li v-for="p in explanation.prerequisites" :key="p.concept">
-          <strong>{{ p.concept }}</strong>：{{ p.oneLiner }}
-          <span class="dim">（这里用到：{{ p.whyHere }}）</span>
+          <strong v-html="renderMathText(p.concept)" />：<span v-html="renderMathText(p.oneLiner)" />
+          <span class="dim">（这里用到：<span v-html="renderMathText(p.whyHere)" />）</span>
         </li>
       </ul>
     </section>
@@ -228,13 +228,13 @@ async function copy(kind: "latex" | "markdown") {
       </button>
       <div v-if="open.pitfalls" class="body" data-role="formula-pitfalls">
         <ul class="pitfalls">
-          <li v-for="(p, i) in explanation.pitfalls" :key="i">{{ p }}</li>
+          <li v-for="(p, i) in explanation.pitfalls" :key="i" v-html="renderMathText(p)" />
         </ul>
         <div v-if="explanation.check.question" class="check">
-          <p class="q">{{ explanation.check.question }}</p>
+          <p class="q" v-html="renderMathText(explanation.check.question)" />
           <details>
             <summary data-action="show-answer">查看答案</summary>
-            <p class="a">{{ explanation.check.answer }}</p>
+            <p class="a" v-html="renderMathText(explanation.check.answer)" />
           </details>
         </div>
       </div>
