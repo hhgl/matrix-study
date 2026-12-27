@@ -696,7 +696,27 @@ async function autoBindTopic(topicId?: string | null) {
   if (remoteNotebook.value && !bindingValid.value && sourceIds.value.length) bindPanelOpen.value = true;
 }
 
-defineExpose({ setSources });
+defineExpose({ setSources, openNotebookLmNotebook });
+
+/**
+ * Open the research assistant directly on a NotebookLM notebook chosen from
+ * the topic library's NotebookLM tab — a standalone binding (no local topic
+ * id), one accumulating conversation keyed by the notebook id itself.
+ */
+async function openNotebookLmNotebook(id: string, title?: string) {
+  const ownerThread = history.value.find(conversation =>
+    conversation.groupId === `notebooklm:${id}`);
+  switchTo(ownerThread);
+  notebookId.value = null;
+  restoreBinding();
+  activeGroupId.value = "";
+  sourceIds.value = [];
+  associateNotebook(id);
+  if (title) lastRemoteTitle.value = title;
+  if (!listed.value && !listing.value) void refreshNotebooks();
+}
+
+const lastRemoteTitle = ref("");
 
 async function editNote(conversation: ResearchConversation, turn: ResearchTurn) {
   noteDraft.value = undefined;

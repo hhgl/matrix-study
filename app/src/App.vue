@@ -237,6 +237,12 @@ function openResearchTopic(_notebookId: string) {
   mainView.value = "topics";
 }
 
+/** NotebookLM tab in the topic library: jump straight into the research assistant bound to that notebook. */
+function openNotebookLmNotebook(id: string, title: string) {
+  mainView.value = "research";
+  void researchRef.value?.openNotebookLmNotebook(id, title);
+}
+
 function onNotebookQueued(notebook: PaperNotebook, paperIds: string[]) {
   selectedNotebookId.value = notebook.id;
   notebookUpdate.value = notebook;
@@ -2081,6 +2087,7 @@ async function reloadLlm() {
       @close="closePapers"
       @open-source="openNotebookSource"
       @research="openResearch"
+      @remote-notebook="openNotebookLmNotebook"
     />
     <ResearchAssistant
       v-show="onResearch"

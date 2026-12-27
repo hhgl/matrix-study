@@ -3,6 +3,12 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { invoke } from "@tauri-apps/api/core";
 import { deletePaperNotebook, loadPaperNotebooks, queueNotebookPapers, type Course, type PaperNotebook as Notebook } from "../api";
 
+/** NotebookLM remote notebook as listed by the MCP library (id + title). */
+interface RemoteNotebook {
+  id: string;
+  title: string;
+}
+
 const props = defineProps<{
   courses: Course[];
   currentSource?: string;
@@ -20,6 +26,7 @@ const emit = defineEmits<{
   "retry-import": [notebookId: string, paperIds: string[]];
   research: [sourceIds: string[], notebookId: string, question?: string];
   "open-source": [id: string, page?: number, section?: string];
+  "remote-notebook": [id: string, title: string];
 }>();
 
 const notebooks = ref<Notebook[]>([]);
@@ -37,6 +44,12 @@ const queuingLinks = ref(false);
 const linkError = ref("");
 const libraryQuery = ref("");
 const libraryView = ref<"grid" | "list">("grid");
+/** Landing tab: local topic library vs the NotebookLM account listing. */
+const landingTab = ref<"topics" | "notebooklm">("topics");
+const remoteNotebooks = ref<RemoteNotebook[]>([]);
+const remoteLoading = ref(false);
+const remoteError = ref("");
+const remoteListed = ref(false);
 const menuOpenId = ref("");
 const renamingId = ref("");
 const renameDraft = ref("");
@@ -90,6 +103,36 @@ const visibleNotebooks = computed(() => {
   return notebooks.value.filter(({ title, question }) =>
     `${title} ${question}`.toLowerCase().includes(query));
 });
+
+const visibleRemoteNotebooks = computed(() => {
+  const query = libraryQuery.value.trim().toLowerCase();
+  if (!query) return remoteNotebooks.value;
+  return remoteNotebooks.value.filter(({ title }) => title.toLowerCase().includes(query));
+});
+
+/** Load the NotebookLM account listing (MCP local library). Silent on failure. */
+async function loadRemoteNotebooks() {
+  if (remoteLoading.value || remoteListed.value) return;
+  remoteLoading.value = true;
+  remoteError.value = "";
+  try {
+    remoteNotebooks.value = await invoke<RemoteNotebook[]>("list_notebooklm_notebooks");
+    remoteListed.value = true;
+  } catch (cause) {
+    remoteError.value = String(cause);
+  } finally {
+    remoteLoading.value = false;
+  }
+}
+
+watch(landingTab, (tab) => {
+  if (tab === "notebooklm") void loadRemoteNotebooks();
+});
+
+/** Emit the notebook choice upward so App.vue can open the research assistant bound to it. */
+function openRemoteNotebook(item: RemoteNotebook) {
+  emit("remote-notebook", item.id, item.title);
+}
 
 function emojiFor(notebook: Notebook) {
   if (notebook.emoji) return notebook.emoji;
@@ -309,8 +352,14 @@ function exportMarkdown() {
 <template>
   <main class="topic-library-page" aria-labelledby="notebook-title">
     <header class="workspace-bar">
-      <h2 id="notebook-title">我的专题<span v-if="loaded" class="count">{{ notebooks.length }}</span></h2>
-      <form v-if="!active" class="controls" @submit.prevent="create">
+      <nav v-if="!active" class="landing-tabs" role="tablist" aria-label="专题库视图">
+        <button type="button" role="tab" :aria-selected="landingTab === 'topics'"
+          @click="landingTab = 'topics'">我的专题<span v-if="loaded" class="count">{{ notebooks.length }}</span></button>
+        <button type="button" role="tab" :aria-selected="landingTab === 'notebooklm'"
+          @click="landingTab = 'notebooklm'">NotebookLM<span v-if="remoteListed" class="count">{{ remoteNotebooks.length }}</span></button>
+      </nav>
+      <h2 v-else id="notebook-title">我的专题<span v-if="loaded" class="count">{{ notebooks.length }}</span></h2>
+      <form v-if="!active && landingTab === 'topics'" class="controls" @submit.prevent="create">
         <input v-model="newTitle" aria-label="新专题名称" placeholder="新专题名称" required />
         <button :disabled="!loaded || saving || queuingLinks">＋ 新建专题</button>
       </form>
@@ -318,7 +367,36 @@ function exportMarkdown() {
     </header>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
 
-    <section v-if="!active" class="library-landing" aria-label="我的专题">
+    <!-- NotebookLM tab: the remote account listing, mirrored grid. -->
+    <section v-if="!active && landingTab === 'notebooklm'" class="library-landing" aria-label="NotebookLM 笔记本">
+      <div class="library-toolbar">
+        <input v-model="libraryQuery" type="search" aria-label="搜索 NotebookLM 笔记本" placeholder="搜索笔记本" />
+        <button type="button" :disabled="remoteLoading" @click="remoteListed = false; void loadRemoteNotebooks()">
+          {{ remoteLoading ? "刷新中…" : "刷新列表" }}
+        </button>
+      </div>
+      <p v-if="remoteError" class="error-inline" role="alert">{{ remoteError }}</p>
+      <p v-else-if="remoteLoading" role="status">正在读取 NotebookLM 笔记本…</p>
+      <div v-else-if="visibleRemoteNotebooks.length" class="library-body grid">
+        <article v-for="item in visibleRemoteNotebooks" :key="item.id" class="notebook-card remote"
+          :data-notebook-id="item.id"
+          @dblclick="openRemoteNotebook(item)">
+          <button type="button" class="card-open" :title="`${item.title}（双击在研究助手中打开）`"
+            @click="openRemoteNotebook(item)">
+            <span class="card-emoji" aria-hidden="true">📓</span>
+            <strong>{{ item.title || item.id }}</strong>
+            <p class="card-meta">NotebookLM · {{ item.id.slice(0, 8) }}</p>
+          </button>
+        </article>
+      </div>
+      <div v-else-if="remoteListed" class="empty">
+        <h3>账号里没有可用的笔记本</h3>
+        <p>登录 NotebookLM 后点击「刷新列表」重新读取。</p>
+      </div>
+      <p v-else role="status">正在加载…</p>
+    </section>
+
+    <section v-if="!active && landingTab === 'topics'" class="library-landing" aria-label="我的专题">
       <div v-if="notebooks.length" class="library-toolbar">
         <input v-model="libraryQuery" type="search" aria-label="搜索专题" placeholder="搜索专题" />
         <div class="view-toggle" role="group" aria-label="视图切换">
@@ -366,7 +444,7 @@ function exportMarkdown() {
       <p v-else role="status">正在读取专题…</p>
     </section>
 
-    <div v-else class="notebook-content">
+    <div v-else-if="active" class="notebook-content">
       <div class="crumb-row">
         <button type="button" class="crumb" @click="backToLibrary">← 返回我的专题</button>
       </div>
@@ -452,6 +530,10 @@ function exportMarkdown() {
 }
 .workspace-bar, .notebook-heading, .source { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .workspace-bar { padding: 14px 24px; border-bottom: 1px solid var(--line); }
+.landing-tabs { display: flex; gap: 6px; }
+.landing-tabs button { border: 1px solid transparent; background: none; padding: 7px 14px; border-radius: 8px; font-weight: 500; }
+.landing-tabs button[aria-selected="true"] { border-color: var(--line); background: var(--bg-hover); }
+.landing-tabs button:hover { border-color: var(--line); }
 h2, h3, h4 { margin: 0; overflow-wrap: anywhere; }
 h2 { font-size: 18px; }
 h3 { font-size: clamp(22px, 3vw, 31px); }
