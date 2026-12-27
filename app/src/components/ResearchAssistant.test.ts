@@ -208,6 +208,47 @@ describe("ResearchAssistant skills", () => {
   });
 
 
+  it("attaches a pasted screenshot to a research question and shows it on the turn", async () => {
+    const w = mountAssistant();
+    await flushPromises();
+    const assistant = w.vm as unknown as { setSources: (ids: string[]) => void };
+    assistant.setSources(["paper-demo"]);
+    await flushPromises();
+    const file = new File(["abc"], "shot.png", { type: "image/png" });
+    await w.get("textarea").trigger("paste", { clipboardData: { files: [file] } });
+    await flushPromises();
+    expect(w.find('[data-role="pending-images"]').exists()).toBe(true);
+    expect(w.find('[data-role="pending-images"] img').attributes("src")).toBe("data:image/png;base64,YWJj");
+    const withImages = structuredClone(CONVERSATION);
+    withImages.turns = [{
+      ...withImages.turns[0],
+      images: [{ mediaType: "image/png", path: "/tmp/shot.png", assetUrl: "asset://localhost/%2Ftmp%2Fshot.png" }],
+    }];
+    askMock.mockResolvedValueOnce(withImages);
+    await w.get("textarea").setValue("看这张截图回答问题");
+    await w.get("form.composer").trigger("submit.prevent");
+    await flushPromises();
+    const sent = askMock.mock.calls[0][0] as ResearchRequest;
+    expect(sent.images).toEqual([{ mediaType: "image/png", dataBase64: btoa("abc") }]);
+    expect(w.find('[data-role="pending-images"]').exists()).toBe(false);
+    const turnImages = w.find('[data-role="turn-images"]');
+    expect(turnImages.exists()).toBe(true);
+    expect(turnImages.find("img").attributes("src")).toBe("asset://localhost/%2Ftmp%2Fshot.png");
+    w.unmount();
+  });
+
+  it("removes a pending screenshot before sending", async () => {
+    const w = mountAssistant();
+    await flushPromises();
+    const file = new File(["abc"], "shot.png", { type: "image/png" });
+    await w.get("textarea").trigger("paste", { clipboardData: { files: [file] } });
+    await flushPromises();
+    await w.get('[data-action="remove-research-image"]').trigger("click");
+    await flushPromises();
+    expect(w.find('[data-role="pending-images"]').exists()).toBe(false);
+    w.unmount();
+  });
+
   it("streams live steps while running and asks the backend to stop on demand", async () => {
     let resolveAsk: ((conversation: ResearchConversation) => void) | undefined;
     askMock.mockImplementation(

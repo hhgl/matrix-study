@@ -1531,6 +1531,8 @@ export type ResearchTurnStatus =
 export interface ResearchTurn extends ResearchAnswer {
   id: string;
   question: string;
+  /** Screenshots attached to the question (persisted on disk). */
+  images?: SessionAttachment[];
   mode?: ResearchMode;
   sourceIds: string[] | null;
   skill?: string | null;
@@ -1568,6 +1570,8 @@ export interface ResearchRequest {
   requestId: string;
   notebookId: string | null;
   question: string;
+  /** Screenshots attached to this question (vision models only). */
+  images?: ChatImage[];
   mode: ResearchMode;
   sourceIds: string[];
   skill?: string | null;

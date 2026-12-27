@@ -1527,6 +1527,43 @@ pub(crate) async fn answer(
     allow_memory_write: bool,
     on_step: Option<&(dyn Fn(&AgentStep) + Send + Sync)>,
 ) -> Result<AgentOutcome, AgentFailure> {
+    answer_with_images(
+        state,
+        question,
+        source_ids,
+        history,
+        mode,
+        notes,
+        memory_blocks,
+        skill,
+        conversation_id,
+        notebook_id,
+        history_summary,
+        allow_memory_write,
+        &[],
+        on_step,
+    )
+    .await
+}
+
+/// Same as [`answer`], with screenshots attached to the current user turn.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn answer_with_images(
+    state: &AppState,
+    question: &str,
+    source_ids: Vec<String>,
+    history: Vec<ResearchMessage>,
+    mode: ResearchMode,
+    notes: Vec<Value>,
+    memory_blocks: Vec<memory::MemoryBlock>,
+    skill: Option<&str>,
+    conversation_id: &str,
+    notebook_id: Option<&str>,
+    history_summary: Option<&str>,
+    allow_memory_write: bool,
+    images: &[crate::llm::Image],
+    on_step: Option<&(dyn Fn(&AgentStep) + Send + Sync)>,
+) -> Result<AgentOutcome, AgentFailure> {
     let question = question.trim();
     let distinct_count = source_ids.iter().collect::<HashSet<_>>().len();
     crate::research::validate_research_request(question, distinct_count, mode)
@@ -1755,6 +1792,7 @@ pub(crate) async fn answer(
     let with_memory = format!("{user}{optional}{memory_seed}{question_block}");
     let without_memory = format!("{user}{optional}{memory_pinned_seed}{question_block}");
     let mut messages = crate::context::seed_messages(&history, with_memory);
+    crate::context::attach_images(&mut messages, images);
     let mut seed_index = messages.len() - 1;
     let mut seed_has_optional = !optional.is_empty();
 
@@ -1811,7 +1849,7 @@ pub(crate) async fn answer(
             // 记忆先裁（设计稿 §5.2）：非 pinned 记忆先于 tool rounds 等
             // 现行策略单元移除；pinned 与 optional 同批（更晚）处理。
             if action != crate::context::AgentAction::Fits && memory_attached {
-                messages[seed_index]["content"] = json!(&without_memory);
+                crate::context::replace_user_text(&mut messages[seed_index], &without_memory);
                 memory_attached = false;
                 let dropped = memory_blocks
                     .iter()
@@ -1876,7 +1914,7 @@ pub(crate) async fn answer(
                 }
                 crate::context::AgentAction::DropOptionalSeed => {
                     if seed_has_optional {
-                        messages[seed_index]["content"] = json!(&required);
+                        crate::context::replace_user_text(&mut messages[seed_index], &required);
                         seed_has_optional = false;
                     }
                     fold_allowed = true;
@@ -1899,7 +1937,8 @@ pub(crate) async fn answer(
         let turn_system = format!("{system}{turn_note}");
         let tools_now = if allow_tools { Some(defs.as_slice()) } else { None };
         let input_chars = crate::context::request_chars(&turn_system, &messages, tools_now);
-        if crate::context::estimate_chars(input_chars, ratio) > input_cap {
+        let input_tokens = crate::context::request_tokens(&turn_system, &messages, tools_now, ratio);
+        if input_tokens > input_cap {
             fail!("研究请求超过当前模型的输入预算，请缩小文献范围或切换模型。".into());
         }
         let reply = match llm::messages_with_tools(
@@ -1911,7 +1950,7 @@ pub(crate) async fn answer(
         ).await {
             Ok(reply) => reply,
             Err(error) => {
-                let used = crate::context::estimate_chars(input_chars, ratio);
+                let used = input_tokens;
                 if let Some(smaller) = crate::context::overflow_retry_cap(
                     &error, used, input_cap, false, overflow_retried,
                 ) {
@@ -1948,7 +1987,7 @@ pub(crate) async fn answer(
                     continuations += 1;
                     extended.push(json!({"role": "user", "content": CONTINUATION_PROMPT}));
                     let more_input = crate::context::request_chars(&turn_system, &extended, None);
-                    if crate::context::estimate_chars(more_input, ratio) > input_cap { break; }
+                    if crate::context::request_tokens(&turn_system, &extended, None, ratio) > input_cap { break; }
                     let more = match llm::messages_with_tools(
                         &endpoint,
                         &turn_system,

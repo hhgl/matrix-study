@@ -6,9 +6,11 @@ import {
   reviseStudioArtifact, setAgentMemoryPinned, setAgentMemoryState,
   loadPaperNotebooks, loadResearchHistory, onResearchProgress, openStudioArtifactPage, renameStudioArtifact, saveGeneratedImage, saveResearchNote,
   saveStudioArtifact,
-  type AgentMemory, type AgentStep, type Course, type PaperNotebook, type ResearchConversation, type ResearchMode,
+  type AgentMemory, type AgentStep, type ChatImage, type Course, type PaperNotebook, type ResearchConversation, type ResearchMode,
   type ResearchProgress, type ResearchRequest, type ResearchTurn, type StudioArtifact, type StudioArtifactKind, type StudioTask,
 } from "../api";
+import { pasteImagesInto } from "../lib/imagePaste";
+import { blobToBase64 } from "../lib/diary";
 import { renderMarkdown, stripCitationMarkers } from "../lib/renderMarkdown";
 import { buildDeckOutlinePrompt, buildDeckPrompt, buildFlashcardsPrompt, buildMindmapPrompt, buildQuizPrompt, buildReportPrompt, DEFAULT_REPORT_TEMPLATE, deriveArtifactTitle, isCompleteHtmlDocument, KIND_ICONS, KIND_LABELS, looksLikeHtmlDocument, STUDIO_CARDS, type DeckFormat, type ReportFormat } from "../lib/studio";
 import DeckDialog from "./DeckDialog.vue";
@@ -31,6 +33,9 @@ const history = ref<ResearchConversation[]>([]);
 const selected = ref("");
 const sourceIds = ref<string[]>([]);
 const question = ref("");
+/** Screenshots attached to the next question (vision models only). */
+const pendingImages = ref<ChatImage[]>([]);
+const imageInput = ref<HTMLInputElement | null>(null);
 const busy = ref(false);
 /**
  * Engine auto-routing: a topic with a complete NotebookLM binding answers
@@ -826,13 +831,41 @@ function onQuestionInput() {
   }
 }
 
+/** Screenshot questions need a vision-capable local engine — never NotebookLM. */
+function preferLocalForImages() {
+  if (engine.value === "notebooklm") engineOverride.value = "matrixstudy";
+}
+
+async function onComposerPaste(event: ClipboardEvent) {
+  const before = pendingImages.value.length;
+  await pasteImagesInto(event, (image) => pendingImages.value.push(image));
+  if (pendingImages.value.length !== before) preferLocalForImages();
+}
+
+function addImageFiles(files: FileList | File[]) {
+  for (const file of Array.from(files)) {
+    if (!file.type.startsWith("image/")) continue;
+    void blobToBase64(file).then((dataBase64) => {
+      pendingImages.value.push({ mediaType: file.type, dataBase64 });
+      preferLocalForImages();
+    });
+  }
+}
+
+function onImagePick(event: Event) {
+  const input = event.target as HTMLInputElement;
+  if (input.files?.length) addImageFiles(input.files);
+  input.value = "";
+}
+
 async function send(options?: { artifact?: StudioArtifactKind; outlineStep?: boolean; prompt: string; mode: ResearchMode }) {
   const studio = Boolean(options);
   const prompt = (options?.prompt ?? question.value).trim();
   const requestMode = options?.mode ?? mode.value;
   const requiredSources = requestMode === "compare" ? 2 : requestMode === "closeReading" ? 1 : 0;
+  const images = studio ? [] : pendingImages.value.slice();
   if (!prompt || busy.value || !historyReady.value || selectedSourceCount.value < requiredSources) return;
-  if (engine.value === "notebooklm" && !bindingValid.value) return;
+  if (engine.value === "notebooklm" && (!bindingValid.value || images.length)) return;
   const remote = engine.value === "notebooklm" ? {
     notebookId: remoteNotebook.value.trim(),
     sources: Object.fromEntries(Object.entries(remoteSources.value).map(([id, remoteId]) => [id, remoteId.trim()])),
@@ -842,7 +875,7 @@ async function send(options?: { artifact?: StudioArtifactKind; outlineStep?: boo
   const scope = [...sourceIds.value];
   const chosenSkill = skill.value;
   let outgoing = studio ? undefined : pending;
-  if (!outgoing || outgoing.question !== prompt || outgoing.mode !== requestMode || (outgoing.skill ?? null) !== chosenSkill || JSON.stringify(outgoing.notebooklm) !== JSON.stringify(remote) || JSON.stringify(outgoing.sourceIds) !== JSON.stringify(scope)) {
+  if (!outgoing || outgoing.question !== prompt || outgoing.mode !== requestMode || (outgoing.skill ?? null) !== chosenSkill || JSON.stringify(outgoing.notebooklm) !== JSON.stringify(remote) || JSON.stringify(outgoing.sourceIds) !== JSON.stringify(scope) || JSON.stringify(outgoing.images ?? []) !== JSON.stringify(images)) {
     // No thread selected yet: keep accumulating inside the open library's
     // existing conversation (NotebookLM-style one thread per notebook).
     const libraryThread = history.value.find(conversation =>
@@ -853,6 +886,7 @@ async function send(options?: { artifact?: StudioArtifactKind; outlineStep?: boo
       requestId: crypto.randomUUID(),
       notebookId: notebookId.value,
       question: prompt,
+      ...(images.length ? { images } : {}),
       sourceIds: scope,
       mode: requestMode,
       notebooklm: remote,
@@ -883,6 +917,7 @@ async function send(options?: { artifact?: StudioArtifactKind; outlineStep?: boo
         pending = undefined;
         selected.value = conversation.id;
         question.value = "";
+        pendingImages.value = [];
         if (composer.value) composer.value.style.height = "auto";
       }
     }
@@ -1479,6 +1514,9 @@ function sendSuggestion(questionText: string) {
         <template v-for="(turn, index) in active?.turns" :key="turn.id">
           <article :ref="el => { if (el && index === active!.turns.length - 1) lastTurn = el as HTMLElement; }">
             <p class="question">{{ turn.question }}</p>
+            <div v-if="turn.images?.length" class="turn-images" data-role="turn-images">
+              <img v-for="(img, i) in turn.images" :key="i" :src="img.assetUrl ?? ''" :alt="`提问截图 ${i + 1}`" />
+            </div>
             <p v-if="statusOf(turn) !== 'completed'" class="turn-status" :data-status="statusOf(turn)">
               <template v-if="statusOf(turn) === 'failed'">回答失败<span v-if="turn.error">：{{ turn.error }}</span></template>
               <template v-else-if="statusOf(turn) === 'interrupted'">已停止</template>
@@ -1561,16 +1599,31 @@ function sendSuggestion(questionText: string) {
         </p>
         <p v-if="error" class="notice" role="alert">{{ error }}</p>
         <form class="composer" @submit.prevent="send()">
+          <div v-if="pendingImages.length" class="pending-images" data-role="pending-images">
+            <div v-for="(img, i) in pendingImages" :key="i" class="pending-image">
+              <img :src="`data:${img.mediaType};base64,${img.dataBase64}`" :alt="`截图 ${i + 1}`" />
+              <button type="button" :title="`删除截图 ${i + 1}`" data-action="remove-research-image"
+                @click="pendingImages.splice(i, 1)">×</button>
+            </div>
+            <span class="pending-images-hint">随问题发送</span>
+          </div>
           <div class="composer-pill">
             <button type="button" class="tune" aria-label="研究选项" :aria-expanded="optionsOpen"
               data-action="research-options" @click="optionsOpen = !optionsOpen">⚙</button>
+            <button type="button" class="tune" aria-label="添加截图" title="粘贴或选择截图"
+              data-action="research-image" @click="imageInput?.click()">🖼</button>
+            <input ref="imageInput" type="file" accept="image/*" multiple hidden
+              data-role="research-image-input" @change="onImagePick" />
             <textarea ref="composer" v-model="question" aria-label="研究问题" maxlength="4000" rows="1"
-              placeholder="提问或创作内容" @input="onQuestionInput" />
+              placeholder="提问或创作内容" @input="onQuestionInput" @paste="onComposerPaste" />
             <button class="send circle" type="submit" aria-label="发送问题"
-              :disabled="busy || !historyReady || selectedSourceCount < minimumSources || (engine === 'notebooklm' && !bindingValid) || !question.trim()">
+              :disabled="busy || !historyReady || selectedSourceCount < minimumSources || (engine === 'notebooklm' && (!bindingValid || pendingImages.length > 0)) || !question.trim()">
               {{ busy ? "…" : "↑" }}
             </button>
           </div>
+          <p v-if="engine === 'notebooklm' && pendingImages.length" class="notice">
+            截图提问需使用 MatrixStudy 扩展分析，请点击下方按钮切换或移除截图。
+          </p>
           <p v-if="selectedSourceCount < minimumSources" class="notice">此模式至少需要选择 {{ minimumSources }} 篇文献。</p>
           <label v-if="engine === 'notebooklm' && activeMemories.length" class="memory-recall-toggle" data-role="attach-memory-toggle">
             <input type="checkbox" v-model="attachMemoryOnce" />
@@ -1934,6 +1987,13 @@ button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px
 .prompts button { flex: 1; text-align: left; padding: 12px; }
 article { margin-bottom: 24px; overflow-wrap: anywhere; }
 /* 对话只保留「问题 + 思考过程 + 回答 + 操作」：问题靠右成气泡，样式对齐 DSH。 */
+.turn-images { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; margin: 0 0 10px; }
+.turn-images img { max-width: 220px; max-height: 140px; border-radius: 8px; border: 1px solid var(--line); }
+.pending-images { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 0 8px; }
+.pending-image { position: relative; width: 56px; height: 56px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--bg-elev); }
+.pending-image img { width: 100%; height: 100%; object-fit: contain; }
+.pending-image button { position: absolute; top: 1px; right: 1px; width: 18px; height: 18px; border-radius: 9px; border: 0; background: rgba(0, 0, 0, .7); color: #fff; font-size: 13px; line-height: 1; padding: 0; }
+.pending-images-hint { font-size: 11px; color: var(--fg-dim); }
 .question {
   width: fit-content; max-width: min(78%, 720px); margin: 0 0 10px auto;
   padding: 10px 16px; background: var(--bg-elev); border-radius: 18px;

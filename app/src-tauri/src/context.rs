@@ -335,11 +335,15 @@ pub(crate) fn chat_input_tokens(input: &ChatInput, system: &str, ratio: f64) -> 
 }
 
 fn image_token_allowance(image: &Image) -> usize {
+    image_payload_allowance(&image.media_type, &image.data_base64)
+}
+
+fn image_payload_allowance(media_type: &str, data_base64: &str) -> usize {
     const FALLBACK: usize = 2_048;
-    if image.media_type != "image/png" {
+    if media_type != "image/png" {
         return FALLBACK;
     }
-    let payload = image.data_base64.trim();
+    let payload = data_base64.trim();
     let payload = payload.strip_prefix("data:image/png;base64,").unwrap_or(payload);
     // PNG width and height end at byte 24. Decode only the first 32 ASCII
     // base64 characters, not the full attachment or any compressed pixels.
@@ -685,20 +689,155 @@ fn is_tool_result_message(value: &Value) -> bool {
 }
 
 /// Character count of one API request (system + serialised messages + tools),
-/// used both for token estimation and usage calibration.
+/// used both for token estimation and usage calibration. Base64 image
+/// payloads are excluded; `messages_image_tokens` accounts for them.
 pub(crate) fn request_chars(system: &str, messages: &[Value], tools: Option<&[Value]>) -> usize {
     let mut chars = system.chars().count() + messages.len() * MESSAGE_OVERHEAD;
     for message in messages {
-        chars += serde_json::to_string(message)
-            .map(|text| text.chars().count())
-            .unwrap_or_else(|_| message.to_string().chars().count());
+        chars += value_chars(message, false);
     }
     if let Some(defs) = tools {
-        chars += serde_json::to_string(defs)
-            .map(|text| text.chars().count())
-            .unwrap_or(0);
+        chars += 2 + defs.len().saturating_sub(1);
+        chars += defs.iter().map(|def| value_chars(def, false)).sum::<usize>();
     }
     chars
+}
+
+fn string_chars(text: &str) -> usize {
+    let mut chars = 2usize;
+    for c in text.chars() {
+        chars += match c {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{08}' | '\u{0c}' => 2,
+            c if (c as u32) < 0x20 => 6,
+            _ => 1,
+        };
+    }
+    chars
+}
+
+/// Character mass of one JSON value as `serde_json::to_string` would emit it,
+/// except base64 data inside image blocks is left out (counted as a token
+/// allowance instead).
+fn value_chars(value: &Value, skip_image_data: bool) -> usize {
+    match value {
+        Value::Null => 4,
+        Value::Bool(true) => 4,
+        Value::Bool(false) => 5,
+        Value::Number(number) => number.to_string().chars().count(),
+        Value::String(text) => string_chars(text),
+        Value::Array(items) => {
+            2 + items.len().saturating_sub(1)
+                + items.iter().map(|item| value_chars(item, false)).sum::<usize>()
+        }
+        Value::Object(map) => {
+            let is_image = map.get("type").and_then(Value::as_str) == Some("image");
+            let mut chars = 2usize;
+            for (index, (key, item)) in map.iter().enumerate() {
+                if index > 0 {
+                    chars += 1;
+                }
+                chars += string_chars(key) + 1;
+                chars += if skip_image_data && key == "data" && item.is_string() {
+                    string_chars("")
+                } else if is_image && key == "source" {
+                    value_chars(item, true)
+                } else {
+                    value_chars(item, false)
+                };
+            }
+            chars
+        }
+    }
+}
+
+/// Token allowance for every image block in `messages`.
+pub(crate) fn messages_image_tokens(messages: &[Value]) -> usize {
+    fn walk(value: &Value, tokens: &mut usize) {
+        match value {
+            Value::Array(items) => {
+                for item in items {
+                    walk(item, tokens);
+                }
+            }
+            Value::Object(map) => {
+                if map.get("type").and_then(Value::as_str) == Some("image") {
+                    if let Some(source) = map.get("source") {
+                        let media = source
+                            .get("media_type")
+                            .and_then(Value::as_str)
+                            .unwrap_or("image/png");
+                        let data = source.get("data").and_then(Value::as_str).unwrap_or("");
+                        *tokens += image_payload_allowance(media, data);
+                    }
+                    return;
+                }
+                for value in map.values() {
+                    walk(value, tokens);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut tokens = 0;
+    for message in messages {
+        walk(message, &mut tokens);
+    }
+    tokens
+}
+
+/// Approximate input tokens for an agent request (text chars + image allowance).
+pub(crate) fn request_tokens(
+    system: &str,
+    messages: &[Value],
+    tools: Option<&[Value]>,
+    ratio: f64,
+) -> usize {
+    estimate_chars(request_chars(system, messages, tools), ratio)
+        + messages_image_tokens(messages)
+}
+
+/// Anthropic content block for one base64 screenshot.
+pub(crate) fn image_block(image: &Image) -> Value {
+    json!({
+        "type": "image",
+        "source": {
+            "type": "base64",
+            "media_type": image.media_type,
+            "data": image.data_base64,
+        },
+    })
+}
+
+/// Attaches screenshots to the newest user message (protocol assembly).
+pub(crate) fn attach_images(messages: &mut [Value], images: &[Image]) {
+    if images.is_empty() {
+        return;
+    }
+    let Some(last) = messages.iter_mut().rev().find(|message| message["role"] == "user") else {
+        return;
+    };
+    let mut blocks: Vec<Value> = match &last["content"] {
+        Value::Array(existing) => existing
+            .iter()
+            .filter(|block| block["type"] != "image")
+            .cloned()
+            .collect(),
+        Value::String(text) => vec![json!({"type": "text", "text": text})],
+        _ => Vec::new(),
+    };
+    blocks.extend(images.iter().map(image_block));
+    last["content"] = Value::Array(blocks);
+}
+
+/// Replaces the text of a user turn while preserving its attached images.
+pub(crate) fn replace_user_text(message: &mut Value, text: &str) {
+    if let Some(blocks) = message["content"].as_array() {
+        let mut rebuilt = vec![json!({"type": "text", "text": text})];
+        rebuilt.extend(blocks.iter().filter(|block| block["type"] == "image").cloned());
+        message["content"] = Value::Array(rebuilt);
+    } else {
+        message["content"] = Value::String(text.to_string());
+    }
 }
 
 pub(crate) fn fits_request(
@@ -708,7 +847,7 @@ pub(crate) fn fits_request(
     ratio: f64,
     input_cap: usize,
 ) -> bool {
-    estimate_chars(request_chars(system, messages, tools), ratio) <= input_cap
+    request_tokens(system, messages, tools, ratio) <= input_cap
 }
 
 /// Pairs of (assistant tool_use index, user tool_result index) in order.
@@ -865,7 +1004,7 @@ pub(crate) fn plan_agent(
     seed_has_optional: bool,
     fold_allowed: bool,
 ) -> AgentAction {
-    let tokens = estimate_chars(request_chars(system, messages, tools), ratio);
+    let tokens = request_tokens(system, messages, tools, ratio);
     if !should_compact(pressure(tokens, input_cap)) {
         return AgentAction::Fits;
     }

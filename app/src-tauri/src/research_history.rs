@@ -31,12 +31,26 @@ pub(crate) struct Conversation {
     pub(crate) group_id: Option<String>,
 }
 
+/// Screenshot stored for a research turn (bytes live under the app data dir and
+/// are re-sent when the turn is retried). Mirrors the chat attachment shape.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TurnImage {
+    pub(crate) media_type: String,
+    pub(crate) path: String,
+    #[serde(default)]
+    pub(crate) asset_url: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Turn {
     #[serde(default)]
     pub(crate) id: String,
     pub(crate) question: String,
+    /// Screenshots attached to the question (vision models only).
+    #[serde(default)]
+    pub(crate) images: Vec<TurnImage>,
     #[serde(default)]
     pub(crate) mode: ResearchMode,
     #[serde(default)]
@@ -140,6 +154,9 @@ pub(crate) struct ResearchRequest {
     pub(crate) request_id: String,
     pub(crate) notebook_id: Option<String>,
     pub(crate) question: String,
+    /// Screenshots attached to this question (vision models only).
+    #[serde(default)]
+    pub(crate) images: Vec<crate::commands::ImageInput>,
     pub(crate) source_ids: Vec<String>,
     #[serde(default)]
     pub(crate) mode: ResearchMode,
@@ -500,6 +517,7 @@ fn running_turn(request: &ResearchRequest) -> Turn {
         error: String::new(),
         created_at: now_millis(),
         suggested_questions: Vec::new(),
+        images: Vec::new(),
         answer: empty_answer(),
     }
 }
@@ -509,6 +527,76 @@ fn now_millis() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|value| value.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// Writes request screenshots under `$APPDATA/attachments/research/<conversation>/`
+/// and returns the metadata stored on the turn.
+fn store_turn_images(
+    state: &AppState,
+    conversation_id: &str,
+    images: &[crate::commands::ImageInput],
+) -> Vec<TurnImage> {
+    use base64::Engine as _;
+    if images.is_empty() {
+        return Vec::new();
+    }
+    let safe: String = conversation_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let safe = if safe.is_empty() {
+        "conversation".to_string()
+    } else {
+        safe
+    };
+    let dir = state.attachments_dir().join("research").join(safe);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return Vec::new();
+    }
+    let stamp = now_millis();
+    let engine = base64::engine::general_purpose::STANDARD;
+    let mut stored = Vec::new();
+    for (i, img) in images.iter().enumerate() {
+        let raw = img.data_base64.trim();
+        let payload = raw.split_once(',').map(|(_, rest)| rest).unwrap_or(raw);
+        let Ok(bytes) = engine.decode(payload) else { continue };
+        let ext = if img.media_type.contains("jpeg") {
+            "jpg"
+        } else if img.media_type.contains("gif") {
+            "gif"
+        } else if img.media_type.contains("webp") {
+            "webp"
+        } else {
+            "png"
+        };
+        let path = dir.join(format!("shot-{stamp}-{i}.{ext}"));
+        if std::fs::write(&path, bytes).is_err() {
+            continue;
+        }
+        let path = path.to_string_lossy().into_owned();
+        let asset_url = Some(crate::imagegen::asset_url(std::path::Path::new(&path)));
+        stored.push(TurnImage {
+            media_type: img.media_type.clone(),
+            path,
+            asset_url,
+        });
+    }
+    stored
+}
+
+/// Reloads stored screenshot bytes so a retried turn can resend them.
+fn load_turn_images(images: &[TurnImage]) -> Vec<crate::commands::ImageInput> {
+    use base64::Engine as _;
+    images
+        .iter()
+        .filter_map(|img| {
+            let bytes = std::fs::read(&img.path).ok()?;
+            Some(crate::commands::ImageInput {
+                media_type: img.media_type.clone(),
+                data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+            })
+        })
+        .collect()
 }
 
 /// Insert or replace a turn (keyed by turn id) and return the conversation.
@@ -702,6 +790,36 @@ pub(crate) async fn run_turn(
     if binding.is_some() {
         request.agent = false;
     }
+    let existing_turn = conversation
+        .as_ref()
+        .and_then(|entry| entry.turns.iter().find(|turn| !request.studio && turn.id == request.request_id));
+    let mut prompt_inputs = request.images.clone();
+    if prompt_inputs.is_empty() {
+        if let Some(turn) = existing_turn {
+            prompt_inputs = load_turn_images(&turn.images);
+        }
+    }
+    let stored_images = if request.images.is_empty() {
+        existing_turn
+            .map(|turn| turn.images.clone())
+            .unwrap_or_default()
+    } else {
+        store_turn_images(state, &request.conversation_id, &request.images)
+    };
+    if !prompt_inputs.is_empty() {
+        if binding.is_some() {
+            return Err("NotebookLM 引擎不支持截图提问，请切换到 MatrixStudy 扩展分析后再发送。".into());
+        }
+        // Text-only research cannot read images — run the agent loop instead.
+        request.agent = true;
+    }
+    let prompt_images: Vec<crate::llm::Image> = prompt_inputs
+        .iter()
+        .map(|image| crate::llm::Image {
+            media_type: image.media_type.clone(),
+            data_base64: image.data_base64.clone(),
+        })
+        .collect();
 
     // 压缩早期对话；压缩本身也是一步，会实时展示并计入最终步骤。
     let mut context_steps: Vec<crate::agent::AgentStep> = Vec::new();
@@ -764,7 +882,9 @@ pub(crate) async fn run_turn(
                 updated_at: now,
             })?;
     } else {
-        upsert_turn(state.open_store()?.conn_mut(), request, running_turn(request))?;
+        let mut placeholder = running_turn(request);
+        placeholder.images = stored_images.clone();
+        upsert_turn(state.open_store()?.conn_mut(), request, placeholder)?;
     }
 
     let (history_summary, history) = replay_history(compacted.as_ref(), &request.source_ids);
@@ -855,7 +975,7 @@ pub(crate) async fn run_turn(
             })
     } else if request.agent {
         let on_step = |step: &crate::agent::AgentStep| on_progress(progress_payload(request, step));
-        crate::agent::answer(
+        crate::agent::answer_with_images(
             state,
             &request.question,
             request.source_ids.clone(),
@@ -868,6 +988,7 @@ pub(crate) async fn run_turn(
             request.notebook_id.as_deref(),
             (!history_summary.trim().is_empty()).then_some(history_summary.as_str()),
             !request.studio,
+            &prompt_images,
             Some(&on_step),
         )
         .await
@@ -974,6 +1095,7 @@ pub(crate) async fn run_turn(
     let turn = Turn {
         id: request.request_id.clone(),
         question: request.question.clone(),
+        images: stored_images,
         mode: request.mode,
         source_ids: Some(request.source_ids.clone()),
         skill: request.skill.clone(),
@@ -1080,6 +1202,29 @@ pub(crate) fn save_research_note(
         assert!(request.attach_memory);
     }
 
+    #[test]
+    fn research_images_default_empty_and_parse_camel_case() {
+        let request: ResearchRequest = serde_json::from_value(serde_json::json!({
+            "conversationId": "c", "requestId": "r", "question": "q", "sourceIds": ["p2"]
+        })).unwrap();
+        assert!(request.images.is_empty());
+        let request: ResearchRequest = serde_json::from_value(serde_json::json!({
+            "conversationId": "c", "requestId": "r", "question": "q", "sourceIds": ["p2"],
+            "images": [{"mediaType": "image/png", "dataBase64": "YWJj"}]
+        })).unwrap();
+        assert_eq!(request.images.len(), 1);
+        assert_eq!(request.images[0].media_type, "image/png");
+        let turn: Turn = serde_json::from_value(serde_json::json!({
+            "id": "t", "question": "q", "text": "a", "citations": [], "unavailable": [],
+            "images": [{"mediaType": "image/png", "path": "/tmp/a.png", "assetUrl": "asset://localhost/x"}]
+        })).unwrap();
+        assert_eq!(turn.images[0].asset_url.as_deref(), Some("asset://localhost/x"));
+        let legacy: Turn = serde_json::from_value(serde_json::json!({
+            "id": "t", "question": "q", "text": "a", "citations": [], "unavailable": []
+        })).unwrap();
+        assert!(legacy.images.is_empty());
+    }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1091,6 +1236,7 @@ mod tests {
             request_id: request_id.into(),
             notebook_id: None,
             question: question.into(),
+            images: Vec::new(),
             source_ids: vec!["p2".into()],
             mode: ResearchMode::General,
             notebooklm: None,
@@ -1320,6 +1466,7 @@ mod tests {
                     error: String::new(),
                     created_at: 1_700_000_000_000,
                     suggested_questions: Vec::new(),
+                    images: Vec::new(),
                     answer: answer(text),
                 },
             )
@@ -1358,6 +1505,7 @@ mod tests {
                 error: String::new(),
                 created_at: 1_000,
                 suggested_questions: Vec::new(),
+                images: Vec::new(),
                 answer: ResearchAnswer {
                     text: "旧回答".into(),
                     provider: None,
@@ -1390,6 +1538,7 @@ mod tests {
             error: String::new(),
             created_at: 1_250,
             suggested_questions: Vec::new(),
+            images: Vec::new(),
             answer: ResearchAnswer {
                 text: "新回答".into(),
                 provider: None,
@@ -1476,6 +1625,7 @@ mod tests {
                 error: String::new(),
                 created_at: 0, // 模拟 run_turn 的最终轮次：继承占位时间
                 suggested_questions: Vec::new(),
+                images: Vec::new(),
                 answer: answer("完成"),
             },
         )
@@ -1532,6 +1682,7 @@ mod tests {
                 error: "模型未返回内容，请重试。".into(),
                 created_at: 1_700_000_000_000,
                 suggested_questions: Vec::new(),
+                images: Vec::new(),
                 answer: empty_answer(),
             },
         )
@@ -1552,6 +1703,7 @@ mod tests {
                 error: String::new(),
                 created_at: 1_700_000_000_000,
                 suggested_questions: Vec::new(),
+                images: Vec::new(),
                 answer: answer("重跑成功"),
             },
         )

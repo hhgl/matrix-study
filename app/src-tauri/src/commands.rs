@@ -344,7 +344,7 @@ pub struct AttachmentRef {
     index: usize,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageInput {
     pub media_type: String,

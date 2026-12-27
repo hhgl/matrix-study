@@ -6419,6 +6419,7 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
             request_id: request_id.into(),
             notebook_id: None,
             question: "V-C 做了什么实验？".into(),
+            images: Vec::new(),
             source_ids: vec!["paper-demo".into()],
             mode: crate::research::ResearchMode::CloseReading,
             notebooklm: None,
