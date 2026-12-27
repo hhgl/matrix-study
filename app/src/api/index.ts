@@ -1563,7 +1563,7 @@ export interface ResearchConversation {
 }
 
 export interface ResearchRequest {
-  notebooklm?: { notebookId: string; sources: Record<string, string> };
+  notebooklm?: { notebookId: string; sources: Record<string, string>; sourceIds?: string[] };
   conversationId: string;
   requestId: string;
   notebookId: string | null;
@@ -1749,8 +1749,17 @@ export function importNotebookPaper(notebookId: string, arxivId: string) {
   return invoke<PaperNotebook>("import_notebook_paper", { notebookId, arxivId });
 }
 
+export interface NotebookLmSource {
+  id: string;
+  title: string;
+}
+
 export function listNotebookLmNotebooks(): Promise<{ id: string; title: string }[]> {
   return invoke("list_notebooklm_notebooks");
+}
+
+export function listNotebookLmSources(notebookId: string): Promise<NotebookLmSource[]> {
+  return invoke("list_notebooklm_sources", { notebookId });
 }
 
 export function loginNotebookLm(fresh = false): Promise<void> {

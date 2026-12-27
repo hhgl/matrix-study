@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from "vue";
 import { feedbackKey, loadFeedback, saveFeedback, toggleFeedback, type FeedbackMap, type FeedbackValue } from "../lib/researchFeedback";
 import {
-  askResearch, cancelResearch, deleteAgentMemory, deleteStudioArtifact, deleteStudioTask, exportStudioArtifact, getUserPreferences, listAgentMemories, listNotebookLmNotebooks, listStudioArtifacts, listStudioTasks, saveAgentMemory, setCandidateExtractionEnabled, setCrossSessionRecall,
+  askResearch, cancelResearch, deleteAgentMemory, deleteStudioArtifact, deleteStudioTask, exportStudioArtifact, getUserPreferences, listAgentMemories, listNotebookLmNotebooks, listNotebookLmSources, listStudioArtifacts, listStudioTasks, saveAgentMemory, setCandidateExtractionEnabled, setCrossSessionRecall,
   reviseStudioArtifact, setAgentMemoryPinned, setAgentMemoryState,
   loginNotebookLm, loadPaperNotebooks, loadResearchHistory, onResearchProgress, openStudioArtifactPage, renameStudioArtifact, saveGeneratedImage, saveResearchNote,
   saveStudioArtifact,
@@ -89,6 +89,8 @@ function associateNotebook(id: string) {
   if (id === remoteNotebook.value) return;
   remoteNotebook.value = id;
   remoteSources.value = {};
+  remoteSelected.value = [];
+  remoteSourceItems.value = [];
   try {
     localStorage.setItem(bindingKey.value, JSON.stringify({
       notebookId: id, sources: {},
@@ -99,6 +101,32 @@ function associateNotebook(id: string) {
 }
 const remoteNotebook = ref("");
 const remoteSources = ref<Record<string, string>>({});
+// 独立笔记本（专题文献库 → NotebookLM 标签打开）：来源栏展示该笔记本自己的
+// 远端来源，而不是本地文献库；缺省全选，可取消勾选以限定问答范围。
+const remoteSourceItems = ref<{ id: string; title: string }[]>([]);
+const remoteSelected = ref<string[]>([]);
+const remoteSourcesLoading = ref(false);
+const remoteSourcesError = ref("");
+async function loadRemoteSources(id = remoteNotebook.value.trim()) {
+  if (!id) return;
+  remoteSourcesLoading.value = true;
+  remoteSourcesError.value = "";
+  try {
+    const items = await listNotebookLmSources(id);
+    if (id !== remoteNotebook.value.trim()) return;
+    const known = new Set(items.map(item => item.id));
+    const saved = remoteSelected.value.filter(sourceId => known.has(sourceId));
+    remoteSourceItems.value = items;
+    remoteSelected.value = saved.length ? saved : items.map(item => item.id);
+  } catch (cause) {
+    if (id === remoteNotebook.value.trim()) {
+      remoteSourceItems.value = [];
+      remoteSourcesError.value = String(cause);
+    }
+  } finally {
+    if (id === remoteNotebook.value.trim()) remoteSourcesLoading.value = false;
+  }
+}
 // Standalone notebook binding (topic library → NotebookLM tab): valid with
 // no local sources at all — the notebook's own sources answer questions.
 const standaloneBinding = computed(() => sourceIds.value.length === 0 && !!remoteNotebook.value.trim());
@@ -113,7 +141,13 @@ function restoreBinding() {
   remoteSources.value = {};
   try {
     const saved = JSON.parse(localStorage.getItem(bindingKey.value) ?? "null");
-    if (saved) { remoteNotebook.value = saved.notebookId; remoteSources.value = saved.sources; }
+    if (saved) {
+      remoteNotebook.value = saved.notebookId;
+      remoteSources.value = saved.sources;
+      remoteSelected.value = Array.isArray(saved.sourceIds)
+        ? saved.sourceIds.filter((id: unknown) => typeof id === "string")
+        : [];
+    }
   } catch { /* An unreadable binding can be entered again. */ }
 }
 const mode = ref<ResearchMode>("general");
@@ -180,6 +214,14 @@ const running = ref<ResearchRequest>();
 let unlistenProgress: (() => void) | undefined;
 const activeGroupId = ref("");
 const activeGroup = computed(() => props.paperGroups?.find(({ id }) => id === activeGroupId.value));
+const remoteMode = computed(() => activeGroupId.value.startsWith("notebooklm:"));
+watch([remoteNotebook, activeGroupId], ([id, groupId]) => {
+  if (!groupId.startsWith("notebooklm:")) {
+    remoteSourceItems.value = [];
+    return;
+  }
+  void loadRemoteSources(id.trim());
+});
 watch(() => props.paperGroups, (groups) => {
   // notebooklm:<id> sentinel groups belong to standalone NotebookLM threads,
   // not paper libraries — leave them alone.
@@ -519,6 +561,14 @@ const libraryDocs = computed(() => {
   return documents.value.filter(({ id }) => ids.has(id));
 });
 const active = computed(() => history.value.find(({ id }) => id === selected.value));
+/// 来源栏实际展示的条目：独立 NotebookLM 笔记本用远端来源，其余用本地文献。
+const displaySources = computed(() => remoteMode.value
+  ? remoteSourceItems.value.map(({ id, title }) => ({ id, title, kind: "remote" }))
+  : libraryDocs.value);
+const checkedSourceIds = computed(() => remoteMode.value ? remoteSelected.value : sourceIds.value);
+const allSourcesChecked = computed(() => displaySources.value.length > 0
+  && displaySources.value.every(item => checkedSourceIds.value.includes(item.id)));
+const selectedSourceCount = computed(() => checkedSourceIds.value.length);
 
 async function restoreHistory() {
   storageError.value = "";
@@ -777,22 +827,24 @@ async function submitNote() {
 }
 
 function toggleSource(id: string) {
-  sourceIds.value = sourceIds.value.includes(id)
-    ? sourceIds.value.filter((source) => source !== id)
-    : [...sourceIds.value, id];
+  if (remoteMode.value) {
+    remoteSelected.value = remoteSelected.value.includes(id)
+      ? remoteSelected.value.filter((source) => source !== id)
+      : [...remoteSelected.value, id];
+  } else {
+    sourceIds.value = sourceIds.value.includes(id)
+      ? sourceIds.value.filter((source) => source !== id)
+      : [...sourceIds.value, id];
+  }
   scopeNotice.value = "";
 }
 
 /// 全选 fills the scope with this library's documents (no cap: the research
 /// harness searches broadly and reads selectively).
 function toggleAllSources() {
-  const allChecked = sourceIds.value.length > 0
-    && libraryDocs.value.every(item => sourceIds.value.includes(item.id));
-  if (allChecked) {
-    sourceIds.value = [];
-  } else {
-    sourceIds.value = libraryDocs.value.map(({ id }) => id);
-  }
+  const next = allSourcesChecked.value ? [] : displaySources.value.map(({ id }) => id);
+  if (remoteMode.value) remoteSelected.value = next;
+  else sourceIds.value = next;
   scopeNotice.value = "";
 }
 
@@ -809,11 +861,12 @@ async function send(options?: { artifact?: StudioArtifactKind; outlineStep?: boo
   const prompt = (options?.prompt ?? question.value).trim();
   const requestMode = options?.mode ?? mode.value;
   const requiredSources = requestMode === "compare" ? 2 : requestMode === "closeReading" ? 1 : 0;
-  if (!prompt || busy.value || !historyReady.value || sourceIds.value.length < requiredSources) return;
+  if (!prompt || busy.value || !historyReady.value || selectedSourceCount.value < requiredSources) return;
   if (engine.value === "notebooklm" && !bindingValid.value) return;
   const remote = engine.value === "notebooklm" ? {
     notebookId: remoteNotebook.value.trim(),
     sources: Object.fromEntries(Object.entries(remoteSources.value).map(([id, remoteId]) => [id, remoteId.trim()])),
+    ...(remoteMode.value ? { sourceIds: [...remoteSelected.value] } : {}),
   } : undefined;
   const version = draftVersion;
   const scope = [...sourceIds.value];
@@ -1395,23 +1448,24 @@ function sendSuggestion(questionText: string) {
       <button type="button" class="panel-head" :aria-expanded="sourcesPanelOpen"
         data-role="sources-collapse" @click="toggleSourcesPanel">
         <span class="panel-title">来源</span>
-        <span v-if="!sourcesPanelOpen" class="panel-hint">{{ libraryDocs.length }} 篇</span>
+        <span v-if="!sourcesPanelOpen" class="panel-hint">{{ displaySources.length }} 篇</span>
         <span class="fold-chevron" :class="{ open: sourcesPanelOpen }" aria-hidden="true">▾</span>
       </button>
       <template v-if="sourcesPanelOpen">
       <p v-if="activeGroup" class="library-name" data-role="library-name">{{ activeGroup.emoji ? `${activeGroup.emoji} ` : "" }}{{ activeGroup.name }}</p>
       <div class="sources-actions">
         <label class="source-all" data-role="source-all">
-          <input type="checkbox" :checked="sourceIds.length > 0
-            && libraryDocs.every(item => sourceIds.includes(item.id))"
+          <input type="checkbox" :checked="allSourcesChecked"
             :disabled="busy"
             @change="toggleAllSources" /> 全选
         </label>
       </div>
+      <p v-if="remoteMode && remoteSourcesLoading" class="scope" data-role="remote-sources-loading">正在读取笔记本文献…</p>
+      <p v-else-if="remoteMode && remoteSourcesError" class="scope" data-role="remote-sources-error">{{ remoteSourcesError }}</p>
       <ul class="source-list" data-role="source-list">
-        <li v-for="item in libraryDocs" :key="item.id">
+        <li v-for="item in displaySources" :key="item.id">
           <label :title="item.title">
-            <input type="checkbox" :checked="sourceIds.includes(item.id)"
+            <input type="checkbox" :checked="checkedSourceIds.includes(item.id)"
               :data-source-check="item.id"
               :disabled="busy"
               @change="toggleSource(item.id)" />
@@ -1420,7 +1474,7 @@ function sendSuggestion(questionText: string) {
           </label>
         </li>
       </ul>
-      <p v-if="!libraryDocs.length" class="scope">这个库还没有文献。去论文页导入。</p>
+      <p v-if="!displaySources.length && !(remoteMode && (remoteSourcesLoading || remoteSourcesError))" class="scope">{{ remoteMode ? "这个 NotebookLM 笔记本还没有来源。" : "这个库还没有文献。去论文页导入。" }}</p>
       </template>
     </aside>
     <section class="research-content">
@@ -1543,11 +1597,11 @@ function sendSuggestion(questionText: string) {
             <textarea ref="composer" v-model="question" aria-label="研究问题" maxlength="4000" rows="1"
               placeholder="提问或创作内容" @input="onQuestionInput" />
             <button class="send circle" type="submit" aria-label="发送问题"
-              :disabled="busy || !historyReady || sourceIds.length < minimumSources || (engine === 'notebooklm' && !bindingValid) || !question.trim()">
+              :disabled="busy || !historyReady || selectedSourceCount < minimumSources || (engine === 'notebooklm' && !bindingValid) || !question.trim()">
               {{ busy ? "…" : "↑" }}
             </button>
           </div>
-          <p v-if="sourceIds.length < minimumSources" class="notice">此模式至少需要选择 {{ minimumSources }} 篇文献。</p>
+          <p v-if="selectedSourceCount < minimumSources" class="notice">此模式至少需要选择 {{ minimumSources }} 篇文献。</p>
           <fieldset v-if="showNotebookLmPanel" :disabled="busy">
             <label v-if="activeMemories.length" class="memory-recall-toggle" data-role="attach-memory-toggle">
               <input type="checkbox" v-model="attachMemoryOnce" />

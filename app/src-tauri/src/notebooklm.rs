@@ -11,6 +11,9 @@ use std::{collections::HashMap, io::Write, path::PathBuf, process::Stdio, sync::
 pub(crate) struct Binding {
     notebook_id: String,
     sources: HashMap<String, String>,
+    /// 独立笔记本（无本地文献）下，用户在来源栏勾选的远端来源 ID。
+    #[serde(default)]
+    source_ids: Vec<String>,
 }
 
 fn valid_id(id: &str) -> bool {
@@ -23,6 +26,12 @@ fn valid_id(id: &str) -> bool {
 
 #[derive(Deserialize, Serialize)]
 pub(crate) struct NotebookItem {
+    id: String,
+    title: String,
+}
+
+#[derive(Serialize)]
+pub(crate) struct NotebookSource {
     id: String,
     title: String,
 }
@@ -265,6 +274,42 @@ pub(crate) async fn login_notebooklm(fresh: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub(crate) async fn list_notebooklm_sources(
+    notebook_id: String,
+) -> Result<Vec<NotebookSource>, String> {
+    if !valid_id(&notebook_id) {
+        return Err("NotebookLM 笔记本 ID 无效。".into());
+    }
+    let payload = daemon_tool(
+        "notebook_get",
+        json!({ "notebook_id": notebook_id }),
+        Duration::from_secs(60),
+    )
+    .await?;
+    parse_notebook_sources(payload, "NotebookLM 来源列表格式无法读取。")
+}
+
+fn parse_notebook_sources(payload: Value, malformed: &str) -> Result<Vec<NotebookSource>, String> {
+    let sources = payload
+        .get("sources")
+        .and_then(Value::as_array)
+        .ok_or_else(|| malformed.to_string())?;
+    Ok(sources
+        .iter()
+        .filter_map(|entry| {
+            let id = entry.get("id")?.as_str()?.to_string();
+            let title = entry
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|title| !title.trim().is_empty())
+                .unwrap_or(&id)
+                .to_string();
+            Some(NotebookSource { id, title })
+        })
+        .collect())
+}
+
+#[tauri::command]
 pub(crate) async fn list_notebooklm_notebooks() -> Result<Vec<NotebookItem>, String> {
     parse_notebook_items(
         daemon_tool(
@@ -375,6 +420,9 @@ pub(crate) async fn ask(
     {
         return Err("请填写完整 NotebookLM 笔记本 ID、问题，并至少选择 1 篇文献。".into());
     }
+    if standalone && binding.source_ids.iter().any(|id| !valid_id(id)) {
+        return Err("NotebookLM 来源 ID 无效，请刷新笔记本列表后重试。".into());
+    }
     let mut sources = HashMap::new();
     for id in selected {
         let remote = binding
@@ -396,11 +444,15 @@ pub(crate) async fn ask(
     args.insert("notebook_id".into(), json!(binding.notebook_id));
     args.insert("query".into(), json!(prompt));
     args.insert("timeout".into(), json!(180.0));
-    if !sources.is_empty() {
-        args.insert(
-            "source_ids".into(),
-            json!(sources.keys().cloned().collect::<Vec<_>>()),
-        );
+    // 本地专题：只能查询已映射的本地文献；独立笔记本：查询来源栏勾选的远端来源
+    // （不勾选则交给 NotebookLM 查询全部来源）。
+    let query_sources: Vec<String> = if sources.is_empty() {
+        binding.source_ids.clone()
+    } else {
+        sources.keys().cloned().collect()
+    };
+    if !query_sources.is_empty() {
+        args.insert("source_ids".into(), json!(query_sources));
     }
     let payload = daemon_tool(
         "notebook_query",
@@ -531,5 +583,42 @@ mod tests {
         assert_eq!(items[0].title, "备用账号笔记本");
 
         assert!(parse_notebook_items(json!({"status": "success"}), "bad").is_err());
+    }
+
+    #[test]
+    fn notebook_sources_read_from_remote_get_payload() {
+        let payload = json!({
+            "status": "success",
+            "sources": [
+                {"id": "src-a", "title": "论文 A"},
+                {"id": "src-b", "title": ""},
+                {"title": "无 ID"}
+            ]
+        });
+        let items = parse_notebook_sources(payload, "bad").unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id, "src-a");
+        assert_eq!(items[0].title, "论文 A");
+        assert_eq!(items[1].title, "src-b");
+
+        assert!(parse_notebook_sources(json!({"status": "success"}), "bad").is_err());
+    }
+
+    #[test]
+    fn binding_accepts_selected_remote_source_ids() {
+        let binding: Binding = serde_json::from_value(json!({
+            "notebookId": "8945ee75-e023-49db-95ac-ef2bb3f121e4",
+            "sources": {},
+            "sourceIds": ["src-a", "src-b"]
+        }))
+        .unwrap();
+        assert_eq!(binding.source_ids, vec!["src-a", "src-b"]);
+
+        let legacy: Binding = serde_json::from_value(json!({
+            "notebookId": "8945ee75-e023-49db-95ac-ef2bb3f121e4",
+            "sources": {}
+        }))
+        .unwrap();
+        assert!(legacy.source_ids.is_empty());
     }
 }

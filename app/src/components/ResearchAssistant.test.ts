@@ -6,6 +6,8 @@ import type { AgentStep, Course, PaperNotebook, ResearchConversation, ResearchPr
 
 const listLmNotebooksMock = vi.hoisted(() =>
   vi.fn((): Promise<{ id: string; title: string }[]> => Promise.resolve([])));
+const listLmSourcesMock = vi.hoisted(() =>
+  vi.fn((): Promise<{ id: string; title: string }[]> => Promise.resolve([])));
 
 const askMock = vi.fn();
 const cancelMock = vi.fn();
@@ -109,6 +111,7 @@ vi.mock("../api", async (importOriginal) => {
     loadResearchHistory: (...a: unknown[]) => loadHistoryMock(...a),
     loadPaperNotebooks: (...a: unknown[]) => loadNotebooksMock(...a),
     listNotebookLmNotebooks: listLmNotebooksMock,
+    listNotebookLmSources: listLmSourcesMock,
     listSkills: (...a: unknown[]) => listSkillsMock(...a),
     listAgentMemories: (...a: unknown[]) => listMindsMock(...a),
     deleteAgentMemory: (...a: unknown[]) => deleteMindMock(...a),
@@ -160,6 +163,8 @@ beforeEach(() => {
   loadHistoryMock.mockReset().mockResolvedValue([]);
   listSkillsMock.mockReset().mockResolvedValue(CATALOG);
   listMindsMock.mockReset().mockResolvedValue([]);
+  listLmNotebooksMock.mockReset().mockResolvedValue([]);
+  listLmSourcesMock.mockReset().mockResolvedValue([]);
   deleteMindMock.mockReset().mockResolvedValue(true);
   prefsMock.mockReset().mockResolvedValue({ crossSessionRecall: false });
   setPrefsMock.mockReset().mockImplementation(async (enabled: boolean) => ({ crossSessionRecall: enabled }));
@@ -1698,6 +1703,41 @@ describe("ResearchAssistant Studio artifacts", () => {
     expect(binding.notebookId).toBe("nb-match");
     // 映射还不完整：面板自动展开引导补全，引擎留在 MatrixStudy。
     expect(w.find("fieldset").exists()).toBe(true);
+    w.unmount();
+  });
+
+  it("shows only the opened NotebookLM notebook's sources and checks them all by default", async () => {
+    loadHistoryMock.mockResolvedValue([]);
+    listLmSourcesMock.mockResolvedValue([
+      { id: "src-a", title: "笔记本来源 A" },
+      { id: "src-b", title: "笔记本来源 B" },
+    ]);
+    const w = mountAssistant();
+    await flushPromises();
+    const assistant = w.vm as unknown as { openNotebookLmNotebook: (id: string, title?: string) => Promise<void> };
+    await assistant.openNotebookLmNotebook("8945ee75-e023-49db-95ac-ef2bb3f121e4", "波束空间论文");
+    await flushPromises();
+    expect(listLmSourcesMock).toHaveBeenCalledWith("8945ee75-e023-49db-95ac-ef2bb3f121e4");
+    // 本地文献不出现在来源栏，只展示笔记本自己的来源。
+    expect(w.find('[data-source-check="paper-demo"]').exists()).toBe(false);
+    expect(w.get('[data-role="source-list"]').text()).toContain("笔记本来源 A");
+    expect(w.get('[data-role="source-list"]').text()).toContain("笔记本来源 B");
+    expect((w.get('[data-source-check="src-a"]').element as HTMLInputElement).checked).toBe(true);
+    expect((w.get('[data-source-check="src-b"]').element as HTMLInputElement).checked).toBe(true);
+    expect((w.get('[data-role="source-all"] input').element as HTMLInputElement).checked).toBe(true);
+    // 取消勾选一篇后发送：只把剩余来源 ID 传给 NotebookLM。
+    await w.find('[data-source-check="src-a"]').setValue(false);
+    askMock.mockResolvedValue({
+      ...structuredClone(CONVERSATION),
+      turns: [{ ...structuredClone(CONVERSATION.turns[0]), provider: "notebooklm" }],
+    });
+    await w.find('textarea[aria-label="研究问题"]').setValue("这份资料主要讲什么？");
+    await w.get('form.composer button[type="submit"]').trigger("submit");
+    await flushPromises();
+    const calls = askMock.mock.calls;
+    const request = calls[calls.length - 1]?.[0] as ResearchRequest;
+    expect(request.notebooklm?.notebookId).toBe("8945ee75-e023-49db-95ac-ef2bb3f121e4");
+    expect(request.notebooklm?.sourceIds).toEqual(["src-b"]);
     w.unmount();
   });
 
