@@ -11,6 +11,6 @@ BIN=src-tauri/target/release/app
 BUNDLE=src-tauri/target/release/bundle/macos/MatrixStudy.app/Contents/MacOS/app
 cp "$BIN" "$BUNDLE"
 codesign --force -s - src-tauri/target/release/bundle/macos/MatrixStudy.app
-# notebooklm-mcp zh-CN loading-phrase patch (idempotent; MCP daemon spawns fresh per app start)
-python3 "$(dirname "$0")/patch-notebooklm-mcp.py"
+# notebooklm-mcp zh-CN loading-phrase + discover_notebooks patches (idempotent; MCP daemon spawns fresh per app start)
+python3 "$(cd "$(dirname "$0")" && pwd)/patch-notebooklm-mcp.py"
 echo "bundle updated: $BUNDLE"
