@@ -140,6 +140,22 @@ describe("SettingsPanel", () => {
     expect(saveMock).not.toHaveBeenCalled();
   });
 
+  it("organizes settings into tabs and switches panes", async () => {
+    const w = mountPanel();
+    const tabs = w.findAll("[data-role='settings-tab']");
+    expect(tabs.map((tab) => tab.text())).toEqual(["外观", "技能", "模型", "生图", "MCP", "提示词"]);
+    expect(tabs[0].attributes("aria-selected")).toBe("true");
+    expect((w.get("[data-role='settings-pane'][data-pane='appearance']").element as HTMLElement).style.display).not.toBe("none");
+    expect((w.get("[data-role='settings-pane'][data-pane='model']").element as HTMLElement).style.display).toBe("none");
+    await tabs[2].trigger("click");
+    expect(w.get("[data-role='settings-tab'][data-tab='model']").attributes("aria-selected")).toBe("true");
+    expect((w.get("[data-role='settings-pane'][data-pane='model']").element as HTMLElement).style.display).not.toBe("none");
+    expect((w.get("[data-role='settings-pane'][data-pane='appearance']").element as HTMLElement).style.display).toBe("none");
+    // 页签之间可用左右方向键切换。
+    await w.get("[data-role='settings-tab'][data-tab='model']").trigger("keydown", { key: "ArrowRight" });
+    expect(w.get("[data-role='settings-tab'][data-tab='imagegen']").attributes("aria-selected")).toBe("true");
+  });
+
   it("shows the currently resolved provider", () => {
     const w = mountPanel();
     expect(w.find("[data-role='current-model']").text()).toContain("MiniMax");

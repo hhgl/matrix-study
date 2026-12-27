@@ -28,6 +28,28 @@ import { useSkillsStore } from "../stores/skills";
 const props = defineProps<{ current: LlmConfig | null; visible: boolean }>();
 const theme = defineModel<ColorTheme>("theme", { default: "light" });
 const emit = defineEmits<{ (e: "close"): void }>();
+
+// 设置按类别分页，避免单页滚动过长。
+const tabs = [
+  { id: "appearance", label: "外观" },
+  { id: "skills", label: "技能" },
+  { id: "model", label: "模型" },
+  { id: "imagegen", label: "生图" },
+  { id: "mcp", label: "MCP" },
+  { id: "prompts", label: "提示词" },
+] as const;
+type TabId = (typeof tabs)[number]["id"];
+const activeTab = ref<TabId>("appearance");
+
+function onTabKeydown(event: KeyboardEvent, index: number) {
+  if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+  event.preventDefault();
+  const step = event.key === "ArrowRight" ? 1 : -1;
+  const next = (index + step + tabs.length) % tabs.length;
+  activeTab.value = tabs[next].id;
+  const el = document.getElementById(`settings-tab-${activeTab.value}`);
+  (el as HTMLElement | null)?.focus();
+}
 const llm = useLlmConfig();
 const skills = useSkillsStore();
 const skillSource = ref("");
@@ -330,6 +352,34 @@ async function test() {
         <button type="button" aria-label="关闭设置" class="close" data-action="close-settings" @click="emit('close')">✕</button>
       </header>
 
+      <div class="tabs" role="tablist" aria-label="设置分类">
+        <button
+          v-for="(tab, index) in tabs"
+          :id="`settings-tab-${tab.id}`"
+          :key="tab.id"
+          type="button"
+          role="tab"
+          class="tab"
+          :class="{ active: activeTab === tab.id }"
+          :aria-selected="activeTab === tab.id"
+          :aria-controls="`settings-pane-${tab.id}`"
+          :tabindex="activeTab === tab.id ? 0 : -1"
+          :data-role="'settings-tab'"
+          :data-tab="tab.id"
+          @click="activeTab = tab.id"
+          @keydown="onTabKeydown($event, index)"
+        >{{ tab.label }}</button>
+      </div>
+
+      <div class="tab-body">
+      <div
+        v-show="activeTab === 'appearance'"
+        id="settings-pane-appearance"
+        role="tabpanel"
+        aria-labelledby="settings-tab-appearance"
+        data-role="settings-pane"
+        data-pane="appearance"
+      >
       <fieldset class="appearance">
         <legend>应用配色</legend>
         <div class="theme-options">
@@ -340,8 +390,16 @@ async function test() {
           </label>
         </div>
       </fieldset>
+      </div>
 
-      <h3 class="section-title">技能库</h3>
+      <div
+        v-show="activeTab === 'skills'"
+        id="settings-pane-skills"
+        role="tabpanel"
+        aria-labelledby="settings-tab-skills"
+        data-role="settings-pane"
+        data-pane="skills"
+      >
       <section class="skills" data-role="skills-section">
         <p class="current" data-role="skills-root">
           应用内副本：<b>{{ skills.root || "—" }}</b>
@@ -380,8 +438,16 @@ async function test() {
           <li v-for="(issue, i) in skills.issues" :key="i">{{ issue.id }}：{{ issue.message }}</li>
         </ul>
       </section>
+      </div>
 
-      <h3 class="section-title">模型设置</h3>
+      <div
+        v-show="activeTab === 'model'"
+        id="settings-pane-model"
+        role="tabpanel"
+        aria-labelledby="settings-tab-model"
+        data-role="settings-pane"
+        data-pane="model"
+      >
       <p class="current" data-role="current-model">
         当前使用：<b>{{ current?.providerName || "未知" }}</b>
         <span v-if="current"> · {{ current.model }} · {{ current.baseUrl }}</span>
@@ -411,8 +477,16 @@ async function test() {
           {{ saving ? "保存中…" : "保存" }}
         </button>
       </footer>
+      </div>
 
-      <h3 class="section-title">生图 API</h3>
+      <div
+        v-show="activeTab === 'imagegen'"
+        id="settings-pane-imagegen"
+        role="tabpanel"
+        aria-labelledby="settings-tab-imagegen"
+        data-role="settings-pane"
+        data-pane="imagegen"
+      >
       <section class="imagegen" data-role="imagegen-section">
         <p class="current">论文对话中模型要求画图时调用（MaiziAI 兼容接口）。留空 API Key 时生图请求会提示先配置。</p>
         <div class="grid">
@@ -431,8 +505,16 @@ async function test() {
           </button>
         </footer>
       </section>
+      </div>
 
-      <h3 class="section-title">MCP 服务</h3>
+      <div
+        v-show="activeTab === 'mcp'"
+        id="settings-pane-mcp"
+        role="tabpanel"
+        aria-labelledby="settings-tab-mcp"
+        data-role="settings-pane"
+        data-pane="mcp"
+      >
       <section class="mcp" data-role="mcp-section">
         <p class="current">已配置的 MCP 服务（stdio 子进程）。配置后研究助手的工具循环会自动获得 mcp_discover / mcp_call 两个工具，可发现并调用这些服务。</p>
         <ul class="mcp-servers" v-if="mcpServers.length">
@@ -469,8 +551,16 @@ async function test() {
           </button>
         </footer>
       </section>
+      </div>
 
-      <h3 class="section-title">提示词</h3>
+      <div
+        v-show="activeTab === 'prompts'"
+        id="settings-pane-prompts"
+        role="tabpanel"
+        aria-labelledby="settings-tab-prompts"
+        data-role="settings-pane"
+        data-pane="prompts"
+      >
       <section class="prompts" data-role="prompts-section">
         <p class="current">每类回答的行为提示词。留空即用内置默认；改动保存到应用数据目录的 prompts.json，下次请求生效。</p>
         <label class="prompt-picker">选择提示词
@@ -510,6 +600,8 @@ async function test() {
           </button>
         </footer>
       </section>
+      </div>
+      </div>
     </div>
   </div>
 </template>
@@ -524,16 +616,19 @@ async function test() {
   background: rgba(0, 0, 0, 0.45);
 }
 .panel {
-  width: min(560px, 92vw);
+  width: min(620px, 94vw);
   padding: 16px 18px;
-  max-height: 92vh;
-  overflow-y: auto;
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   border: 1px solid var(--border, #3a3f4b);
   border-radius: 10px;
   background: var(--panel, #23262e);
   color: inherit;
 }
 .head {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -550,9 +645,43 @@ async function test() {
   cursor: pointer;
   font-size: 14px;
 }
-.appearance { border: 1px solid var(--line); border-radius: 8px; margin: 14px 0; padding: 8px 10px 10px; }
-.appearance legend, .section-title { font-size: 13px; font-weight: 600; }
-.section-title { margin: 12px 0 8px; }
+.tabs {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-bottom: 8px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.tab {
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  opacity: 0.72;
+}
+.tab:hover { opacity: 1; background: var(--bg-elev); }
+.tab.active {
+  opacity: 1;
+  font-weight: 600;
+  background: var(--bg-elev);
+  border-color: var(--border, #3a3f4b);
+  color: var(--accent);
+}
+.tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tab-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.tab-body > [role="tabpanel"] > :first-child { margin-top: 0; }
+.appearance { border: 1px solid var(--line); border-radius: 8px; margin: 0; padding: 8px 10px 10px; }
+.appearance legend { font-size: 13px; font-weight: 600; }
 .theme-options { display: flex; flex-wrap: wrap; gap: 6px 14px; }
 .theme-option { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; font-size: 13px; }
 .theme-swatch {
