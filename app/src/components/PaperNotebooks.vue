@@ -380,13 +380,12 @@ function exportMarkdown() {
       <div v-else-if="visibleRemoteNotebooks.length" class="library-body grid">
         <article v-for="item in visibleRemoteNotebooks" :key="item.id" class="notebook-card remote"
           :data-notebook-id="item.id"
-          @dblclick="openRemoteNotebook(item)">
-          <button type="button" class="card-open" :title="`${item.title}（双击在研究助手中打开）`"
-            @click="openRemoteNotebook(item)">
+          @click="openRemoteNotebook(item)">
+          <div class="card-open" :title="`${item.title}（单击在研究助手中打开）`">
             <span class="card-emoji" aria-hidden="true">📓</span>
             <strong>{{ item.title || item.id }}</strong>
             <p class="card-meta">NotebookLM · {{ item.id.slice(0, 8) }}</p>
-          </button>
+          </div>
         </article>
       </div>
       <div v-else-if="remoteListed" class="empty">
