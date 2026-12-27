@@ -1,7 +1,5 @@
-// Three-pane linkage store: which episode/time is playing and which PDF page
-// is shown. It owns the "follow mode" rule: while following, the PDF page
-// tracks the segment under the playhead; a manual page flip suspends follow
-// until the user jumps/seeks again.
+// 联动 store：当前播放的集与时间、当前显示的 PDF 页。
+// 播放时 PDF 自动跟随播放头所在的小节；用户手动翻页后暂停跟随，直到下一次显式跳转。
 
 import { defineStore } from "pinia";
 import { segmentAt, type Index, type Segment } from "../lib/segmentQuery";
@@ -12,8 +10,7 @@ interface State {
   currentTime: number;
   pdfPage: number;
   activeSection: string;
-  followMode: boolean;
-  /** Temporarily true after the user manually flips the PDF; cleared on jump. */
+  /** 用户手动翻页后为 true；下一次跳转时清除。 */
   followSuspended: boolean;
 }
 
@@ -34,7 +31,6 @@ export const useLinkageStore = defineStore("linkage", {
     currentTime: 0,
     pdfPage: 0,
     activeSection: "",
-    followMode: true,
     followSuspended: false,
   }),
   actions: {
@@ -51,12 +47,10 @@ export const useLinkageStore = defineStore("linkage", {
       this.pdfPage = pdfPage ?? seg?.pdfPage ?? this.pdfPage;
       this.activeSection = seg?.section ?? "";
     },
-    /** Called on the video's timeupdate event. While following (and not
-     *  suspended by a manual flip), updates the PDF page when the segment
-     *  under the playhead changes. */
+    /** 视频 timeupdate 时调用；未被手动翻页挂起时，播放头跨到新小节就切换 PDF 页。 */
     updateTime(timeSec: number) {
       this.currentTime = timeSec;
-      if (!this.followMode || this.followSuspended) return;
+      if (this.followSuspended) return;
       const seg = segmentFor(this.index, this.currentEpisodeId, timeSec);
       if (seg) {
         if (seg.section !== this.activeSection) {
@@ -74,10 +68,6 @@ export const useLinkageStore = defineStore("linkage", {
     setPdfPage(page: number) {
       this.pdfPage = page;
       this.followSuspended = true;
-    },
-    toggleFollowMode() {
-      this.followMode = !this.followMode;
-      if (this.followMode) this.followSuspended = false;
     },
   },
 });

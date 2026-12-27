@@ -42,11 +42,10 @@ const INDEX = {
 describe("useLinkageStore", () => {
   beforeEach(() => setActivePinia(createPinia()));
 
-  it("defaults: no episode, no page, followMode on, not suspended", () => {
+  it("defaults: no episode, no page, not suspended", () => {
     const s = useLinkageStore();
     expect(s.currentEpisodeId).toBe("");
     expect(s.pdfPage).toBe(0);
-    expect(s.followMode).toBe(true);
     expect(s.followSuspended).toBe(false);
     expect(s.currentTime).toBe(0);
   });
@@ -79,7 +78,7 @@ describe("useLinkageStore", () => {
     // advance within the same segment -> page unchanged
     s.updateTime(400);
     expect(s.pdfPage).toBe(27);
-    // cross into the next segment -> page follows (followMode on)
+    // cross into the next segment -> page follows
     s.updateTime(600);
     expect(s.pdfPage).toBe(45);
     expect(s.activeSection).toBe("1.4");

@@ -2104,8 +2104,6 @@ async function reloadLlm() {
     <div v-show="!onTopics && !onResearch && !onDiary" class="main">
     <header class="titlebar">
       <span class="app-title">{{ emptyLibrary ? "资料库" : courses.active?.title ?? "课程" }}</span>
-      <span v-if="linkage.followMode" class="badge follow-on">跟随模式</span>
-      <span v-else class="badge follow-off">已暂停跟随</span>
       <button
         v-if="canAutoChapters && !chapterJob"
         class="chapter-auto-btn"
@@ -2901,14 +2899,6 @@ body,
   font-size: 11px;
   padding: 2px 8px;
   border-radius: 10px;
-}
-.follow-on {
-  background: rgba(106, 166, 255, 0.2);
-  color: var(--accent);
-}
-.follow-off {
-  background: rgba(200, 140, 60, 0.2);
-  color: var(--warning);
 }
 .layout-readout {
   font-size: 10px;
