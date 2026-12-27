@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from "vue";
 import { feedbackKey, loadFeedback, saveFeedback, toggleFeedback, type FeedbackMap, type FeedbackValue } from "../lib/researchFeedback";
 import {
-  askResearch, cancelResearch, deleteAgentMemory, deleteStudioArtifact, deleteStudioTask, exportStudioArtifact, getUserPreferences, listAgentMemories, listNotebookLmNotebooks, listStudioArtifacts, listStudioTasks, saveAgentMemory, setCandidateExtractionEnabled, setCrossSessionRecall,
+  askResearch, cancelResearch, deleteAgentMemory, deleteStudioArtifact, deleteStudioTask, discoverNotebookLmNotebooks, exportStudioArtifact, getUserPreferences, listAgentMemories, listNotebookLmNotebooks, listStudioArtifacts, listStudioTasks, saveAgentMemory, setCandidateExtractionEnabled, setCrossSessionRecall,
   reviseStudioArtifact, setAgentMemoryPinned, setAgentMemoryState,
   loginNotebookLm, loadPaperNotebooks, loadResearchHistory, onResearchProgress, openStudioArtifactPage, renameStudioArtifact, saveGeneratedImage, saveResearchNote,
   saveStudioArtifact,
@@ -53,6 +53,7 @@ const engine = computed<"matrixstudy" | "notebooklm">({
 const showNotebookLmPanel = computed(() => engine.value === "notebooklm" || bindPanelOpen.value);
 const remoteNotebooks = ref<{ id: string; title: string }[]>([]);
 const listing = ref(false);
+const discovering = ref(false);
 const loggingIn = ref(false);
 const reusingChrome = ref(false);
 const listed = ref(false);
@@ -70,6 +71,23 @@ async function refreshNotebooks() {
     listingError.value = String(cause);
   } finally {
     listing.value = false;
+  }
+}
+
+/// "刷新列表" — full remote scrape of notebook.google.com (~1 min, scrolls
+/// the library page). Falls back to the cached list when the scrape fails.
+async function discoverNotebooks() {
+  if (discovering.value) return;
+  discovering.value = true;
+  listingError.value = "";
+  try {
+    remoteNotebooks.value = await discoverNotebookLmNotebooks();
+    listed.value = true;
+  } catch (cause) {
+    listingError.value = String(cause);
+    if (!listed.value) await refreshNotebooks();
+  } finally {
+    discovering.value = false;
   }
 }
 
@@ -1566,7 +1584,10 @@ function sendSuggestion(questionText: string) {
                 <option v-for="item in remoteNotebooks" :key="item.id" :value="item.id">{{ item.title || item.id }}</option>
               </select>
             </label>
-            <button type="button" :disabled="listing || loggingIn" @click="refreshNotebooks">{{ listing ? "读取中…" : "刷新笔记本列表" }}</button>
+            <button type="button" :disabled="discovering || loggingIn" @click="void discoverNotebooks()"
+              data-role="discover-notebooks">
+              {{ discovering ? "正在抓取全部笔记本…（约 1 分钟）" : "刷新笔记本列表" }}
+            </button>
             <button v-if="!listed || listingError || loggingIn" type="button" :disabled="listing || loggingIn" @click="signIn()">
               {{ loggingIn && !reusingChrome ? "等待 Google 登录…" : "登录 NotebookLM" }}
             </button>

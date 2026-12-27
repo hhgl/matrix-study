@@ -1753,6 +1753,11 @@ export function listNotebookLmNotebooks(): Promise<{ id: string; title: string }
   return invoke("list_notebooklm_notebooks");
 }
 
+/// Full remote scrape of notebook.google.com (~1 min) — for the refresh action.
+export function discoverNotebookLmNotebooks(): Promise<{ id: string; title: string }[]> {
+  return invoke("discover_notebooklm_notebooks");
+}
+
 export function loginNotebookLm(fresh = false, reuseChrome = false): Promise<void> {
   return invoke("login_notebooklm", { fresh, reuseChrome });
 }

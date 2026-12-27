@@ -125,6 +125,29 @@ async function loadRemoteNotebooks() {
   }
 }
 
+const remoteDiscovering = ref(false);
+
+/// "刷新列表" — full remote scrape of notebook.google.com (~1 min, scrolls
+/// the library page). Keeps the cached grid on failure.
+async function discoverRemoteNotebooks() {
+  if (remoteDiscovering.value) return;
+  remoteDiscovering.value = true;
+  remoteError.value = "";
+  try {
+    const found = await invoke<RemoteNotebook[]>("discover_notebooklm_notebooks");
+    if (found.length) {
+      remoteNotebooks.value = found;
+      remoteListed.value = true;
+    } else {
+      remoteError.value = "远端没有抓到笔记本，已保留当前列表。";
+    }
+  } catch (cause) {
+    remoteError.value = String(cause);
+  } finally {
+    remoteDiscovering.value = false;
+  }
+}
+
 watch(landingTab, (tab) => {
   if (tab === "notebooklm") void loadRemoteNotebooks();
 });
@@ -371,8 +394,9 @@ function exportMarkdown() {
     <section v-if="!active && landingTab === 'notebooklm'" class="library-landing" aria-label="NotebookLM 笔记本">
       <div class="library-toolbar">
         <input v-model="libraryQuery" type="search" aria-label="搜索 NotebookLM 笔记本" placeholder="搜索笔记本" />
-        <button type="button" :disabled="remoteLoading" @click="remoteListed = false; void loadRemoteNotebooks()">
-          {{ remoteLoading ? "刷新中…" : "刷新列表" }}
+        <button type="button" :disabled="remoteDiscovering" @click="void discoverRemoteNotebooks()"
+          data-role="discover-notebooks">
+          {{ remoteDiscovering ? "正在抓取全部笔记本…（约 1 分钟）" : "刷新列表" }}
         </button>
       </div>
       <p v-if="remoteError" class="error-inline" role="alert">{{ remoteError }}</p>

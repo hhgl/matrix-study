@@ -230,9 +230,26 @@ pub(crate) async fn login_notebooklm(fresh: bool, reuse_chrome: bool) -> Result<
 
 #[tauri::command]
 pub(crate) async fn list_notebooklm_notebooks() -> Result<Vec<NotebookItem>, String> {
-    let payload = daemon_tool("list_notebooks", json!({}), Duration::from_secs(30)).await?;
+    parse_notebook_items(
+        daemon_tool("list_notebooks", json!({}), Duration::from_secs(30)).await?,
+        "NotebookLM 笔记本列表格式无法读取。",
+    )
+}
+
+/// Scrape the FULL remote notebook list from notebook.google.com.
+/// Slow (~1 min: opens the library page and scrolls until stable) — only
+/// wired to the explicit "刷新列表" action, not to tab opens.
+#[tauri::command]
+pub(crate) async fn discover_notebooklm_notebooks() -> Result<Vec<NotebookItem>, String> {
+    parse_notebook_items(
+        daemon_tool("discover_notebooks", json!({}), Duration::from_secs(180)).await?,
+        "NotebookLM 远端笔记本抓取结果无法读取。",
+    )
+}
+
+fn parse_notebook_items(payload: Value, malformed: &str) -> Result<Vec<NotebookItem>, String> {
     let parsed: ToolPayload =
-        serde_json::from_value(payload).map_err(|_| "NotebookLM 笔记本列表格式无法读取。")?;
+        serde_json::from_value(payload).map_err(|_| malformed.to_string())?;
     let notebooks = parsed
         .data
         .get("notebooks")
@@ -246,6 +263,7 @@ pub(crate) async fn list_notebooklm_notebooks() -> Result<Vec<NotebookItem>, Str
             let title = entry
                 .get("name")
                 .and_then(Value::as_str)
+                .or_else(|| entry.get("title").and_then(Value::as_str))
                 .unwrap_or("未命名笔记本")
                 .to_string();
             Some(NotebookItem { id, title })
