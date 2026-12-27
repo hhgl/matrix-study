@@ -184,6 +184,9 @@ let unlistenProgress: (() => void) | undefined;
 const activeGroupId = ref("");
 const activeGroup = computed(() => props.paperGroups?.find(({ id }) => id === activeGroupId.value));
 watch(() => props.paperGroups, (groups) => {
+  // notebooklm:<id> sentinel groups belong to standalone NotebookLM threads,
+  // not paper libraries — leave them alone.
+  if (activeGroupId.value.startsWith("notebooklm:")) return;
   if (groups?.length && !groups.some(({ id }) => id === activeGroupId.value)) {
     activeGroupId.value = groups[0].id;
   }
@@ -713,7 +716,9 @@ async function openNotebookLmNotebook(id: string, title?: string) {
   switchTo(ownerThread);
   notebookId.value = null;
   restoreBinding();
-  activeGroupId.value = "";
+  // Sentinel group: keeps the paperGroups watcher from snapping back to the
+  // first library, and keys the accumulating conversation per notebook.
+  activeGroupId.value = `notebooklm:${id}`;
   sourceIds.value = [];
   associateNotebook(id);
   if (title) lastRemoteTitle.value = title;
