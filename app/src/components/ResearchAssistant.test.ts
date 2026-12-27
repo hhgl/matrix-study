@@ -1672,7 +1672,7 @@ describe("ResearchAssistant Studio artifacts", () => {
     w.unmount();
   });
 
-  it("routes unbound threads to MatrixStudy and offers the binding entry", async () => {
+  it("routes unbound threads to MatrixStudy without a manual binding panel", async () => {
     loadHistoryMock.mockResolvedValue([]);
     const w = mountAssistant([{ id: "topic-1", name: "爱立信文献", paperIds: ["paper-demo"] }]);
     await flushPromises();
@@ -1682,10 +1682,7 @@ describe("ResearchAssistant Studio artifacts", () => {
     const chip = w.get('[data-role="engine-chip"]');
     expect(chip.attributes("data-engine")).toBe("matrixstudy");
     expect(chip.text()).toContain("MatrixStudy");
-    await w.get('[data-action="engine-bind"]').trigger("click");
-    // 打开绑定面板，可再收起。
-    expect(w.find("fieldset").exists()).toBe(true);
-    await w.get('[data-action="bind-panel-close"]').trigger("click");
+    expect(w.find('[data-action="engine-bind"]').exists()).toBe(false);
     expect(w.find("fieldset").exists()).toBe(false);
     w.unmount();
   });
@@ -1701,8 +1698,8 @@ describe("ResearchAssistant Studio artifacts", () => {
     await flushPromises();
     const binding = JSON.parse(localStorage.getItem("matrixstudy.notebooklm.topic-1")!) as { notebookId: string };
     expect(binding.notebookId).toBe("nb-match");
-    // 映射还不完整：面板自动展开引导补全，引擎留在 MatrixStudy。
-    expect(w.find("fieldset").exists()).toBe(true);
+    // 没有手动绑定面板。
+    expect(w.find("fieldset").exists()).toBe(false);
     w.unmount();
   });
 

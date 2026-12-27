@@ -4,7 +4,7 @@ import { feedbackKey, loadFeedback, saveFeedback, toggleFeedback, type FeedbackM
 import {
   askResearch, cancelResearch, deleteAgentMemory, deleteStudioArtifact, deleteStudioTask, exportStudioArtifact, getUserPreferences, listAgentMemories, listNotebookLmNotebooks, listNotebookLmSources, listStudioArtifacts, listStudioTasks, saveAgentMemory, setCandidateExtractionEnabled, setCrossSessionRecall,
   reviseStudioArtifact, setAgentMemoryPinned, setAgentMemoryState,
-  loginNotebookLm, loadPaperNotebooks, loadResearchHistory, onResearchProgress, openStudioArtifactPage, renameStudioArtifact, saveGeneratedImage, saveResearchNote,
+  loadPaperNotebooks, loadResearchHistory, onResearchProgress, openStudioArtifactPage, renameStudioArtifact, saveGeneratedImage, saveResearchNote,
   saveStudioArtifact,
   type AgentMemory, type AgentStep, type Course, type PaperNotebook, type ResearchConversation, type ResearchMode,
   type ResearchProgress, type ResearchRequest, type ResearchTurn, type StudioArtifact, type StudioArtifactKind, type StudioTask,
@@ -38,50 +38,25 @@ const busy = ref(false);
  * The selector is gone — the only manual control is the 扩展分析 override.
  */
 const engineOverride = ref<"matrixstudy" | null>(null);
-const bindPanelOpen = ref(false);
 const engine = computed<"matrixstudy" | "notebooklm">({
   get: () => engineOverride.value ?? (bindingValid.value ? "notebooklm" : "matrixstudy"),
   set: (value: "matrixstudy" | "notebooklm") => {
-    if (value === "notebooklm") {
-      engineOverride.value = null;
-      bindPanelOpen.value = true;
-    } else {
-      engineOverride.value = "matrixstudy";
-    }
+    engineOverride.value = value === "notebooklm" ? null : "matrixstudy";
   },
 });
-const showNotebookLmPanel = computed(() => engine.value === "notebooklm" || bindPanelOpen.value);
 const remoteNotebooks = ref<{ id: string; title: string }[]>([]);
 const listing = ref(false);
-const loggingIn = ref(false);
 const listed = ref(false);
-const listingError = ref("");
 async function refreshNotebooks() {
   if (listing.value) return;
   listing.value = true;
-  listingError.value = "";
   try {
     remoteNotebooks.value = await listNotebookLmNotebooks();
     listed.value = true;
-  } catch (cause) {
+  } catch {
     if (!listed.value) remoteNotebooks.value = [];
-    listingError.value = String(cause);
   } finally {
     listing.value = false;
-  }
-}
-
-async function signIn(fresh = false) {
-  if (loggingIn.value || listing.value) return;
-  loggingIn.value = true;
-  listingError.value = "";
-  try {
-    await loginNotebookLm(fresh);
-    await refreshNotebooks();
-  } catch (cause) {
-    listingError.value = String(cause);
-  } finally {
-    loggingIn.value = false;
   }
 }
 
@@ -95,9 +70,7 @@ function associateNotebook(id: string) {
     localStorage.setItem(bindingKey.value, JSON.stringify({
       notebookId: id, sources: {},
     }));
-  } catch {
-    listingError.value = "已在当前窗口关联，无法保存到本地。";
-  }
+  } catch { /* 无法写入 localStorage 时只在当前窗口有效。 */ }
 }
 const remoteNotebook = ref("");
 const remoteSources = ref<Record<string, string>>({});
@@ -735,7 +708,7 @@ function setSources(ids: string[], topicId?: string, initialQuestion?: string, i
 }
 
 /// 自动加载：读取远端笔记本列表，标题与专题相同的笔记本自动关联。
-/// 未登录或列表读取失败时静默——面板里仍可手动登录/选择。
+/// 未登录或列表读取失败时静默，该专题留在 MatrixStudy 引擎。
 async function autoBindTopic(topicId?: string | null) {
   if (!topicId || remoteNotebook.value) return;
   const topicTitle = props.paperGroups?.find(group => group.id === topicId)?.name?.trim();
@@ -745,9 +718,7 @@ async function autoBindTopic(topicId?: string | null) {
       ? remoteNotebooks.value.find(item => (item.title ?? "").trim() === topicTitle)
       : undefined;
     if (match) associateNotebook(match.id);
-  } catch { /* 未登录等：留在 MatrixStudy，面板可手动绑定 */ }
-  // 已选笔记本但来源映射不完整：展开绑定面板提示补全。
-  if (remoteNotebook.value && !bindingValid.value && sourceIds.value.length) bindPanelOpen.value = true;
+  } catch { /* 未登录等：留在 MatrixStudy */ }
 }
 
 defineExpose({ setSources, openNotebookLmNotebook });
@@ -769,7 +740,6 @@ async function openNotebookLmNotebook(id: string, title?: string) {
   sourceIds.value = [];
   associateNotebook(id);
   if (title) lastRemoteTitle.value = title;
-  bindPanelOpen.value = false;
   if (!listed.value && !listing.value) void refreshNotebooks();
   // Jumped from the library listing: engine is decided by the binding alone.
   // Runs after the pending watcher flush so a stale switchTo() cannot flip it.
@@ -1602,42 +1572,10 @@ function sendSuggestion(questionText: string) {
             </button>
           </div>
           <p v-if="selectedSourceCount < minimumSources" class="notice">此模式至少需要选择 {{ minimumSources }} 篇文献。</p>
-          <fieldset v-if="showNotebookLmPanel" :disabled="busy">
-            <label v-if="activeMemories.length" class="memory-recall-toggle" data-role="attach-memory-toggle">
-              <input type="checkbox" v-model="attachMemoryOnce" />
-              把本地长期记忆附到本次提问（{{ activeMemories.length }} 条可用，将发送至 NotebookLM）
-            </label>
-            <legend>绑定已有 NotebookLM 笔记本</legend>
-            <label>NotebookLM 笔记本
-              <select :value="remoteNotebook"  :disabled="listing || loggingIn"
-                @change="associateNotebook(($event.target as HTMLSelectElement).value)">
-                <option value="">选择要关联的笔记本</option>
-                <option v-if="remoteNotebook && !remoteNotebooks.some(item => item.id === remoteNotebook)"
-                  :value="remoteNotebook">已关联 · {{ remoteNotebook }}</option>
-                <option v-for="item in remoteNotebooks" :key="item.id" :value="item.id">{{ item.title || item.id }}</option>
-              </select>
-            </label>
-            <button type="button" :disabled="listing || loggingIn" @click="void refreshNotebooks()"
-              data-role="refresh-notebooks">
-              {{ listing ? "正在读取笔记本列表…" : "刷新笔记本列表" }}
-            </button>
-            <button v-if="!listed || listingError || loggingIn" type="button" :disabled="listing || loggingIn" @click="signIn()">
-              {{ loggingIn ? "等待 Google 登录…" : "登录 NotebookLM" }}
-            </button>
-            <p v-if="loggingIn" role="status">请在打开的浏览器窗口完成 Google 登录，成功后将自动加载笔记本。</p>
-            <p v-if="listingError" role="alert">{{ listingError }}</p>
-            <button v-if="listingError && !loggingIn && !listing" type="button" @click="signIn(true)">
-              清除旧会话并重新登录
-            </button>
-            <p v-else-if="listed && !remoteNotebooks.length" role="status">账号里没有可用的笔记本。</p>
-            <label v-for="id in (remoteNotebook ? sourceIds : [])" :key="id">
-              {{ documents.find(item => item.id === id)?.title ?? id }} 的 NotebookLM 来源 ID
-              <input v-model.trim="remoteSources[id]" required />
-            </label>
-            <p class="scope">发送问题到已绑定的 NotebookLM 笔记本。请绑定对应版本的现有来源。</p>
-            <button v-if="engine !== 'notebooklm' && !loggingIn" type="button"
-              data-action="bind-panel-close" @click="bindPanelOpen = false">收起绑定</button>
-          </fieldset>
+          <label v-if="engine === 'notebooklm' && activeMemories.length" class="memory-recall-toggle" data-role="attach-memory-toggle">
+            <input type="checkbox" v-model="attachMemoryOnce" />
+            把本地长期记忆附到本次提问（{{ activeMemories.length }} 条可用，将发送至 NotebookLM）
+          </label>
           <div v-if="optionsOpen" class="options">
             <select v-model="mode" aria-label="研究模式" :disabled="busy">
               <option v-for="(label, id) in modeLabels" :key="id" :value="id">{{ label }}</option>
@@ -1653,9 +1591,6 @@ function sendSuggestion(questionText: string) {
               <button v-else-if="bindingValid" type="button" class="engine-toggle"
                 data-action="engine-auto" :disabled="busy"
                 @click="engineOverride = null">返回 NotebookLM 分析</button>
-              <button v-else type="button" class="engine-toggle"
-                data-action="engine-bind" :disabled="busy"
-                @click="bindPanelOpen = true">连接 NotebookLM 笔记本</button>
             </div>
           </div>
         </form>
