@@ -33,4 +33,10 @@ describe("DeckDialog", () => {
     expect(w.emitted("close")).toBeTruthy();
     w.unmount();
   });
+
+  it("hides the outline review option when the remote generator does not support it", () => {
+    const w = mount(DeckDialog, { props: { ...base, outlineSupported: false } });
+    expect(w.find('[data-role="deck-outline-toggle"]').exists()).toBe(false);
+    w.unmount();
+  });
 });

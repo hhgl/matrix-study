@@ -1774,6 +1774,22 @@ export interface NotebookLmStudioListing {
   items: NotebookLmStudioItem[];
 }
 
+export type NotebookLmSlideFormat = "detailed_deck" | "presenter_slides";
+
+export interface NotebookLmSlideDeckInput {
+  notebookId: string;
+  sourceIds: string[];
+  slideFormat: NotebookLmSlideFormat;
+  slideLength: "short" | "default";
+  language: string;
+  focusPrompt: string;
+}
+
+export interface NotebookLmStudioCreation {
+  artifactId: string;
+  status: string;
+}
+
 export function listNotebookLmNotebooks(): Promise<{ id: string; title: string }[]> {
   return invoke("list_notebooklm_notebooks");
 }
@@ -1784,6 +1800,14 @@ export function listNotebookLmSources(notebookId: string): Promise<NotebookLmSou
 
 export function listNotebookLmStudio(notebookId: string): Promise<NotebookLmStudioListing> {
   return invoke("list_notebooklm_studio", { notebookId });
+}
+
+export function createNotebookLmSlideDeck(input: NotebookLmSlideDeckInput): Promise<NotebookLmStudioCreation> {
+  return invoke("create_notebooklm_slide_deck", { ...input });
+}
+
+export function getNotebookLmStudioItem(notebookId: string, artifactId: string): Promise<NotebookLmStudioItem> {
+  return invoke("get_notebooklm_studio_item", { notebookId, artifactId });
 }
 
 export function loginNotebookLm(fresh = false): Promise<void> {

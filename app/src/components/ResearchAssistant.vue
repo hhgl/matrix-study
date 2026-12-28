@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from "vue";
 import { feedbackKey, loadFeedback, saveFeedback, toggleFeedback, type FeedbackMap, type FeedbackValue } from "../lib/researchFeedback";
 import {
-  askResearch, cancelResearch, deleteAgentMemory, deleteStudioArtifact, deleteStudioTask, exportStudioArtifact, getUserPreferences, listAgentMemories, listNotebookLmNotebooks, listNotebookLmSources, listNotebookLmStudio, listStudioArtifacts, listStudioTasks, saveAgentMemory, setCandidateExtractionEnabled, setCrossSessionRecall,
+  askResearch, cancelResearch, createNotebookLmSlideDeck, deleteAgentMemory, deleteStudioArtifact, deleteStudioTask, exportStudioArtifact, getNotebookLmStudioItem, getUserPreferences, listAgentMemories, listNotebookLmNotebooks, listNotebookLmSources, listNotebookLmStudio, listStudioArtifacts, listStudioTasks, saveAgentMemory, setCandidateExtractionEnabled, setCrossSessionRecall,
   reviseStudioArtifact, setAgentMemoryPinned, setAgentMemoryState,
   loadPaperNotebooks, loadResearchHistory, onResearchProgress, openStudioArtifactPage, renameStudioArtifact, saveGeneratedImage, saveResearchNote,
   saveStudioArtifact,
@@ -13,7 +13,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { pasteImagesInto } from "../lib/imagePaste";
 import { blobToBase64 } from "../lib/diary";
 import { renderMarkdown, renderMathText, stripCitationMarkers } from "../lib/renderMarkdown";
-import { remoteStudioItemMeta, remoteStudioMeta } from "../lib/notebookStudio";
+import { remoteStudioItemMeta, remoteStudioMeta, toNotebookLmSlideDeck } from "../lib/notebookStudio";
 import { buildDeckOutlinePrompt, buildDeckPrompt, buildFlashcardsPrompt, buildMindmapPrompt, buildQuizPrompt, buildReportPrompt, DEFAULT_REPORT_TEMPLATE, deriveArtifactTitle, isCompleteHtmlDocument, KIND_ICONS, KIND_LABELS, looksLikeHtmlDocument, STUDIO_CARDS, type DeckFormat, type ReportFormat } from "../lib/studio";
 import DeckDialog from "./DeckDialog.vue";
 import DeckOutlineDialog from "./DeckOutlineDialog.vue";
@@ -641,6 +641,100 @@ async function openRemoteStudioItem(item: NotebookLmStudioItem): Promise<void> {
   }
 }
 
+/// 远程演示文稿：提交给 NotebookLM 后轮询单项状态，完成后替换列表里的占位项。
+const REMOTE_DECK_POLL_MS = 8000;
+const REMOTE_DECK_MAX_POLLS = 225;
+const remoteDeckBusy = ref(false);
+const remoteDeckError = ref("");
+let remoteDeckToken = 0;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+/// 远端生成演示文稿要用的 NotebookLM 来源 ID：独立笔记本取来源栏勾选，
+/// 绑定本地文献的专题把本地文献映射成远端来源 ID。映射缺失时返回 null。
+function notebookLmDeckSources(): string[] | null {
+  if (sourceIds.value.length > 0) {
+    const mapped = sourceIds.value.map(id => remoteSources.value[id]?.trim() ?? "");
+    if (mapped.some(id => !id)) return null;
+    return mapped;
+  }
+  return remoteSelected.value.filter(Boolean);
+}
+
+function upsertRemoteStudioItem(item: NotebookLmStudioItem): void {
+  remoteStudioItems.value = [item, ...remoteStudioItems.value.filter(existing => existing.id !== item.id)];
+}
+
+async function waitForRemoteDeck(notebookId: string, artifactId: string, token: number): Promise<void> {
+  for (let attempt = 0; attempt < REMOTE_DECK_MAX_POLLS; attempt += 1) {
+    if (attempt > 0) await sleep(REMOTE_DECK_POLL_MS);
+    if (token !== remoteDeckToken || notebookId !== remoteNotebook.value.trim()) return;
+    try {
+      const item = await getNotebookLmStudioItem(notebookId, artifactId);
+      if (token !== remoteDeckToken || notebookId !== remoteNotebook.value.trim()) return;
+      upsertRemoteStudioItem(item);
+      if (item.status === "completed") {
+        remoteDeckBusy.value = false;
+        actionNotice.value = `演示文稿已生成：${item.title}`;
+        return;
+      }
+      if (item.status === "failed") {
+        remoteDeckBusy.value = false;
+        remoteDeckError.value = `NotebookLM 演示文稿生成失败：${item.errorReason || "未知原因"}`;
+        return;
+      }
+    } catch (cause) {
+      if (token !== remoteDeckToken || notebookId !== remoteNotebook.value.trim()) return;
+      remoteDeckBusy.value = false;
+      remoteDeckError.value = `读取 NotebookLM 演示文稿状态失败：${String(cause)}`;
+      return;
+    }
+  }
+  if (token !== remoteDeckToken) return;
+  remoteDeckBusy.value = false;
+  remoteDeckError.value = "等待 NotebookLM 生成演示文稿超时，请稍后点击「刷新」查看结果。";
+}
+
+async function confirmRemoteDeck(
+  notebookId: string,
+  options: Parameters<typeof toNotebookLmSlideDeck>[0],
+): Promise<void> {
+  const deckSources = notebookLmDeckSources();
+  if (!deckSources) {
+    remoteDeckError.value = "部分已选文献没有绑定 NotebookLM 来源，无法提交演示文稿。";
+    return;
+  }
+  const token = ++remoteDeckToken;
+  remoteDeckBusy.value = true;
+  remoteDeckError.value = "";
+  try {
+    const creation = await createNotebookLmSlideDeck({
+      notebookId,
+      sourceIds: deckSources,
+      ...toNotebookLmSlideDeck(options),
+    });
+    if (token !== remoteDeckToken || notebookId !== remoteNotebook.value.trim()) return;
+    // 先把排队中的任务放进列表（Completed 后会被轮询结果替换）。
+    upsertRemoteStudioItem({
+      id: creation.artifactId,
+      kind: "slide_deck",
+      title: "正在生成演示文稿…",
+      status: creation.status || "in_progress",
+      createdAt: new Date().toISOString(),
+      sourceCount: deckSources.length,
+      errorReason: null,
+      artifactUrl: null,
+    });
+    await waitForRemoteDeck(notebookId, creation.artifactId, token);
+  } catch (cause) {
+    if (token !== remoteDeckToken) return;
+    remoteDeckBusy.value = false;
+    remoteDeckError.value = `提交 NotebookLM 演示文稿失败：${String(cause)}`;
+  }
+}
+
 const STUDIO_TASK_STATUS_LABELS: Record<string, string> = {
   running: "上次退出时被打断",
   failed: "上次生成失败",
@@ -702,6 +796,7 @@ onMounted(async () => {
   });
 });
 onUnmounted(() => {
+  remoteDeckToken += 1;
   unlistenProgress?.();
   window.clearTimeout(copyTimer);
 });
@@ -1187,6 +1282,9 @@ watch(studioScope, () => {
 
 // NotebookLM 笔记本（独立或绑定）切换时，刷新远端生成的 Studio 产出物。
 watch(remoteNotebook, () => {
+  remoteDeckToken += 1;
+  remoteDeckBusy.value = false;
+  remoteDeckError.value = "";
   void loadRemoteStudio();
 });
 
@@ -1406,7 +1504,7 @@ const deckOutlineOpen = ref(false);
 const deckOutline = ref("");
 
 function generateArtifact(card: (typeof STUDIO_CARDS)[number]) {
-  if (busy.value) return;
+  if (busy.value || remoteDeckBusy.value) return;
   if (card.kind === "report") {
     reportDialogOpen.value = true;
     return;
@@ -1433,7 +1531,7 @@ function generateArtifact(card: (typeof STUDIO_CARDS)[number]) {
 /** Confirm the deck dialog: send either the outline-first step or the full
  *  HTML deck prompt, saving the answer as an html artifact in Studio. */
 function confirmDeck(): void {
-  if (busy.value) return;
+  if (busy.value || remoteDeckBusy.value) return;
   const card = STUDIO_CARDS.find(item => item.kind === "html");
   if (!card) return;
   const options = {
@@ -1443,6 +1541,11 @@ function confirmDeck(): void {
     description: deckDescription.value,
   };
   deckDialogOpen.value = false;
+  const remoteNotebookId = remoteNotebook.value.trim();
+  if (remoteNotebookId) {
+    void confirmRemoteDeck(remoteNotebookId, options);
+    return;
+  }
   if (deckOutlineFirst.value) {
     void send({ outlineStep: true, prompt: buildDeckOutlinePrompt(options), mode: card.mode });
     return;
@@ -1766,7 +1869,7 @@ function sendSuggestion(questionText: string) {
       </p>
       <div class="studio-cards">
         <button v-for="card in studioCards" :key="card.label" type="button" data-role="studio-card"
-          :title="card.text" :disabled="busy" @click="generateArtifact(card)">
+          :title="card.text" :disabled="busy || remoteDeckBusy" @click="generateArtifact(card)">
           <span class="card-icon" aria-hidden="true">{{ card.icon }}</span>{{ card.label }}
         </button>
       </div>
@@ -1823,6 +1926,10 @@ function sendSuggestion(questionText: string) {
           {{ remoteStudioLoading ? "读取中…" : "刷新" }}
         </button>
       </div>
+      <p v-if="remoteDeckBusy" class="scope" role="status" data-role="remote-deck-status">
+        正在 NotebookLM 生成演示文稿…完成后会自动显示在下面。
+      </p>
+      <p v-if="remoteDeckError" class="scope" role="alert" data-role="remote-deck-error">{{ remoteDeckError }}</p>
       <ul class="studio-notes" data-role="remote-studio">
         <li v-for="item in remoteStudioItems" :key="item.id" data-role="remote-studio-item"
           :data-kind="item.kind" :data-status="item.status">
@@ -1877,7 +1984,8 @@ function sendSuggestion(questionText: string) {
       @close="quizDialogOpen = false" @generate="confirmQuiz" />
     <DeckDialog v-if="deckDialogOpen" v-model:format="deckFormat" v-model:language="deckLanguage"
       v-model:duration="deckDuration" v-model:description="deckDescription" v-model:outline-first="deckOutlineFirst"
-      :sources-label="`${sourceIds.length} 个来源`" :busy="busy"
+      :sources-label="`${checkedSourceIds.length} 个来源`" :busy="busy || remoteDeckBusy"
+      :outline-supported="!remoteNotebook"
       @close="deckDialogOpen = false" @generate="confirmDeck" />
     <DeckOutlineDialog v-if="deckOutlineOpen" v-model:outline="deckOutline" :busy="busy"
       @close="deckOutlineOpen = false" @generate="confirmDeckOutline" />

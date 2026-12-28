@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { formatRelativeTime, remoteStudioItemMeta, remoteStudioMeta } from "./notebookStudio";
+import { formatRelativeTime, remoteStudioItemMeta, remoteStudioMeta, toNotebookLmSlideDeck } from "./notebookStudio";
 
 describe("remoteStudioMeta", () => {
   it("maps NotebookLM artifact types to Chinese labels and icons", () => {
@@ -49,5 +49,38 @@ describe("remoteStudioItemMeta", () => {
       .toBe("1 小时前 · 生成中");
     expect(remoteStudioItemMeta({ sourceCount: 2, createdAt: "2026-12-20T12:00:00Z", status: "failed" }, now))
       .toBe("2 个来源 · 7 天前 · 生成失败");
+  });
+});
+
+describe("toNotebookLmSlideDeck", () => {
+  it("maps formats, language and short length to NotebookLM slide deck options", () => {
+    expect(toNotebookLmSlideDeck({
+      format: "slides",
+      language: "en",
+      duration: "short",
+      description: "  面向新手  ",
+    })).toEqual({
+      slideFormat: "presenter_slides",
+      slideLength: "short",
+      language: "en",
+      focusPrompt: "面向新手",
+    });
+  });
+
+  it("defaults detailed format to detailed_deck and folds medium/long durations into the prompt", () => {
+    expect(toNotebookLmSlideDeck({
+      format: "detailed",
+      language: "zh",
+      duration: "medium",
+      description: "重点讲实验",
+    })).toEqual({
+      slideFormat: "detailed_deck",
+      slideLength: "default",
+      language: "zh-CN",
+      focusPrompt: "重点讲实验\n演示时长约 10 分钟，请控制页数和信息量。",
+    });
+    const long = toNotebookLmSlideDeck({ format: "detailed", language: "zh", duration: "long", description: "" });
+    expect(long.slideLength).toBe("default");
+    expect(long.focusPrompt).toContain("约 20 分钟");
   });
 });

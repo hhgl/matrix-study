@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import ResearchAssistant from "./ResearchAssistant.vue";
-import type { AgentStep, Course, PaperNotebook, ResearchConversation, ResearchProgress, ResearchRequest, SkillCatalog, StudioArtifact } from "../api";
+import type { AgentStep, Course, NotebookLmStudioItem, PaperNotebook, ResearchConversation, ResearchProgress, ResearchRequest, SkillCatalog, StudioArtifact } from "../api";
 
 const listLmNotebooksMock = vi.hoisted(() =>
   vi.fn((): Promise<{ id: string; title: string }[]> => Promise.resolve([])));
@@ -10,6 +10,8 @@ const listLmSourcesMock = vi.hoisted(() =>
   vi.fn((): Promise<{ id: string; title: string }[]> => Promise.resolve([])));
 const listLmStudioMock = vi.hoisted(() => vi.fn());
 const openUrlMock = vi.hoisted(() => vi.fn((..._args: unknown[]) => Promise.resolve()));
+const createDeckMock = vi.fn();
+const getStudioItemMock = vi.fn();
 
 const askMock = vi.fn();
 const cancelMock = vi.fn();
@@ -119,6 +121,8 @@ vi.mock("../api", async (importOriginal) => {
     listNotebookLmNotebooks: listLmNotebooksMock,
     listNotebookLmSources: listLmSourcesMock,
     listNotebookLmStudio: listLmStudioMock,
+    createNotebookLmSlideDeck: (...a: unknown[]) => createDeckMock(...a),
+    getNotebookLmStudioItem: (...a: unknown[]) => getStudioItemMock(...a),
     listSkills: (...a: unknown[]) => listSkillsMock(...a),
     listAgentMemories: (...a: unknown[]) => listMindsMock(...a),
     deleteAgentMemory: (...a: unknown[]) => deleteMindMock(...a),
@@ -173,6 +177,8 @@ beforeEach(() => {
   listLmNotebooksMock.mockReset().mockResolvedValue([]);
   listLmSourcesMock.mockReset().mockResolvedValue([]);
   listLmStudioMock.mockReset().mockResolvedValue({ notebookUrl: null, items: [] });
+  createDeckMock.mockReset().mockResolvedValue({ artifactId: "deck-new", status: "queued" });
+  getStudioItemMock.mockReset();
   openUrlMock.mockReset().mockResolvedValue(undefined);
   deleteMindMock.mockReset().mockResolvedValue(true);
   prefsMock.mockReset().mockResolvedValue({ crossSessionRecall: false });
@@ -1907,6 +1913,106 @@ describe("ResearchAssistant Studio artifacts", () => {
     await flushPromises();
     expect(w.get('[data-role="remote-studio-error"]').text()).toContain("NotebookLM 请求超时");
     expect(w.get('[data-role="studio"]').text()).toContain("报告");
+    w.unmount();
+  });
+
+  it("submits the deck dialog to NotebookLM for a notebook library and shows the finished deck", async () => {
+    loadHistoryMock.mockResolvedValue([]);
+    listLmSourcesMock.mockResolvedValue([
+      { id: "src-a", title: "来源 A" },
+      { id: "src-b", title: "来源 B" },
+    ]);
+    listLmStudioMock.mockResolvedValue({ notebookUrl: "https://notebook.google.com/notebook/nb-1", items: [] });
+    createDeckMock.mockResolvedValue({ artifactId: "deck-new", status: "in_progress" });
+    const completed: NotebookLmStudioItem = {
+      id: "deck-new", kind: "slide_deck", title: "状态估计新视角", status: "completed",
+      createdAt: new Date().toISOString(), sourceCount: 2, errorReason: null,
+      artifactUrl: "https://notebook.google.com/notebook/nb-1/artifact/deck-new",
+    };
+    getStudioItemMock.mockResolvedValue(completed);
+    const w = mountAssistant();
+    await flushPromises();
+    const assistant = w.vm as unknown as { openNotebookLmNotebook: (id: string, title?: string) => Promise<void> };
+    await assistant.openNotebookLmNotebook("nb-1", "波束空间论文");
+    await flushPromises();
+    await flushPromises();
+    const cards = w.findAll('[data-role="studio-card"]');
+    await cards[4].trigger("click");
+    // 远程 NotebookLM 不支持「检查幻灯片大纲」。
+    expect(w.find('[data-role="deck-dialog"] [data-role="deck-outline-toggle"]').exists()).toBe(false);
+    expect(w.get('[data-role="deck-sources"]').text()).toContain("2 个来源");
+    const formats = w.findAll('[data-role="deck-format"]');
+    await formats[1].trigger("click");
+    await w.get('[data-role="deck-duration"]').setValue("short");
+    await w.get('[data-role="deck-description"]').setValue("面向新手");
+    await w.get('[data-action="generate"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(askMock).not.toHaveBeenCalled();
+    expect(createDeckMock).toHaveBeenCalledWith({
+      notebookId: "nb-1",
+      sourceIds: ["src-a", "src-b"],
+      slideFormat: "presenter_slides",
+      slideLength: "short",
+      language: "zh-CN",
+      focusPrompt: "面向新手",
+    });
+    expect(getStudioItemMock).toHaveBeenCalledWith("nb-1", "deck-new");
+    expect(w.get('[data-role="remote-studio"]').text()).toContain("状态估计新视角");
+    expect(w.find('[data-role="remote-deck-status"]').exists()).toBe(false);
+    expect(w.get('[data-role="artifact-notice"]').text()).toContain("演示文稿已生成");
+    expect(w.find('[data-role="deck-dialog"]').exists()).toBe(false);
+    w.unmount();
+  });
+
+  it("shows the pending deck immediately and replaces it when the poll finishes", async () => {
+    loadHistoryMock.mockResolvedValue([]);
+    listLmSourcesMock.mockResolvedValue([{ id: "src-a", title: "来源 A" }]);
+    listLmStudioMock.mockResolvedValue({ notebookUrl: "https://notebook.google.com/notebook/nb-1", items: [] });
+    createDeckMock.mockResolvedValue({ artifactId: "deck-new", status: "queued" });
+    let finish!: (item: NotebookLmStudioItem) => void;
+    getStudioItemMock.mockImplementationOnce(() => new Promise<NotebookLmStudioItem>(resolve => { finish = resolve; }));
+    const w = mountAssistant();
+    await flushPromises();
+    const assistant = w.vm as unknown as { openNotebookLmNotebook: (id: string, title?: string) => Promise<void> };
+    await assistant.openNotebookLmNotebook("nb-1", "波束空间论文");
+    await flushPromises();
+    await flushPromises();
+    await w.findAll('[data-role="studio-card"]')[4].trigger("click");
+    await w.get('[data-action="generate"]').trigger("click");
+    await flushPromises();
+    expect(w.get('[data-role="remote-deck-status"]').text()).toContain("正在 NotebookLM 生成演示文稿");
+    const pending = w.get('[data-role="remote-studio-item"][data-status="queued"]');
+    expect(pending.text()).toContain("正在生成演示文稿");
+    finish({
+      id: "deck-new", kind: "slide_deck", title: "最终演示文稿", status: "completed",
+      createdAt: new Date().toISOString(), sourceCount: 1, errorReason: null,
+      artifactUrl: "https://notebook.google.com/notebook/nb-1/artifact/deck-new",
+    });
+    await flushPromises();
+    const done = w.get('[data-role="remote-studio-item"][data-status="completed"]');
+    expect(done.text()).toContain("最终演示文稿");
+    expect(w.find('[data-role="remote-studio-item"][data-status="queued"]').exists()).toBe(false);
+    expect(w.find('[data-role="remote-deck-status"]').exists()).toBe(false);
+    w.unmount();
+  });
+
+  it("reports the NotebookLM deck submission error without calling the local model", async () => {
+    loadHistoryMock.mockResolvedValue([]);
+    listLmSourcesMock.mockResolvedValue([{ id: "src-a", title: "来源 A" }]);
+    createDeckMock.mockRejectedValue("NotebookLM 请求超时，请稍后重试。");
+    const w = mountAssistant();
+    await flushPromises();
+    const assistant = w.vm as unknown as { openNotebookLmNotebook: (id: string, title?: string) => Promise<void> };
+    await assistant.openNotebookLmNotebook("nb-1", "波束空间论文");
+    await flushPromises();
+    await flushPromises();
+    await w.findAll('[data-role="studio-card"]')[4].trigger("click");
+    await w.get('[data-action="generate"]').trigger("click");
+    await flushPromises();
+    expect(askMock).not.toHaveBeenCalled();
+    expect(w.get('[data-role="remote-deck-error"]').text()).toContain("提交 NotebookLM 演示文稿失败");
+    expect(w.get('[data-role="remote-deck-error"]').text()).toContain("NotebookLM 请求超时");
     w.unmount();
   });
 

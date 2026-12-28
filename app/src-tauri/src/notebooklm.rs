@@ -57,6 +57,14 @@ pub(crate) struct NotebookStudioListing {
     items: Vec<NotebookStudioItem>,
 }
 
+/// `studio_create` 成功提交后的结果：只关心任务 ID 与初始状态，之后轮询 `get_notebooklm_studio_item`。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NotebookStudioCreation {
+    artifact_id: String,
+    status: String,
+}
+
 /// 把确认后的记忆拼到问题前（设计稿 §5.3「用户偏好上下文」区）。
 /// 不附加任何 memory 工具提示、[mem-…] 内部标记或 scope 元数据。
 pub(crate) fn compose_prompt(question: &str, preface: &str) -> String {
@@ -490,6 +498,131 @@ fn parse_notebook_studio_items(
         .collect())
 }
 
+/// 把「演示文稿」对话框的选项转换为 `studio_create(artifact_type="slide_deck")` 参数。
+/// 只保留 NotebookLM 支持的三种格式/长度/语言约束；空描述时交给 NotebookLM 自行发挥。
+fn slide_deck_create_args(
+    notebook_id: &str,
+    source_ids: &[String],
+    slide_format: &str,
+    slide_length: &str,
+    language: &str,
+    focus_prompt: &str,
+) -> Result<Value, String> {
+    if !valid_id(notebook_id) {
+        return Err("NotebookLM 笔记本 ID 无效。".into());
+    }
+    if source_ids.iter().any(|id| !valid_id(id)) {
+        return Err("NotebookLM 来源 ID 无效，请刷新笔记本列表后重试。".into());
+    }
+    if !matches!(slide_format, "detailed_deck" | "presenter_slides") {
+        return Err("演示文稿格式无效。".into());
+    }
+    if !matches!(slide_length, "short" | "default") {
+        return Err("演示文稿时长无效。".into());
+    }
+    let language = language.trim();
+    if language.is_empty()
+        || language.len() > 16
+        || !language
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return Err("演示文稿语言无效。".into());
+    }
+    let focus_prompt = focus_prompt.trim();
+    if focus_prompt.chars().count() > 4000 {
+        return Err("演示文稿描述过长（最多 4000 字）。".into());
+    }
+    let mut args = serde_json::Map::new();
+    args.insert("notebook_id".into(), json!(notebook_id));
+    args.insert("artifact_type".into(), json!("slide_deck"));
+    args.insert("confirm".into(), json!(true));
+    args.insert("slide_format".into(), json!(slide_format));
+    args.insert("slide_length".into(), json!(slide_length));
+    args.insert("language".into(), json!(language));
+    if !source_ids.is_empty() {
+        args.insert("source_ids".into(), json!(source_ids));
+    }
+    if !focus_prompt.is_empty() {
+        args.insert("focus_prompt".into(), json!(focus_prompt));
+    }
+    Ok(Value::Object(args))
+}
+
+fn parse_slide_deck_creation(payload: &Value) -> Result<NotebookStudioCreation, String> {
+    let artifact_id = payload
+        .get("artifact_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| "NotebookLM 没有返回演示文稿 ID。".to_string())?;
+    let status = payload
+        .get("artifact_status")
+        .and_then(Value::as_str)
+        .filter(|status| !status.trim().is_empty())
+        .unwrap_or("in_progress")
+        .to_string();
+    Ok(NotebookStudioCreation {
+        artifact_id: artifact_id.to_string(),
+        status,
+    })
+}
+
+/// 提交一个远程演示文稿生成任务。生成是异步的：返回任务 ID 后由前端轮询
+/// `get_notebooklm_studio_item`，完成后自动刷新 Studio 列表。
+#[tauri::command]
+pub(crate) async fn create_notebooklm_slide_deck(
+    notebook_id: String,
+    source_ids: Vec<String>,
+    slide_format: String,
+    slide_length: String,
+    language: String,
+    focus_prompt: String,
+) -> Result<NotebookStudioCreation, String> {
+    let args = slide_deck_create_args(
+        &notebook_id,
+        &source_ids,
+        &slide_format,
+        &slide_length,
+        &language,
+        &focus_prompt,
+    )?;
+    let payload = daemon_tool("studio_create", args, Duration::from_secs(120)).await?;
+    parse_slide_deck_creation(&payload)
+}
+
+/// 读取单个 Studio 产出物的最新状态（用于轮询刚提交的演示文稿）。
+#[tauri::command]
+pub(crate) async fn get_notebooklm_studio_item(
+    notebook_id: String,
+    artifact_id: String,
+) -> Result<NotebookStudioItem, String> {
+    if !valid_id(&notebook_id) {
+        return Err("NotebookLM 笔记本 ID 无效。".into());
+    }
+    if !valid_id(&artifact_id) {
+        return Err("NotebookLM 产出物 ID 无效。".into());
+    }
+    let payload = daemon_tool(
+        "studio_status",
+        json!({
+            "notebook_id": notebook_id,
+            "action": "status",
+            "artifact_id": artifact_id,
+            "include_details": true,
+            "limit": 100,
+            "offset": 0,
+        }),
+        Duration::from_secs(90),
+    )
+    .await?;
+    let items = parse_notebook_studio_items(&payload, "NotebookLM 产出物列表格式无法读取。")?;
+    items
+        .into_iter()
+        .find(|item| item.id == artifact_id)
+        .ok_or_else(|| "NotebookLM 还没有返回这个演示文稿的状态。".to_string())
+}
+
 fn decode_ask(
     payload: Value,
     sources: &HashMap<String, (String, String)>,
@@ -814,6 +947,78 @@ mod tests {
         sort_studio_items(&mut items);
         let ids: Vec<&str> = items.iter().map(|item| item.id.as_str()).collect();
         assert_eq!(ids, vec!["new", "old", "none"]);
+    }
+
+    #[test]
+    fn slide_deck_create_args_map_options_and_omit_empty_fields() {
+        let args = slide_deck_create_args(
+            "8945ee75-e023-49db-95ac-ef2bb3f121e4",
+            &["source-a".to_string(), "source-b".to_string()],
+            "presenter_slides",
+            "short",
+            "zh-CN",
+            "  面向新手  ",
+        )
+        .unwrap();
+        assert_eq!(args["notebook_id"], "8945ee75-e023-49db-95ac-ef2bb3f121e4");
+        assert_eq!(args["artifact_type"], "slide_deck");
+        assert_eq!(args["confirm"], true);
+        assert_eq!(args["slide_format"], "presenter_slides");
+        assert_eq!(args["slide_length"], "short");
+        assert_eq!(args["language"], "zh-CN");
+        assert_eq!(args["source_ids"], json!(["source-a", "source-b"]));
+        assert_eq!(args["focus_prompt"], "面向新手");
+
+        let minimal = slide_deck_create_args(
+            "nb-123456",
+            &[],
+            "detailed_deck",
+            "default",
+            "en",
+            "   ",
+        )
+        .unwrap();
+        assert!(minimal.get("source_ids").is_none());
+        assert!(minimal.get("focus_prompt").is_none());
+        assert_eq!(minimal["slide_format"], "detailed_deck");
+        assert_eq!(minimal["language"], "en");
+    }
+
+    #[test]
+    fn slide_deck_create_args_reject_invalid_inputs() {
+        let valid = |source_ids: &[String], format: &str, length: &str, lang: &str, prompt: &str| {
+            slide_deck_create_args("nb-123456", source_ids, format, length, lang, prompt)
+        };
+        assert!(valid(&[], "detailed_deck", "default", "zh-CN", "").is_ok());
+        assert!(valid(&[], "detailed_deck", "default", "zh", "").is_ok());
+        assert!(valid(&[], "html", "default", "zh-CN", "").is_err());
+        assert!(valid(&[], "detailed_deck", "medium", "zh-CN", "").is_err());
+        assert!(valid(&[], "detailed_deck", "default", "", "").is_err());
+        assert!(valid(&[], "detailed_deck", "default", "zh CN", "").is_err());
+        assert!(valid(&["bad id".to_string()], "detailed_deck", "default", "zh-CN", "").is_err());
+        assert!(valid(&[], "detailed_deck", "default", "zh-CN", &"长".repeat(4001)).is_err());
+        assert!(slide_deck_create_args("bad", &[], "detailed_deck", "default", "zh-CN", "").is_err());
+    }
+
+    #[test]
+    fn slide_deck_creation_reads_artifact_id_and_status() {
+        let created = parse_slide_deck_creation(&json!({
+            "status": "success",
+            "artifact_id": " deck-1 ",
+            "artifact_status": "in_progress"
+        }))
+        .unwrap();
+        assert_eq!(created.artifact_id, "deck-1");
+        assert_eq!(created.status, "in_progress");
+
+        let defaulted = parse_slide_deck_creation(&json!({
+            "status": "success",
+            "artifact_id": "deck-2"
+        }))
+        .unwrap();
+        assert_eq!(defaulted.status, "in_progress");
+
+        assert!(parse_slide_deck_creation(&json!({"status": "success"})).is_err());
     }
 
     #[test]

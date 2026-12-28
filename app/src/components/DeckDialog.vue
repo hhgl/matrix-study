@@ -4,7 +4,7 @@
 
 import type { DeckFormat } from "../lib/studio";
 
-defineProps<{
+withDefaults(defineProps<{
   format: DeckFormat;
   language: string;
   duration: string;
@@ -12,7 +12,9 @@ defineProps<{
   outlineFirst: boolean;
   sourcesLabel: string;
   busy?: boolean;
-}>();
+  /// 远程 NotebookLM 生成不支持「检查幻灯片大纲」，隐藏该开关或保留本地 HTML 流程。
+  outlineSupported?: boolean;
+}>(), { outlineSupported: true });
 const emit = defineEmits<{
   "update:format": [value: DeckFormat];
   "update:language": [value: string];
@@ -86,7 +88,7 @@ const FORMATS: { value: DeckFormat; title: string; blurb: string }[] = [
           placeholder="添加一份概略提纲，或指定受众、风格和重点：“为新手用户创建一套演示文稿，采用大胆活泼的风格，注重分步说明。”"
           @input="emit('update:description', ($event.target as HTMLTextAreaElement).value)"></textarea>
       </label>
-      <div class="deck-outline-row">
+      <div v-if="outlineSupported !== false" class="deck-outline-row">
         <div class="deck-outline-text">
           <strong>检查幻灯片大纲</strong>
           <p>在创建演示文稿之前，请先预览并修改大纲。大纲草稿将在几分钟后准备就绪并显示在 Studio 中。</p>

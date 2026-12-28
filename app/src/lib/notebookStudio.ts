@@ -58,3 +58,38 @@ export function remoteStudioItemMeta(item: RemoteStudioListMeta, now = Date.now(
   if (status) parts.push(status);
   return parts.join(" · ");
 }
+
+export interface NotebookSlideDeckPrompt {
+  format: "detailed" | "slides";
+  language: string;
+  duration: string;
+  description: string;
+}
+
+export interface NotebookLmSlideDeckOptions {
+  slideFormat: "detailed_deck" | "presenter_slides";
+  slideLength: "short" | "default";
+  language: string;
+  focusPrompt: string;
+}
+
+const DECK_DURATION_HINTS: Record<string, string> = {
+  medium: "演示时长约 10 分钟，请控制页数和信息量。",
+  long: "演示时长约 20 分钟，请控制页数和信息量。",
+};
+
+/// 把「演示文稿」对话框的选项转换成 NotebookLM `studio_create(slide_deck)` 的参数。
+/// NotebookLM 只接受 short/default 两种长度，medium/long 作为描述里的时长提示交给它。
+export function toNotebookLmSlideDeck(options: NotebookSlideDeckPrompt): NotebookLmSlideDeckOptions {
+  const description = options.description.trim();
+  const hint = DECK_DURATION_HINTS[options.duration] ?? "";
+  const language = options.language === "zh"
+    ? "zh-CN"
+    : options.language.trim() || "zh-CN";
+  return {
+    slideFormat: options.format === "slides" ? "presenter_slides" : "detailed_deck",
+    slideLength: options.duration === "short" ? "short" : "default",
+    language,
+    focusPrompt: [description, hint].filter(Boolean).join("\n"),
+  };
+}
