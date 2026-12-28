@@ -373,8 +373,20 @@ impl McpDaemon {
         args: &[&str],
         stderr: std::process::Stdio,
     ) -> Result<Arc<Self>, String> {
+        Self::spawn_with_env(command, args, stderr, &[]).await
+    }
+
+    /// 与 [`spawn`](Self::spawn) 相同，但为子进程额外注入环境变量。
+    /// 常驻服务只在启动时读取环境，因此调用方应保证每次启动都传递相同的值。
+    pub async fn spawn_with_env(
+        command: impl AsRef<std::ffi::OsStr>,
+        args: &[&str],
+        stderr: std::process::Stdio,
+        envs: &[(&str, &str)],
+    ) -> Result<Arc<Self>, String> {
         let mut child = tokio::process::Command::new(command.as_ref())
             .args(args)
+            .envs(envs.iter().copied())
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(stderr)

@@ -1790,6 +1790,25 @@ export interface NotebookLmStudioCreation {
   status: string;
 }
 
+export type NotebookLmStudioPreview =
+  | "pdf"
+  | "image"
+  | "audio"
+  | "video"
+  | "markdown"
+  | "html"
+  | "mindmap"
+  | "code"
+  | "unsupported";
+
+export interface NotebookLmStudioDownload {
+  artifactId: string;
+  kind: string;
+  preview: NotebookLmStudioPreview;
+  path: string;
+  text: string | null;
+}
+
 export function listNotebookLmNotebooks(): Promise<{ id: string; title: string }[]> {
   return invoke("list_notebooklm_notebooks");
 }
@@ -1808,6 +1827,14 @@ export function createNotebookLmSlideDeck(input: NotebookLmSlideDeckInput): Prom
 
 export function getNotebookLmStudioItem(notebookId: string, artifactId: string): Promise<NotebookLmStudioItem> {
   return invoke("get_notebooklm_studio_item", { notebookId, artifactId });
+}
+
+export function downloadNotebookLmStudioItem(
+  notebookId: string,
+  artifactId: string,
+  kind: string,
+): Promise<NotebookLmStudioDownload> {
+  return invoke("download_notebooklm_studio_item", { notebookId, artifactId, kind });
 }
 
 export function loginNotebookLm(fresh = false): Promise<void> {

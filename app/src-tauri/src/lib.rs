@@ -224,6 +224,7 @@ pub fn run() {
             notebooklm::list_notebooklm_studio,
             notebooklm::create_notebooklm_slide_deck,
             notebooklm::get_notebooklm_studio_item,
+            notebooklm::download_notebooklm_studio_item,
             notebooklm::login_notebooklm,
             research_history::load_research_history,
             research_history::save_research_note,

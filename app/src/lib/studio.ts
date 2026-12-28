@@ -189,19 +189,21 @@ export function parseFlashcards(markdown: string): Flashcard[] {
       field = null;
       continue;
     }
+    // NotebookLM 导出的闪卡里图片占位可能为 null（形如 "[image: null]"），忽略。
+    if (/^\[image:\s*null\]$/i.test(bare)) continue;
     if (/^#{1,6}\s+/.test(bare)) {
       flush();
       continue;
     }
     const host = bare.replace(/^(?:[-*+]|\d+[.)])\s+/, "").trim();
-    const front = /^(?:正面|问题|Q)\s*[：:]\s*(.*)$/i.exec(host);
+    const front = /^(?:正面|问题|Q|Front)\s*[：:]\s*(.*)$/i.exec(host);
     if (front) {
       flush();
       current = { front: front[1], back: "" };
       field = "front";
       continue;
     }
-    const back = /^(?:背面|答案|A)\s*[：:]\s*(.*)$/i.exec(host);
+    const back = /^(?:背面|答案|A|Back)\s*[：:]\s*(.*)$/i.exec(host);
     if (back && current) {
       current.back = back[1];
       field = "back";

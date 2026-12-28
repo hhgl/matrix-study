@@ -72,6 +72,16 @@ describe("parseFlashcards", () => {
   it("returns nothing for unlabelled markdown", () => {
     expect(parseFlashcards("## 标题\n\n一段普通文字")).toEqual([]);
   });
+
+  it("parses NotebookLM exported Front/Back cards and ignores null image placeholders", () => {
+    const cards = parseFlashcards(
+      "# 无线网络 抽认卡\n\n## Card 1\n\n**Front:** 什么是波束赋形？\n[image: null]\n\n**Back:** 集中能量。\n[image: null]\n\n---\n\n## Card 2\n\n**Front:** CSI?\n\n**Back:** 信道状态信息。",
+    );
+    expect(cards).toEqual([
+      { front: "什么是波束赋形？", back: "集中能量。" },
+      { front: "CSI?", back: "信道状态信息。" },
+    ]);
+  });
 });
 
 describe("parseQuiz", () => {

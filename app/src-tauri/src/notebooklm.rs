@@ -65,6 +65,32 @@ pub(crate) struct NotebookStudioCreation {
     status: String,
 }
 
+/// 下载到应用生成目录后的 NotebookLM 产出物，供 Studio 阅读器在应用内预览。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NotebookStudioDownload {
+    artifact_id: String,
+    kind: String,
+    /// 应用内预览方式：pdf / image / audio / video / markdown / html / mindmap / code / unsupported
+    preview: String,
+    /// 本地绝对路径，位于 `$APPDATA/generated/notebooklm/**`（assetProtocol 允许范围）。
+    path: String,
+    /// 文本类预览的内容（二进制类为 null）。
+    text: Option<String>,
+}
+
+/// 应用数据目录（与 Tauri `app_data_dir()` 一致），用于定位生成文件目录。
+fn app_data_root() -> PathBuf {
+    dirs::data_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("com.matrixstudy.app")
+}
+
+/// NotebookLM 下载根目录：与 Tauri assetProtocol 的 `$APPDATA/generated/**` 范围一致。
+fn notebooklm_download_root() -> PathBuf {
+    app_data_root().join("generated")
+}
+
 /// 把确认后的记忆拼到问题前（设计稿 §5.3「用户偏好上下文」区）。
 /// 不附加任何 memory 工具提示、[mem-…] 内部标记或 scope 元数据。
 pub(crate) fn compose_prompt(question: &str, preface: &str) -> String {
@@ -123,7 +149,17 @@ fn spawn_daemon() -> std::pin::Pin<
             "无法启动 NotebookLM 服务：请先安装 notebooklm-mcp-cli（需要 notebooklm-mcp 命令）。"
                 .to_string(),
         )?;
-        crate::mcp::McpDaemon::spawn(binary, &[], server_log_file()).await
+        // 产出物下载到应用生成目录，之后通过 assetProtocol 在应用内直接预览。
+        let download_root = notebooklm_download_root();
+        let _ = std::fs::create_dir_all(&download_root);
+        let download_root = download_root.to_string_lossy().into_owned();
+        crate::mcp::McpDaemon::spawn_with_env(
+            binary,
+            &[],
+            server_log_file(),
+            &[("NOTEBOOKLM_DOWNLOAD_DIR", download_root.as_str())],
+        )
+        .await
     })
 }
 
@@ -623,6 +659,144 @@ pub(crate) async fn get_notebooklm_studio_item(
         .ok_or_else(|| "NotebookLM 还没有返回这个演示文稿的状态。".to_string())
 }
 
+/// 各类 NotebookLM 产出物对应的下载参数与本地文件扩展名。
+struct DownloadSpec {
+    tool_kind: &'static str,
+    extension: &'static str,
+    output_format: Option<&'static str>,
+}
+
+fn download_spec(kind: &str) -> Result<DownloadSpec, String> {
+    let spec = match kind {
+        "audio" => DownloadSpec { tool_kind: "audio", extension: "m4a", output_format: None },
+        "video" => DownloadSpec { tool_kind: "video", extension: "mp4", output_format: None },
+        "report" | "interactive_report" => DownloadSpec { tool_kind: "report", extension: "md", output_format: None },
+        "mind_map" => DownloadSpec { tool_kind: "mind_map", extension: "json", output_format: None },
+        "slide_deck" => DownloadSpec { tool_kind: "slide_deck", extension: "pdf", output_format: None },
+        "infographic" => DownloadSpec { tool_kind: "infographic", extension: "png", output_format: None },
+        "comic" => DownloadSpec { tool_kind: "comic", extension: "pdf", output_format: None },
+        "data_table" => DownloadSpec { tool_kind: "data_table", extension: "csv", output_format: None },
+        "data_table_xlsx" => DownloadSpec { tool_kind: "data_table_xlsx", extension: "xlsx", output_format: None },
+        "file" => DownloadSpec { tool_kind: "file", extension: "bin", output_format: None },
+        "site" => DownloadSpec { tool_kind: "site", extension: "html", output_format: None },
+        "quiz" => DownloadSpec { tool_kind: "quiz", extension: "md", output_format: Some("markdown") },
+        "flashcards" => DownloadSpec { tool_kind: "flashcards", extension: "md", output_format: Some("markdown") },
+        "unknown" | "" => return Err("NotebookLM 产出物类型无法识别，无法下载。".into()),
+        other => return Err(format!("暂不支持下载这种 NotebookLM 产出物：{other}")),
+    };
+    Ok(spec)
+}
+
+fn download_relative_path(notebook_id: &str, artifact_id: &str, extension: &str) -> String {
+    format!("notebooklm/{notebook_id}/{artifact_id}.{extension}")
+}
+
+fn read_text_preview(path: &std::path::Path) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| format!("读取 NotebookLM 产出物文本失败：{e}"))
+}
+
+/// 决定下载后的应用内预览方式与文本内容。
+fn download_preview(kind: &str, path: &std::path::Path) -> Result<(String, Option<String>), String> {
+    let preview = match kind {
+        "audio" => "audio",
+        "video" => "video",
+        "infographic" => "image",
+        "slide_deck" | "comic" => "pdf",
+        "report" | "interactive_report" | "quiz" | "flashcards" => "markdown",
+        "mind_map" => "mindmap",
+        "site" => "html",
+        "data_table" => "code",
+        "data_table_xlsx" => "unsupported",
+        "file" => {
+            let mut head = [0u8; 16];
+            let read = std::fs::File::open(path)
+                .and_then(|mut file| std::io::Read::read(&mut file, &mut head))
+                .unwrap_or(0);
+            let head = &head[..read];
+            if head.starts_with(b"%PDF") {
+                "pdf"
+            } else if head.starts_with(&[0x89, b'P', b'N', b'G'])
+                || head.starts_with(&[0xFF, 0xD8])
+                || head.starts_with(b"GIF8")
+                || (head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WEBP")
+            {
+                "image"
+            } else if std::fs::read_to_string(path).is_ok() {
+                "code"
+            } else {
+                "unsupported"
+            }
+        }
+        _ => "unsupported",
+    };
+    let text = if matches!(preview, "markdown" | "mindmap" | "html" | "code") {
+        Some(read_text_preview(path)?)
+    } else {
+        None
+    };
+    Ok((preview.to_string(), text))
+}
+
+/// 下载（或复用已下载的）NotebookLM 产出物到应用生成目录，返回应用内预览信息。
+#[tauri::command]
+pub(crate) async fn download_notebooklm_studio_item(
+    notebook_id: String,
+    artifact_id: String,
+    kind: String,
+) -> Result<NotebookStudioDownload, String> {
+    if !valid_id(&notebook_id) {
+        return Err("NotebookLM 笔记本 ID 无效。".into());
+    }
+    if !valid_id(&artifact_id) {
+        return Err("NotebookLM 产出物 ID 无效。".into());
+    }
+    let spec = download_spec(&kind)?;
+    let root = notebooklm_download_root();
+    std::fs::create_dir_all(&root).map_err(|e| format!("无法创建 NotebookLM 下载目录：{e}"))?;
+    let root = std::fs::canonicalize(&root).map_err(|e| format!("无法定位 NotebookLM 下载目录：{e}"))?;
+
+    let mut cached = root.join(download_relative_path(&notebook_id, &artifact_id, spec.extension));
+    if !cached.is_file() && spec.extension == "bin" {
+        // `file` 类型的 PDF 导出会被下载工具自动改成 .pdf 后缀。
+        cached = root.join(download_relative_path(&notebook_id, &artifact_id, "pdf"));
+    }
+
+    let path = if cached.is_file() {
+        cached
+    } else {
+        let output_path = download_relative_path(&notebook_id, &artifact_id, spec.extension);
+        let mut args = serde_json::Map::new();
+        args.insert("notebook_id".into(), json!(notebook_id));
+        args.insert("artifact_id".into(), json!(artifact_id));
+        args.insert("artifact_type".into(), json!(spec.tool_kind));
+        args.insert("output_path".into(), json!(output_path));
+        if let Some(format) = spec.output_format {
+            args.insert("output_format".into(), json!(format));
+        }
+        args.insert("wait".into(), json!(false));
+        let payload = daemon_tool("download_artifact", Value::Object(args), Duration::from_secs(300)).await?;
+        let saved = payload
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or("NotebookLM 没有返回下载文件的路径。")?;
+        let saved = std::fs::canonicalize(saved)
+            .map_err(|e| format!("读取下载的 NotebookLM 产出物失败：{e}"))?;
+        if !saved.starts_with(&root) {
+            return Err("NotebookLM 下载文件不在应用生成目录内，已拒绝读取。".into());
+        }
+        saved
+    };
+
+    let (preview, text) = download_preview(&kind, &path)?;
+    Ok(NotebookStudioDownload {
+        artifact_id,
+        kind,
+        preview,
+        path: path.to_string_lossy().into_owned(),
+        text,
+    })
+}
+
 fn decode_ask(
     payload: Value,
     sources: &HashMap<String, (String, String)>,
@@ -1037,5 +1211,70 @@ mod tests {
         }))
         .unwrap();
         assert!(legacy.source_ids.is_empty());
+    }
+
+    #[test]
+    fn download_spec_maps_each_notebooklm_kind() {
+        let deck = download_spec("slide_deck").unwrap();
+        assert_eq!(deck.tool_kind, "slide_deck");
+        assert_eq!(deck.extension, "pdf");
+        assert!(deck.output_format.is_none());
+        assert_eq!(
+            download_relative_path("nb-123456", "deck-1234", deck.extension),
+            "notebooklm/nb-123456/deck-1234.pdf"
+        );
+
+        let report = download_spec("interactive_report").unwrap();
+        assert_eq!(report.tool_kind, "report");
+        assert_eq!(report.extension, "md");
+
+        let quiz = download_spec("quiz").unwrap();
+        assert_eq!(quiz.output_format, Some("markdown"));
+        assert_eq!(quiz.extension, "md");
+
+        assert!(download_spec("unknown").is_err());
+        assert!(download_spec("transcript").is_err());
+    }
+
+    #[test]
+    fn download_preview_reads_text_and_sniffs_generic_files() {
+        let dir = std::env::temp_dir().join(format!("matrixstudy-download-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let report = dir.join("report.md");
+        std::fs::write(&report, "# 报告\n内容").unwrap();
+        let (preview, text) = download_preview("interactive_report", &report).unwrap();
+        assert_eq!(preview, "markdown");
+        assert_eq!(text.as_deref(), Some("# 报告\n内容"));
+
+        let mind_map = dir.join("map.json");
+        std::fs::write(&mind_map, r#"{"name":"根"}"#).unwrap();
+        let (preview, text) = download_preview("mind_map", &mind_map).unwrap();
+        assert_eq!(preview, "mindmap");
+        assert_eq!(text.as_deref(), Some(r#"{"name":"根"}"#));
+
+        let deck = dir.join("deck.pdf");
+        std::fs::write(&deck, b"%PDF-1.7 ...").unwrap();
+        let (preview, text) = download_preview("slide_deck", &deck).unwrap();
+        assert_eq!(preview, "pdf");
+        assert!(text.is_none());
+
+        let generic_pdf = dir.join("export.bin");
+        std::fs::write(&generic_pdf, b"%PDF-1.4 ...").unwrap();
+        assert_eq!(download_preview("file", &generic_pdf).unwrap().0, "pdf");
+
+        let png = dir.join("chart.bin");
+        std::fs::write(&png, [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]).unwrap();
+        assert_eq!(download_preview("file", &png).unwrap().0, "image");
+
+        let text_file = dir.join("notes.bin");
+        std::fs::write(&text_file, "纯文本").unwrap();
+        assert_eq!(download_preview("file", &text_file).unwrap().0, "code");
+
+        let binary = dir.join("archive.bin");
+        std::fs::write(&binary, [0, 159, 146, 150]).unwrap();
+        assert_eq!(download_preview("file", &binary).unwrap().0, "unsupported");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

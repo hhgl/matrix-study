@@ -255,3 +255,62 @@ describe("NoteReader", () => {
     w.unmount();
   });
 });
+
+describe("NoteReader media", () => {
+  it("renders a PDF through PdfPages and shows a custom label", () => {
+    const w = mount(NoteReader, {
+      props: {
+        title: "演示文稿",
+        markdown: "",
+        media: { type: "pdf", src: "asset://localhost/deck.pdf" },
+        label: "演示文稿",
+      },
+      global: {
+        stubs: {
+          PdfPages: { props: ["src"], template: '<div data-role="pdf-stub" :data-src="src" />' },
+        },
+      },
+    });
+    const stub = w.get('[data-role="pdf-stub"]');
+    expect(stub.attributes("data-src")).toBe("asset://localhost/deck.pdf");
+    expect(w.get('[data-role="reader-kind-icon"]').attributes("title")).toBe("演示文稿");
+    expect(w.find('[data-role="reader-toc"]').exists()).toBe(false);
+    w.unmount();
+  });
+
+  it("renders image, audio and video media with local asset URLs", () => {
+    const image = mount(NoteReader, {
+      props: { title: "信息图", markdown: "", media: { type: "image", src: "asset://localhost/a.png" }, label: "信息图" },
+    });
+    expect(image.get('[data-role="reader-image"]').attributes("src")).toBe("asset://localhost/a.png");
+    image.unmount();
+
+    const audio = mount(NoteReader, {
+      props: { title: "音频", markdown: "", media: { type: "audio", src: "asset://localhost/a.m4a" }, label: "音频概览" },
+    });
+    expect(audio.get('[data-role="reader-audio"]').attributes("src")).toBe("asset://localhost/a.m4a");
+    expect(audio.get('[data-role="reader-kind-icon"]').text()).toBe("🎧");
+    audio.unmount();
+
+    const video = mount(NoteReader, {
+      props: { title: "视频", markdown: "", media: { type: "video", src: "asset://localhost/a.mp4" }, label: "视频概览" },
+    });
+    expect(video.get('[data-role="reader-video"]').attributes("src")).toBe("asset://localhost/a.mp4");
+    video.unmount();
+  });
+
+  it("parses NotebookLM Front/Back flashcards", async () => {
+    const w = mount(NoteReader, {
+      props: {
+        title: "无线网络 抽认卡",
+        kind: "flashcards",
+        markdown: "# 无线网络 抽认卡\n\n## Card 1\n**Front:** 什么是波束赋形？\n**Back:** 通过相位控制集中能量。\n\n---\n\n## Card 2\n**Front:** CSI 的含义？\n**Back:** 信道状态信息。",
+      },
+    });
+    expect(w.text()).toContain("什么是波束赋形？");
+    expect(w.text()).toContain("2 张闪卡");
+    await w.get('[data-role="flashcard"]').trigger("click");
+    expect(w.text()).toContain("通过相位控制集中能量。");
+    w.unmount();
+  });
+});

@@ -93,3 +93,38 @@ export function toNotebookLmSlideDeck(options: NotebookSlideDeckPrompt): Noteboo
     focusPrompt: [description, hint].filter(Boolean).join("\n"),
   };
 }
+
+interface NotebookMindMapNode {
+  name?: unknown;
+  children?: unknown;
+}
+
+/// NotebookLM 的思维导图下载是 JSON（`{"name", "children"}`），转换成
+/// `MindMapView` 使用的嵌套列表 Markdown；解析失败时原样返回。
+export function notebookMindMapMarkdown(text: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return text;
+  }
+  const lines: string[] = [];
+  const walk = (node: unknown, depth: number) => {
+    if (lines.length >= 400 || depth > 20) return;
+    if (!node || typeof node !== "object") return;
+    const { name, children } = node as NotebookMindMapNode;
+    if (typeof name !== "string") return;
+    const label = name.replace(/\s+/g, " ").trim();
+    if (!label) return;
+    lines.push(`${"  ".repeat(depth)}- ${label}`);
+    if (Array.isArray(children)) {
+      for (const child of children) walk(child, depth + 1);
+    }
+  };
+  if (Array.isArray(parsed)) {
+    for (const node of parsed) walk(node, 0);
+  } else {
+    walk(parsed, 0);
+  }
+  return lines.length ? lines.join("\n") : text;
+}

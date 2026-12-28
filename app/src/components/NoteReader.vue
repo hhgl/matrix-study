@@ -5,7 +5,13 @@ import { hideImageMarkers, renderMarkdown, renderMathText } from "../lib/renderM
 import { extractHtmlDocument, isCompleteHtmlDocument, KIND_ICONS, KIND_LABELS, looksLikeHtmlDocument } from "../lib/studio";
 import FlashcardView from "./FlashcardView.vue";
 import MindMapView from "./MindMapView.vue";
+import PdfPages from "./PdfPages.vue";
 import QuizView from "./QuizView.vue";
+
+interface ReaderMedia {
+  type: "pdf" | "image" | "audio" | "video";
+  src: string;
+}
 
 /// NotebookLM-style reading view for saved notes and Studio artifacts: markdown
 /// goes through the shared chat kernel, while mind maps / flashcards / quizzes
@@ -28,8 +34,12 @@ const props = withDefaults(
     fullscreen?: boolean;
     /** Whether "AI 修订" (rewrite one section) is offered (markdown artifacts). */
     revisable?: boolean;
+    /** Downloaded NotebookLM artifact rendered as media instead of markdown. */
+    media?: ReaderMedia | null;
+    /** Override the header label (e.g. "交互式报告", "闪卡"). */
+    label?: string;
   }>(),
-  { kind: "markdown", showTopic: true, deletable: false, inline: false, fullscreen: false, revisable: false },
+  { kind: "markdown", showTopic: true, deletable: false, inline: false, fullscreen: false, revisable: false, media: null },
 );
 const emit = defineEmits<{
   close: [];
@@ -40,15 +50,24 @@ const emit = defineEmits<{
 }>();
 
 const html = computed(() => renderMarkdown(hideImageMarkers(props.markdown)));
-const htmlMode = computed(() => props.kind === "html" || looksLikeHtmlDocument(props.markdown));
+const mediaMode = computed(() => Boolean(props.media));
+const pdfMode = computed(() => props.media?.type === "pdf");
+const htmlMode = computed(() => !mediaMode.value && (props.kind === "html" || looksLikeHtmlDocument(props.markdown)));
 const htmlDocument = computed(() => extractHtmlDocument(props.markdown));
-const isWide = computed(() => htmlMode.value || props.kind === "mindmap");
+const isWide = computed(() => htmlMode.value || pdfMode.value || props.kind === "mindmap");
 const htmlIncomplete = computed(() => htmlMode.value && !isCompleteHtmlDocument(props.markdown));
 const kindIcon = computed(() => {
+  if (props.media) {
+    if (props.media.type === "pdf") return "📊";
+    if (props.media.type === "image") return "🖼️";
+    if (props.media.type === "audio") return "🎧";
+    return "🎬";
+  }
   if (props.kind === "markdown") return "📝";
   return KIND_ICONS[props.kind] ?? "📝";
 });
 const kindLabel = computed(() => {
+  if (props.label) return props.label;
   if (props.kind === "markdown") return "笔记";
   return KIND_LABELS[props.kind] ?? props.kind;
 });
@@ -146,9 +165,13 @@ function submitRevise(): void {
         <button type="button" data-action="revise-cancel" @click="toggleRevise">取消</button>
       </form>
       <div class="reader-content">
-        <div ref="bodyEl" class="reader-body" :class="{ 'reader-body--html': htmlMode }">
+        <div ref="bodyEl" class="reader-body" :class="{ 'reader-body--html': htmlMode, 'reader-body--pdf': pdfMode }">
+          <PdfPages v-if="media?.type === 'pdf'" :src="media.src" />
+          <img v-else-if="media?.type === 'image'" class="reader-media-image" data-role="reader-image" :src="media.src" :alt="title" />
+          <audio v-else-if="media?.type === 'audio'" class="reader-media-audio" data-role="reader-audio" controls :src="media.src" :aria-label="title" />
+          <video v-else-if="media?.type === 'video'" class="reader-media-video" data-role="reader-video" controls :src="media.src" :aria-label="title" />
           <iframe
-            v-if="htmlMode && !htmlIncomplete"
+            v-else-if="htmlMode && !htmlIncomplete"
             class="artifact-frame"
             data-role="artifact-frame"
             :srcdoc="htmlDocument"
@@ -258,6 +281,10 @@ function submitRevise(): void {
 .reader-head-actions { display: flex; gap: 8px; flex-shrink: 0; }
 .reader-content { display: flex; min-height: 0; flex: 1; }
 .reader-body--html { padding: 0; overflow: hidden; display: flex; }
+.reader-body--pdf { padding: 0; overflow: hidden; display: flex; }
+.reader-media-image { display: block; max-width: 100%; margin: 8px auto; border-radius: 8px; }
+.reader-media-audio { display: block; width: 100%; margin: 12px 0; }
+.reader-media-video { display: block; max-width: 100%; max-height: 70vh; margin: 8px auto; border-radius: 8px; background: #000; }
 .artifact-warning { margin: 0; padding: 24px; color: var(--fg-dim); }
 .artifact-frame {
   flex: 1;

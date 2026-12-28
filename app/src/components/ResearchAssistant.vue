@@ -2,18 +2,17 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from "vue";
 import { feedbackKey, loadFeedback, saveFeedback, toggleFeedback, type FeedbackMap, type FeedbackValue } from "../lib/researchFeedback";
 import {
-  askResearch, cancelResearch, createNotebookLmSlideDeck, deleteAgentMemory, deleteStudioArtifact, deleteStudioTask, exportStudioArtifact, getNotebookLmStudioItem, getUserPreferences, listAgentMemories, listNotebookLmNotebooks, listNotebookLmSources, listNotebookLmStudio, listStudioArtifacts, listStudioTasks, saveAgentMemory, setCandidateExtractionEnabled, setCrossSessionRecall,
-  reviseStudioArtifact, setAgentMemoryPinned, setAgentMemoryState,
+  askResearch, cancelResearch, createNotebookLmSlideDeck, deleteAgentMemory, deleteStudioArtifact, deleteStudioTask, downloadNotebookLmStudioItem, exportStudioArtifact, getNotebookLmStudioItem, getUserPreferences, listAgentMemories, listNotebookLmNotebooks, listNotebookLmSources, listNotebookLmStudio, listStudioArtifacts, listStudioTasks, saveAgentMemory, setCandidateExtractionEnabled, setCrossSessionRecall,
+  reviseStudioArtifact, setAgentMemoryPinned, setAgentMemoryState, toAssetUrl,
   loadPaperNotebooks, loadResearchHistory, onResearchProgress, openStudioArtifactPage, renameStudioArtifact, saveGeneratedImage, saveResearchNote,
   saveStudioArtifact,
-  type AgentMemory, type AgentStep, type ChatImage, type Course, type NotebookLmStudioItem, type PaperNotebook, type ResearchConversation, type ResearchMode,
+  type AgentMemory, type AgentStep, type ChatImage, type Course, type NotebookLmStudioDownload, type NotebookLmStudioItem, type PaperNotebook, type ResearchConversation, type ResearchMode,
   type ResearchProgress, type ResearchRequest, type ResearchTurn, type StudioArtifact, type StudioArtifactKind, type StudioTask,
 } from "../api";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { pasteImagesInto } from "../lib/imagePaste";
 import { blobToBase64 } from "../lib/diary";
 import { renderMarkdown, renderMathText, stripCitationMarkers } from "../lib/renderMarkdown";
-import { remoteStudioItemMeta, remoteStudioMeta, toNotebookLmSlideDeck } from "../lib/notebookStudio";
+import { notebookMindMapMarkdown, remoteStudioItemMeta, remoteStudioMeta, toNotebookLmSlideDeck } from "../lib/notebookStudio";
 import { buildDeckOutlinePrompt, buildDeckPrompt, buildFlashcardsPrompt, buildMindmapPrompt, buildQuizPrompt, buildReportPrompt, DEFAULT_REPORT_TEMPLATE, deriveArtifactTitle, isCompleteHtmlDocument, KIND_ICONS, KIND_LABELS, looksLikeHtmlDocument, STUDIO_CARDS, type DeckFormat, type ReportFormat } from "../lib/studio";
 import DeckDialog from "./DeckDialog.vue";
 import DeckOutlineDialog from "./DeckOutlineDialog.vue";
@@ -628,16 +627,80 @@ async function loadRemoteStudio(): Promise<void> {
   }
 }
 
-async function openRemoteStudioItem(item: NotebookLmStudioItem): Promise<void> {
-  const url = item.artifactUrl || remoteStudioNotebookUrl.value;
-  if (!url) {
-    error.value = "这个 NotebookLM 产出物没有可打开的链接。";
-    return;
+const remoteStudioOpening = ref("");
+
+interface RemoteReaderNote {
+  title: string;
+  meta: string;
+  markdown: string;
+  notebookId: string;
+  kind: StudioArtifactKind | "markdown";
+  artifactId?: string;
+  media?: { type: "pdf" | "image" | "audio" | "video"; src: string } | null;
+  label?: string;
+}
+
+function remoteReaderNote(item: NotebookLmStudioItem, download: NotebookLmStudioDownload): RemoteReaderNote {
+  const metaInfo = remoteStudioMeta(item.kind);
+  const meta = remoteStudioItemMeta(item);
+  const base = {
+    title: item.title || metaInfo.label,
+    meta,
+    notebookId: "",
+    label: metaInfo.label,
+  };
+  const text = download.text ?? "";
+  const asset = toAssetUrl(download.path);
+  switch (download.preview) {
+    case "pdf":
+      return { ...base, markdown: "", kind: "markdown", media: { type: "pdf", src: asset } };
+    case "image":
+      return { ...base, markdown: "", kind: "markdown", media: { type: "image", src: asset } };
+    case "audio":
+      return { ...base, markdown: "", kind: "markdown", media: { type: "audio", src: asset } };
+    case "video":
+      return { ...base, markdown: "", kind: "markdown", media: { type: "video", src: asset } };
+    case "mindmap":
+      return { ...base, markdown: notebookMindMapMarkdown(text), kind: "mindmap" };
+    case "html":
+      return { ...base, markdown: text, kind: "html" };
+    case "code":
+      return { ...base, markdown: `\`\`\`text\n${text}\n\`\`\``, kind: "markdown" };
+    case "markdown":
+      if (download.kind === "flashcards") return { ...base, markdown: text, kind: "flashcards" };
+      return {
+        ...base,
+        markdown: text,
+        kind: download.kind === "interactive_report" ? "report" : "markdown",
+        label: download.kind === "interactive_report" ? "交互式报告" : download.kind === "quiz" ? "测验" : base.label,
+      };
+    default:
+      return {
+        ...base,
+        markdown: `该文件类型暂不支持应用内预览。\n\n本地文件：\`${download.path}\``,
+        kind: "markdown",
+      };
   }
+}
+
+async function openRemoteStudioItem(item: NotebookLmStudioItem): Promise<void> {
+  if (remoteStudioOpening.value) return;
+  const notebookId = remoteNotebook.value.trim();
+  if (!notebookId) return;
+  remoteStudioOpening.value = item.id;
+  error.value = "";
   try {
-    await openUrl(url);
+    const download = await downloadNotebookLmStudioItem(notebookId, item.id, item.kind);
+    if (remoteNotebook.value.trim() !== notebookId) return;
+    studioOpen.value = true;
+    readerFullscreen.value = false;
+    readerNote.value = remoteReaderNote(item, download);
   } catch (cause) {
-    error.value = `无法打开 NotebookLM 产出物：${String(cause)}`;
+    if (remoteNotebook.value.trim() === notebookId) {
+      error.value = `无法读取 NotebookLM 产出物：${String(cause)}`;
+    }
+  } finally {
+    if (remoteStudioOpening.value === item.id) remoteStudioOpening.value = "";
   }
 }
 
@@ -1164,14 +1227,7 @@ const studioNotes = computed(() => notebooks.value
 
 /// NotebookLM-style reading view: clicking a saved note opens the note
 /// itself (rendered markdown) instead of jumping to the notebook.
-const readerNote = ref<{
-  title: string;
-  meta: string;
-  markdown: string;
-  notebookId: string;
-  kind: StudioArtifactKind | "markdown";
-  artifactId?: string;
-} | null>(null);
+const readerNote = ref<RemoteReaderNote | null>(null);
 
 function openStudioNote(notebook: { id: string; title: string; sources: string[] }, note: { title: string; text: string }): void {
   studioOpen.value = true;
@@ -1842,7 +1898,8 @@ function sendSuggestion(questionText: string) {
         role="separator" aria-orientation="vertical" aria-label="调整 Studio 宽度"
         @pointerdown="startStudioResize"></div>
       <NoteReader v-if="readerNote" inline :fullscreen="readerFullscreen" :title="readerNote.title" :meta="readerNote.meta"
-        :markdown="readerNote.markdown" :kind="readerNote.kind" :show-topic="Boolean(readerNote.notebookId)"
+        :markdown="readerNote.markdown" :kind="readerNote.kind" :media="readerNote.media ?? null" :label="readerNote.label"
+        :show-topic="Boolean(readerNote.notebookId)"
         :deletable="Boolean(readerNote.artifactId)"
         :revisable="Boolean(readerNote.artifactId) && readerNote.kind !== 'html'"
         @close="closeReader" @open-topic="openReaderTopic" @delete="removeReaderArtifact"
@@ -1933,12 +1990,13 @@ function sendSuggestion(questionText: string) {
       <ul class="studio-notes" data-role="remote-studio">
         <li v-for="item in remoteStudioItems" :key="item.id" data-role="remote-studio-item"
           :data-kind="item.kind" :data-status="item.status">
-          <button type="button" :title="item.title" @click="openRemoteStudioItem(item)">
+          <button type="button" :title="item.title" :disabled="Boolean(remoteStudioOpening)"
+            @click="openRemoteStudioItem(item)">
             <span class="artifact-icon" data-role="artifact-icon" :data-kind="item.kind"
               :title="remoteStudioMeta(item.kind).label" aria-hidden="true">{{ remoteStudioMeta(item.kind).icon }}</span>
             <span class="artifact-text">
               <strong>{{ item.title }}</strong>
-              <span class="scope">{{ remoteStudioItemMeta(item) }}</span>
+              <span class="scope">{{ remoteStudioOpening === item.id ? "读取中…" : remoteStudioItemMeta(item) }}</span>
               <span v-if="item.errorReason" class="scope">{{ item.errorReason }}</span>
             </span>
           </button>

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { formatRelativeTime, remoteStudioItemMeta, remoteStudioMeta, toNotebookLmSlideDeck } from "./notebookStudio";
+import { formatRelativeTime, notebookMindMapMarkdown, remoteStudioItemMeta, remoteStudioMeta, toNotebookLmSlideDeck } from "./notebookStudio";
 
 describe("remoteStudioMeta", () => {
   it("maps NotebookLM artifact types to Chinese labels and icons", () => {
@@ -82,5 +82,33 @@ describe("toNotebookLmSlideDeck", () => {
     const long = toNotebookLmSlideDeck({ format: "detailed", language: "zh", duration: "long", description: "" });
     expect(long.slideLength).toBe("default");
     expect(long.focusPrompt).toContain("约 20 分钟");
+  });
+});
+
+describe("notebookMindMapMarkdown", () => {
+  it("converts NotebookLM mind map JSON into nested bullets", () => {
+    const json = JSON.stringify({
+      name: "无线网络",
+      children: [
+        { name: "波束赋形", children: [{ name: "CSI 反馈" }, { name: "多用户 MIMO" }] },
+        { name: "资源调度" },
+      ],
+    });
+    expect(notebookMindMapMarkdown(json)).toBe([
+      "- 无线网络",
+      "  - 波束赋形",
+      "    - CSI 反馈",
+      "    - 多用户 MIMO",
+      "  - 资源调度",
+    ].join("\n"));
+  });
+
+  it("collapses whitespace in node names and accepts an array root", () => {
+    expect(notebookMindMapMarkdown(JSON.stringify([{ name: " 根  节点 " }]))).toBe("- 根 节点");
+  });
+
+  it("returns the original text when it is not valid mind map JSON", () => {
+    expect(notebookMindMapMarkdown("not json")).toBe("not json");
+    expect(notebookMindMapMarkdown("[]")).toBe("[]");
   });
 });

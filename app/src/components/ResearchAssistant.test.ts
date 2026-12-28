@@ -10,6 +10,7 @@ const listLmSourcesMock = vi.hoisted(() =>
   vi.fn((): Promise<{ id: string; title: string }[]> => Promise.resolve([])));
 const listLmStudioMock = vi.hoisted(() => vi.fn());
 const openUrlMock = vi.hoisted(() => vi.fn((..._args: unknown[]) => Promise.resolve()));
+const downloadStudioMock = vi.hoisted(() => vi.fn());
 const createDeckMock = vi.fn();
 const getStudioItemMock = vi.fn();
 
@@ -106,6 +107,14 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
   openUrl: (...a: unknown[]) => openUrlMock(...a),
 }));
 
+vi.mock("./PdfPages.vue", () => ({
+  default: {
+    name: "PdfPages",
+    props: ["src"],
+    template: '<div data-role="pdf-pages" :data-src="src" />',
+  },
+}));
+
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return {
@@ -123,6 +132,8 @@ vi.mock("../api", async (importOriginal) => {
     listNotebookLmStudio: listLmStudioMock,
     createNotebookLmSlideDeck: (...a: unknown[]) => createDeckMock(...a),
     getNotebookLmStudioItem: (...a: unknown[]) => getStudioItemMock(...a),
+    downloadNotebookLmStudioItem: (...a: unknown[]) => downloadStudioMock(...a),
+    toAssetUrl: (path: string) => `asset://localhost/${encodeURIComponent(path)}`,
     listSkills: (...a: unknown[]) => listSkillsMock(...a),
     listAgentMemories: (...a: unknown[]) => listMindsMock(...a),
     deleteAgentMemory: (...a: unknown[]) => deleteMindMock(...a),
@@ -179,6 +190,7 @@ beforeEach(() => {
   listLmStudioMock.mockReset().mockResolvedValue({ notebookUrl: null, items: [] });
   createDeckMock.mockReset().mockResolvedValue({ artifactId: "deck-new", status: "queued" });
   getStudioItemMock.mockReset();
+  downloadStudioMock.mockReset();
   openUrlMock.mockReset().mockResolvedValue(undefined);
   deleteMindMock.mockReset().mockResolvedValue(true);
   prefsMock.mockReset().mockResolvedValue({ crossSessionRecall: false });
@@ -1878,14 +1890,90 @@ describe("ResearchAssistant Studio artifacts", () => {
     expect(list.text()).toContain("t-SNE 数学原理可视化解析");
     expect(list.text()).toContain("51 个来源");
     expect(list.text()).toContain("思维导图");
-    // 点击有链接的产出物：在浏览器打开它的 NotebookLM 页面。
+    // 点击演示文稿：下载后在应用内以 PDF 阅读器显示，不再跳转浏览器。
+    downloadStudioMock.mockResolvedValue({
+      artifactId: "deck-1", kind: "slide_deck", preview: "pdf",
+      path: "/app/generated/notebooklm/nb-1/deck-1.pdf", text: null,
+    });
     await w.get('[data-role="remote-studio-item"][data-kind="slide_deck"] button').trigger("click");
     await flushPromises();
-    expect(openUrlMock).toHaveBeenCalledWith("https://notebook.google.com/notebook/nb-1/artifact/deck-1");
-    // 没有 artifact_url 的条目（思维导图）回退到笔记本页面。
+    expect(downloadStudioMock).toHaveBeenCalledWith("nb-1", "deck-1", "slide_deck");
+    expect(openUrlMock).not.toHaveBeenCalled();
+    const reader = w.get('[data-role="note-reader"]');
+    expect(reader.text()).toContain("t-SNE 数学原理可视化解析");
+    expect(reader.get('[data-role="pdf-pages"]').attributes("data-src"))
+      .toContain("deck-1.pdf");
+    await reader.get('[data-action="close-reader"]').trigger("click");
+    await flushPromises();
+    // 思维导图 JSON 转换成嵌套列表后交给 MindMapView。
+    downloadStudioMock.mockResolvedValue({
+      artifactId: "mm-1", kind: "mind_map", preview: "mindmap",
+      path: "/app/generated/notebooklm/nb-1/mm-1.json",
+      text: JSON.stringify({ name: "根节点", children: [{ name: "分支一" }] }),
+    });
     await w.get('[data-role="remote-studio-item"][data-kind="mind_map"] button').trigger("click");
     await flushPromises();
-    expect(openUrlMock).toHaveBeenLastCalledWith("https://notebook.google.com/notebook/nb-1");
+    expect(downloadStudioMock).toHaveBeenLastCalledWith("nb-1", "mm-1", "mind_map");
+    expect(w.get('[data-role="note-reader"]').text()).toContain("根节点");
+    expect(w.get('[data-role="note-reader"]').text()).toContain("分支一");
+    w.unmount();
+  });
+
+  it("renders a downloaded NotebookLM report as markdown in the reader", async () => {
+    loadHistoryMock.mockResolvedValue([]);
+    listLmStudioMock.mockResolvedValue({
+      notebookUrl: "https://notebook.google.com/notebook/nb-1",
+      items: [
+        {
+          id: "rpt-1", kind: "interactive_report", title: "交互式报告", status: "completed",
+          createdAt: null, sourceCount: 3, errorReason: null, artifactUrl: null,
+        },
+      ],
+    });
+    const w = mountAssistant();
+    await flushPromises();
+    const assistant = w.vm as unknown as { openNotebookLmNotebook: (id: string, title?: string) => Promise<void> };
+    await assistant.openNotebookLmNotebook("nb-1", "波束空间论文");
+    await flushPromises();
+    await flushPromises();
+    downloadStudioMock.mockResolvedValue({
+      artifactId: "rpt-1", kind: "interactive_report", preview: "markdown",
+      path: "/app/generated/notebooklm/nb-1/rpt-1.md", text: "## 报告要点\n\n这是**要点**。",
+    });
+    await w.get('[data-role="remote-studio-item"][data-kind="interactive_report"] button').trigger("click");
+    await flushPromises();
+    expect(downloadStudioMock).toHaveBeenCalledWith("nb-1", "rpt-1", "interactive_report");
+    const reader = w.get('[data-role="note-reader"]');
+    expect(reader.text()).toContain("交互式报告");
+    expect(reader.html()).toContain("<strong>要点</strong>");
+    expect(openUrlMock).not.toHaveBeenCalled();
+    w.unmount();
+  });
+
+  it("keeps the Studio panel usable when downloading a NotebookLM item fails", async () => {
+    loadHistoryMock.mockResolvedValue([]);
+    listLmStudioMock.mockResolvedValue({
+      notebookUrl: "https://notebook.google.com/notebook/nb-1",
+      items: [
+        {
+          id: "deck-1", kind: "slide_deck", title: "演示文稿", status: "completed",
+          createdAt: null, sourceCount: 1, errorReason: null, artifactUrl: null,
+        },
+      ],
+    });
+    const w = mountAssistant();
+    await flushPromises();
+    const assistant = w.vm as unknown as { openNotebookLmNotebook: (id: string, title?: string) => Promise<void> };
+    await assistant.openNotebookLmNotebook("nb-1", "波束空间论文");
+    await flushPromises();
+    await flushPromises();
+    downloadStudioMock.mockRejectedValue("下载超时");
+    await w.get('[data-role="remote-studio-item"][data-kind="slide_deck"] button').trigger("click");
+    await flushPromises();
+    expect(w.text()).toContain("无法读取 NotebookLM 产出物：下载超时");
+    // 失败后可以再次点击。
+    expect(w.get('[data-role="remote-studio-item"][data-kind="slide_deck"] button').attributes("disabled")).toBeUndefined();
+    expect(w.find('[data-role="note-reader"]').exists()).toBe(false);
     w.unmount();
   });
 
