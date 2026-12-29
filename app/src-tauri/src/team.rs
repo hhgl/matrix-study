@@ -1866,8 +1866,39 @@ async fn produce_report<M: TeamModel>(
 ) -> Result<StudioArtifact, String> {
     let format = report_format(options);
     let prompt = report_prompt(run, synthesis, digests, options, format);
-    let draft: ReportDraft =
-        complete_contract(state, model, REPORT_SYSTEM, &prompt, 8_000, cancel).await?;
+    let draft: ReportDraft = match complete_contract::<ReportDraft, _>(
+        state,
+        model,
+        REPORT_SYSTEM,
+        &prompt,
+        8_000,
+        cancel,
+    )
+    .await
+    {
+        Ok(draft) => draft,
+        Err(_) => {
+            // 降级：模型直接给了 Markdown/HTML 而没有包 JSON 时，把原文当 content。
+            let raw = generate_with_retry(state, model, REPORT_SYSTEM, &prompt, 8_000, cancel).await?;
+            let body = raw
+                .trim()
+                .trim_start_matches("```html")
+                .trim_start_matches("```markdown")
+                .trim_start_matches("```")
+                .trim_end_matches("```")
+                .trim()
+                .to_string();
+            if body.is_empty() {
+                return Err("报告内容为空。".to_string());
+            }
+            let kind = if format == "html" { "html" } else { "markdown" };
+            ReportDraft {
+                title: String::new(),
+                kind: kind.to_string(),
+                content: body,
+            }
+        }
+    };
     let mut content = draft.content.trim().to_string();
     if content.is_empty() {
         return Err("报告内容为空。".to_string());
