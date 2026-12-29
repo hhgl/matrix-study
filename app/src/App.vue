@@ -2132,7 +2132,7 @@ async function reloadLlm() {
       v-if="onDiary"
       @close="mainView = 'reader'"
     />
-    <div v-show="!onTopics && !onResearch && !onDiary" class="main">
+    <div v-show="!onTopics && !onResearch && !onDiary && !onTeam" class="main">
     <header class="titlebar">
       <span class="app-title">{{ emptyLibrary ? "资料库" : courses.active?.title ?? "课程" }}</span>
       <button
