@@ -44,6 +44,7 @@ mod research;
 mod research_history;
 mod studio;
 mod studio_export;
+mod team;
 mod retrieval;
 pub mod skills;
 pub mod service;
@@ -228,6 +229,14 @@ pub fn run() {
             notebooklm::login_notebooklm,
             research_history::load_research_history,
             research_history::save_research_note,
+            team::plan_team,
+            team::run_team,
+            team::start_team,
+            team::update_team_plan,
+            team::get_team_run,
+            team::list_team_runs,
+            team::cancel_team,
+            team::report_team,
             studio::list_studio_artifacts,
             studio::list_studio_tasks,
             studio::delete_studio_task,

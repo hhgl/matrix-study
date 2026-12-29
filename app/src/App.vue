@@ -52,6 +52,7 @@ import LibraryPanel, { type LibraryFocus } from "./components/LibraryPanel.vue";
 import SpecReader from "./components/SpecReader.vue";
 import ResearchAssistant from "./components/ResearchAssistant.vue";
 import PaperNotebooks from "./components/PaperNotebooks.vue";
+import TeamPanel from "./components/TeamPanel.vue";
 import { specSectionAnchor } from "./lib/specLayout";
 import SideRail from "./components/SideRail.vue";
 import SettingsPanel from "./components/SettingsPanel.vue";
@@ -176,7 +177,7 @@ const courseDialogOpen = ref(false);
 /**
  * The reader stays mounted when discovery or the topic library is open.
  */
-const mainView = ref<"reader" | "papers" | "topics" | "research" | "diary">("reader");
+const mainView = ref<"reader" | "papers" | "topics" | "research" | "diary" | "team">("reader");
 const onPapers = computed(() => mainView.value === "papers");
 const onTopics = computed(() => mainView.value === "topics");
 const onResearch = computed(() => mainView.value === "research");
@@ -235,6 +236,25 @@ function closeDiscovery() {
 
 function openResearchTopic(_notebookId: string) {
   mainView.value = "topics";
+}
+
+// 多智能体协同研读：从专题详情页发起，独立于研究助手的对话流。
+const teamNotebook = ref<{ id: string; title: string; sourceIds: string[]; question?: string } | null>(null);
+const onTeam = computed(() => mainView.value === "team");
+const teamPaperTitles = computed<Record<string, string>>(() => {
+  const map: Record<string, string> = {};
+  for (const course of courses.courses) map[course.id] = course.title;
+  return map;
+});
+function openTeamRun(notebookId: string, sourceIds: string[], question?: string) {
+  const notebook = courses.paperGroups.find(group => group.id === notebookId);
+  teamNotebook.value = {
+    id: notebookId,
+    title: notebook?.name ?? notebookId,
+    sourceIds,
+    question,
+  };
+  mainView.value = "team";
 }
 
 /** NotebookLM tab in the topic library: jump straight into the research assistant bound to that notebook. */
@@ -2088,6 +2108,7 @@ async function reloadLlm() {
       @open-source="openNotebookSource"
       @research="openResearch"
       @remote-notebook="openNotebookLmNotebook"
+      @team="openTeamRun"
     />
     <ResearchAssistant
       v-show="onResearch"
@@ -2097,6 +2118,16 @@ async function reloadLlm() {
       @open-source="openNotebookSource"
       @open-topic="openResearchTopic"
     />
+    <TeamPanel
+      v-if="onTeam && teamNotebook"
+      :notebook-id="teamNotebook.id"
+      :notebook-title="teamNotebook.title"
+      :source-ids="teamNotebook.sourceIds"
+      :paper-titles="teamPaperTitles"
+      :question="teamNotebook.question"
+      @close="mainView = 'topics'"
+    />
+
     <DiaryView
       v-if="onDiary"
       @close="mainView = 'reader'"

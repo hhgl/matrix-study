@@ -7,7 +7,7 @@ cd "$ROOT/app"
 # 先构建前端，cargo 再把它嵌进二进制（顺序反了会嵌入上一轮的旧 dist）
 npm run build
 if [[ "${1:-}" != "--frontend-only" ]]; then
-  (cd src-tauri && cargo build --release)
+  (cd src-tauri && cargo build --release --features custom-protocol)
 fi
 BIN=src-tauri/target/release/app
 BUNDLE=src-tauri/target/release/bundle/macos/MatrixStudy.app/Contents/MacOS/app

@@ -1495,7 +1495,7 @@ mod tests {
             store.backdate_schema_version(27);
         }
         let mut store = crate::store::SessionStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 28);
+        assert_eq!(store.schema_version().unwrap(), crate::store::SCHEMA_VERSION);
         assert!(store.enqueue_memory_job("chat_turn", "s", "1", "h").unwrap(), "v28 补建队列表可用");
         assert!(!store.enqueue_memory_job("chat_turn", "s", "1", "h").unwrap(), "幂等键在重开后仍生效");
         // evidence_quote 列存在且能回读
@@ -1504,9 +1504,9 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_28() {
+    fn schema_version_is_current() {
         let store = store();
-        assert_eq!(store.schema_version().unwrap(), 28);
+        assert_eq!(store.schema_version().unwrap(), crate::store::SCHEMA_VERSION);
         let _: Vec<crate::store::MemoryJobRow> = store.memory_jobs().unwrap();
     }
 

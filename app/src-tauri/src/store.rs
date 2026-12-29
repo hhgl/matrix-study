@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 28;
+pub const SCHEMA_VERSION: i64 = 29;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -579,6 +579,48 @@ impl SessionStore {
                 .map_err(e)?;
             }
             conn.execute_batch("PRAGMA user_version = 28;").map_err(e)?;
+        }
+        if version < 29 {
+            // 多智能体协同研读（team.rs）：独立运行与任务表，不污染研究对话历史。
+            // 所有新字段读写都带默认值，旧库无需迁移数据。
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 CREATE TABLE IF NOT EXISTS team_runs (
+                    id TEXT PRIMARY KEY,
+                    notebook_id TEXT NOT NULL,
+                    question TEXT NOT NULL,
+                    source_ids TEXT NOT NULL DEFAULT '[]',
+                    options TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL,
+                    plan TEXT,
+                    synthesis TEXT,
+                    report_artifact_id TEXT,
+                    error TEXT,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_team_runs_notebook
+                    ON team_runs(notebook_id, updated_at DESC);
+                 CREATE TABLE IF NOT EXISTS team_tasks (
+                    id TEXT PRIMARY KEY,
+                    run_id TEXT NOT NULL,
+                    paper_id TEXT NOT NULL,
+                    title TEXT,
+                    spec TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    digest TEXT,
+                    steps TEXT NOT NULL DEFAULT '[]',
+                    error TEXT,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    started_at INTEGER,
+                    finished_at INTEGER,
+                    updated_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_team_tasks_run ON team_tasks(run_id);
+                 PRAGMA user_version = 29;
+                 COMMIT;",
+            )
+            .map_err(e)?;
         }
         Ok(Self { conn })
     }

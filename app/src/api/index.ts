@@ -1671,6 +1671,239 @@ export function saveStudioArtifact(artifact: {
   return invoke("save_studio_artifact", artifact);
 }
 
+// ---------------------------------------------------------------------------
+// 多智能体协同研读（team）
+// ---------------------------------------------------------------------------
+
+export interface TeamTaskSpec {
+  paperId: string;
+  title: string;
+  focus: string;
+  questions: string[];
+}
+
+export interface TeamSkipped {
+  paperId: string;
+  reason: string;
+}
+
+export interface TeamPlan {
+  summary: string;
+  tasks: TeamTaskSpec[];
+  skipped: TeamSkipped[];
+}
+
+export interface TeamEvidence {
+  quote: string;
+  page?: number | null;
+  section?: string | null;
+  kind?: string;
+  verified: boolean;
+}
+
+export interface PaperFinding {
+  claim: string;
+  evidence: TeamEvidence[];
+  confidence?: string;
+}
+
+export interface PaperDigest {
+  paperId: string;
+  title: string;
+  oneLine?: string;
+  researchQuestion?: string;
+  method?: string;
+  findings: PaperFinding[];
+  assumptions?: string[];
+  limitations?: string[];
+  unanswered?: string[];
+}
+
+export interface AgentStepView {
+  kind: string;
+  name: string;
+  input: string;
+  summary: string;
+}
+
+export interface TeamTaskView {
+  id: string;
+  runId: string;
+  paperId: string;
+  title: string;
+  status: "queued" | "running" | "completed" | "failed" | "skipped";
+  digest: PaperDigest | null;
+  steps: AgentStepView[];
+  error: string | null;
+  attempts: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+  updatedAt: number;
+}
+
+export interface TeamRunRow {
+  id: string;
+  notebookId: string;
+  question: string;
+  sourceIds: string[];
+  options: TeamOptions;
+  status: string;
+  plan: TeamPlan | null;
+  synthesis: TeamSynthesis | null;
+  reportArtifactId: string | null;
+  error: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TeamRunView {
+  id: string;
+  notebookId: string;
+  question: string;
+  sourceIds: string[];
+  options: TeamOptions;
+  status: string;
+  plan: TeamPlan | null;
+  synthesis: TeamSynthesis | null;
+  reportArtifactId: string | null;
+  error: string | null;
+  createdAt: number;
+  updatedAt: number;
+  tasks: TeamTaskView[];
+  report: StudioArtifact | null;
+}
+
+export interface MethodComparisonRow {
+  dimension: string;
+  values: Record<string, string>;
+}
+
+export interface ConsensusPoint {
+  point: string;
+  paperIds: string[];
+  evidenceRefs: string[];
+}
+
+export interface ConflictPosition {
+  paperIds: string[];
+  claim: string;
+  evidenceRefs: string[];
+}
+
+export interface TeamConflict {
+  topic: string;
+  positions: ConflictPosition[];
+}
+
+export interface ReadingStep {
+  paperId: string;
+  why: string;
+  order: number;
+}
+
+export interface SynthesisCoverage {
+  total: number;
+  completed: number;
+  failed: string[];
+  skipped: string[];
+  truncated: boolean;
+}
+
+export interface TeamSynthesis {
+  overview: string;
+  methodComparison: MethodComparisonRow[];
+  consensus: ConsensusPoint[];
+  conflicts: TeamConflict[];
+  gaps: string[];
+  readingPath: ReadingStep[];
+  coverage: SynthesisCoverage;
+}
+
+export interface TeamOptions {
+  autoStart: boolean;
+  autoReport: boolean;
+  concurrency?: number | null;
+  reportFormat?: string | null;
+  reportTemplate?: ReportTemplate | null;
+}
+
+export interface ReportTemplate {
+  name: string;
+  description: string;
+}
+
+export interface TeamRequest {
+  notebookId: string;
+  sourceIds: string[];
+  question: string;
+  mode: ResearchMode;
+  options: TeamOptions;
+  runId?: string | null;
+}
+
+export interface TeamTaskProgress {
+  id: string;
+  paperId: string;
+  title: string;
+  status: string;
+  step?: AgentStepView | null;
+}
+
+export interface TeamProgress {
+  runId: string;
+  stage: string;
+  done: number;
+  total: number;
+  task?: TeamTaskProgress | null;
+  error?: string | null;
+}
+
+export function planTeam(request: TeamRequest): Promise<TeamRunView> {
+  return invoke("plan_team", { request });
+}
+
+export function runTeam(request: TeamRequest): Promise<TeamRunView> {
+  return invoke("run_team", { request });
+}
+
+export function startTeam(runId: string, options?: TeamOptions | null): Promise<TeamRunView> {
+  return invoke("start_team", { runId, options: options ?? null });
+}
+
+export function updateTeamPlan(runId: string, plan: TeamPlan): Promise<TeamRunView> {
+  return invoke("update_team_plan", { runId, plan });
+}
+
+export function getTeamRun(runId: string): Promise<TeamRunView | null> {
+  return invoke("get_team_run", { runId });
+}
+
+export function listTeamRuns(notebookId?: string): Promise<TeamRunRow[]> {
+  return invoke("list_team_runs", { notebookId: notebookId ?? null });
+}
+
+export function cancelTeam(runId: string): Promise<TeamRunView> {
+  return invoke("cancel_team", { runId });
+}
+
+export function reportTeam(
+  runId: string,
+  options: TeamReportOptions,
+): Promise<TeamRunView> {
+  return invoke("report_team", { runId, options });
+}
+
+export interface TeamReportOptions {
+  format?: string;
+  template?: ReportTemplate;
+}
+
+export async function onTeamProgress(
+  handler: (progress: TeamProgress) => void,
+): Promise<UnlistenFn> {
+  return listen<TeamProgress>("team-progress", (event) => handler(event.payload));
+}
+
 /** Asks the model to rewrite ONE markdown section of an artifact; the
  * original artifact is kept and the revision is returned as a new artifact. */
 export function reviseStudioArtifact(

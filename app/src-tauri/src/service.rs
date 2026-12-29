@@ -315,6 +315,8 @@ pub struct AppState {
     /// [`Self::cancel`] so stopping an answer never aborts a concurrent course
     /// import or transcription.
     research_cancel: Arc<AtomicBool>,
+    /// 论文专题协同研读的每 run 取消标记（设计稿 §7.5）。
+    team_cancels: Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>,
     /// Configurable prompt registry (`prompts.json` overrides on top of the
     /// built-in defaults). Loaded once at construction; see `crate::prompts`.
     prompts: PromptStore,
@@ -346,6 +348,7 @@ impl AppState {
             analysis_busy: Arc::new(AtomicBool::new(false)),
             analysis_cancel: Arc::new(AtomicBool::new(false)),
             research_cancel: Arc::new(AtomicBool::new(false)),
+            team_cancels: Mutex::new(std::collections::HashMap::new()),
             prompts,
         }
     }
@@ -390,6 +393,7 @@ impl AppState {
             analysis_busy: Arc::new(AtomicBool::new(false)),
             analysis_cancel: Arc::new(AtomicBool::new(false)),
             research_cancel: Arc::new(AtomicBool::new(false)),
+            team_cancels: Mutex::new(std::collections::HashMap::new()),
             prompts,
         })
     }
@@ -444,6 +448,58 @@ impl AppState {
 
     pub fn is_research_cancelled(&self) -> bool {
         self.research_cancel.load(Ordering::SeqCst)
+    }
+
+    /// 为一个协同研读 run 建立（或重置）取消标记。
+    pub fn begin_team_run(&self, run_id: &str) -> Arc<AtomicBool> {
+        let flag = Arc::new(AtomicBool::new(false));
+        if let Ok(mut map) = self.team_cancels.lock() {
+            map.insert(run_id.to_string(), flag.clone());
+        }
+        flag
+    }
+
+    /// 取得（必要时创建）某 run 的取消标记。
+    pub fn team_cancel_flag(&self, run_id: &str) -> Arc<AtomicBool> {
+        if let Ok(mut map) = self.team_cancels.lock() {
+            if let Some(existing) = map.get(run_id) {
+                return existing.clone();
+            }
+            let flag = Arc::new(AtomicBool::new(false));
+            map.insert(run_id.to_string(), flag.clone());
+            return flag;
+        }
+        Arc::new(AtomicBool::new(false))
+    }
+
+    /// 请求取消某 run；返回是否存在活动标记。
+    pub fn request_team_cancel(&self, run_id: &str) -> bool {
+        if let Ok(map) = self.team_cancels.lock() {
+            if let Some(flag) = map.get(run_id) {
+                flag.store(true, Ordering::SeqCst);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// run 结束后清理标记。
+    pub fn finish_team_run(&self, run_id: &str) {
+        if let Ok(mut map) = self.team_cancels.lock() {
+            map.remove(run_id);
+        }
+    }
+
+    /// 某 run 是否已被取消。
+    pub fn is_team_cancelled(&self, run_id: &str) -> bool {
+        self.team_cancels
+            .lock()
+            .ok()
+            .and_then(|map| {
+                map.get(run_id)
+                    .map(|flag| flag.load(Ordering::SeqCst))
+            })
+            .unwrap_or(false)
     }
 
     pub fn cancel_flag(&self) -> Arc<AtomicBool> {

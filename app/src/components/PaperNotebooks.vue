@@ -27,6 +27,7 @@ const emit = defineEmits<{
   research: [sourceIds: string[], notebookId: string, question?: string];
   "open-source": [id: string, page?: number, section?: string];
   "remote-notebook": [id: string, title: string];
+  team: [notebookId: string, sourceIds: string[], question?: string];
 }>();
 
 const notebooks = ref<Notebook[]>([]);
@@ -493,6 +494,9 @@ function exportMarkdown() {
             @click="showArxivLinks = !showArxivLinks">粘贴 arXiv 编号或链接</button>
           <button v-if="availableSources.length" type="button" :disabled="!researchSources.length"
             @click="emit('research', researchSources, active.id)">用专题文献提问</button>
+          <button v-if="availableSources.length" type="button" :disabled="!researchSources.length"
+            title="多智能体分篇细读后汇总对比"
+            @click="emit('team', active.id, researchSources)">协同研读</button>
           <button type="button" @click="exportMarkdown">导出 Markdown</button>
         </div>
       </div>

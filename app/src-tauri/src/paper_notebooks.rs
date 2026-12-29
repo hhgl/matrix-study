@@ -6,16 +6,16 @@ use crate::{commands, paper, research::ResearchSource, service::AppState};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Evidence {
-    id: String,
+pub(crate) struct Evidence {
+    pub(crate) id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    source_id: Option<String>,
-    title: String,
+    pub(crate) source_id: Option<String>,
+    pub(crate) title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    page: Option<u32>,
-    text: String,
+    pub(crate) page: Option<u32>,
+    pub(crate) text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    turn_id: Option<String>,
+    pub(crate) turn_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     citations: Vec<ResearchSource>,
 }
