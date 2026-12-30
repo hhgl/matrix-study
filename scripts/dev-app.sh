@@ -1,19 +1,13 @@
 #!/bin/bash
-# 开发模式运行应用：vite dev server + debug 二进制（增量编译，秒级）。
-# 用法：bash scripts/dev-app.sh   （Ctrl+C 停止）
+# 开发模式运行应用：vite build（~7s）+ debug 二进制（嵌入 dist，增量编译）。
+# 比 release 重建快得多；不依赖 vite dev server（tauri debug 不加载 devUrl）。
+# 用法：bash scripts/dev-app.sh
 set -e
 cd "$(dirname "$0")/.."
 
-# 1) vite dev server（若 1432 未在监听）
-if ! lsof -iTCP:1432 -sTCP:LISTEN >/dev/null 2>&1; then
-  echo "[dev] 启动 vite dev server (端口 1432)…"
-  (cd app && npm run dev >/tmp/matrixstudy-vite.log 2>&1 &)
-  sleep 3
-else
-  echo "[dev] vite 已在运行"
-fi
+echo "[dev] vite build…"
+(cd app && npm run build >/tmp/matrixstudy-vitebuild.log 2>&1)
 
-# 2) debug 构建 + 运行（增量，通常 <10s）
 cd app/src-tauri
 echo "[dev] cargo build (debug)…"
 cargo build
