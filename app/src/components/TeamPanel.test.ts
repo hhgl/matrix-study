@@ -10,6 +10,7 @@ const apiMocks = vi.hoisted(() => ({
   listTeamRuns: vi.fn(async (_notebookId?: string) => [] as unknown[]),
   cancelTeam: vi.fn<(runId: string) => Promise<unknown>>(),
   reportTeam: vi.fn<(runId: string, options: unknown) => Promise<unknown>>(),
+  retryTeamTask: vi.fn<(runId: string, paperId: string) => Promise<unknown>>(),
   onTeamProgress: vi.fn(async (_handler: (p: unknown) => void) => () => {}),
 }));
 
@@ -221,6 +222,27 @@ describe("TeamPanel", () => {
     await flushPromises();
     expect(apiMocks.reportTeam).toHaveBeenCalledWith("run-1", expect.anything());
     expect(wrapper.text()).toContain("协同研读报告");
+  });
+
+  it("retries a failed task from the run view", async () => {
+    const task = {
+      id: "t1", runId: "run-1", paperId: "p1", title: "论文一",
+      status: "failed" as const, digest: null, steps: [], error: "模型未返回内容，请重试。",
+      attempts: 2, startedAt: 1, finishedAt: 2, updatedAt: 2,
+    };
+    apiMocks.planTeam.mockResolvedValue(runView({ status: "failed", plan: null, tasks: [task], error: "所有论文的细读都失败了。" }));
+    const retried = runView({ status: "ready", plan: null, tasks: [{ ...task, status: "completed" as const, error: null }] });
+    apiMocks.retryTeamTask.mockResolvedValue(retried);
+    const wrapper = mount(TeamPanel, { props: baseProps });
+    await wrapper.find("#team-question").setValue("问题");
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    const btn = wrapper.find('[data-action="team-retry-task"]');
+    expect(btn.exists()).toBe(true);
+    await btn.trigger("click");
+    await flushPromises();
+    expect(apiMocks.retryTeamTask).toHaveBeenCalledWith("run-1", "p1");
+    expect(wrapper.text()).toContain("汇总完成");
   });
 
   it("cancels an active run", async () => {

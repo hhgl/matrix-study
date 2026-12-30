@@ -108,6 +108,9 @@
               {{ latestStep(task)?.name }}：{{ latestStep(task)?.summary }}
             </p>
             <p v-if="task.error" class="error-inline">{{ task.error }}</p>
+            <button v-if="task.status === 'failed' && isTerminal(view.status)" type="button"
+              class="team-retry" :disabled="busy" data-action="team-retry-task"
+              @click="void retryTask(task)">重试此篇</button>
             <details v-if="task.digest" class="team-digest">
               <summary>{{ task.digest.oneLine || "细读摘要" }}</summary>
               <p v-for="(finding, fi) in task.digest.findings" :key="fi">
@@ -178,6 +181,7 @@ import {
   onTeamProgress,
   planTeam,
   reportTeam,
+  retryTeamTask,
   runTeam,
   startTeam,
   updateTeamPlan,
@@ -359,6 +363,24 @@ async function cancelRun() {
   }
 }
 
+async function retryTask(task: TeamTaskView) {
+  if (!view.value || busy.value) return;
+  busy.value = true;
+  error.value = "";
+  try {
+    applyView(await retryTeamTask(view.value.id, task.paperId));
+    const report = view.value.report;
+    reportArtifact.value = report ?? null;
+    if (view.value.status === "completed" || view.value.status === "ready") {
+      void refreshHistory();
+    }
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    busy.value = false;
+  }
+}
+
 async function makeReport() {
   if (!view.value) return;
   busy.value = true;
@@ -427,6 +449,7 @@ defineExpose({ paperDigestGuard });
 .team-steps.static li::before { content: none; padding-left: 0; }
 .team-empty { border: 1px dashed var(--line); border-radius: 12px; padding: 24px; }
 .team-side-status button { margin-top: 8px; }
+.team-retry { font-size: 12px; padding: 3px 12px; }
 .team-form textarea { width: 100%; }
 .team-form-row { display: flex; align-items: center; gap: 14px; margin-top: 8px; }
 .team-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }

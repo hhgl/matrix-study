@@ -237,6 +237,7 @@ pub fn run() {
             team::list_team_runs,
             team::cancel_team,
             team::report_team,
+            team::retry_team_task,
             studio::list_studio_artifacts,
             studio::list_studio_tasks,
             studio::delete_studio_task,

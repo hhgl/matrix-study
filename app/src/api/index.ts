@@ -1893,6 +1893,13 @@ export function reportTeam(
   return invoke("report_team", { runId, options });
 }
 
+export function retryTeamTask(
+  runId: string,
+  paperId: string,
+): Promise<TeamRunView> {
+  return invoke("retry_team_task", { runId, paperId });
+}
+
 export interface TeamReportOptions {
   format?: string;
   template?: ReportTemplate;

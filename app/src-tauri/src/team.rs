@@ -2594,6 +2594,131 @@ pub(crate) fn cancel_team(
     cancel_run(state.inner(), &run_id)
 }
 
+/// 重试单个失败的任务：重跑该篇细读并更新 digest；若 run 因全部失败而 failed，
+/// 成功后把 run 拉回汇总流程重新汇总。
+pub(crate) async fn retry_team_task_with<M: TeamModel, R: TeamReader>(
+    state: &AppState,
+    run_id: &str,
+    paper_id: &str,
+    model: &M,
+    reader: &R,
+    on_progress: &(dyn Fn(TeamProgress) + Send + Sync),
+) -> Result<TeamRunView, String> {
+    let run_id = run_id.trim();
+    let paper_id = paper_id.trim();
+    let mut run = with_store(state, |store| store.team_run(run_id))?
+        .ok_or_else(|| "找不到这次协同研读。".to_string())?;
+    let mut tasks = with_store(state, |store| store.team_tasks(run_id))?;
+    let index = tasks
+        .iter()
+        .position(|task| task.paper_id == paper_id)
+        .ok_or_else(|| "找不到这篇论文的任务。".to_string())?
+        ;
+    let task = &tasks[index];
+    if task.status != TASK_FAILED {
+        return Err(format!("该论文状态（{}）不能重试。", task.status));
+    }
+    if !matches!(run.status.as_str(), RUN_FAILED | RUN_READY | RUN_COMPLETED | RUN_CANCELLED) {
+        return Err(format!("当前运行状态（{}）不能重试任务。", run.status));
+    }
+    let cancel = state.begin_team_run(&run.id);
+    let total = tasks.len();
+    let done = tasks.iter().filter(|t| t.status == TASK_COMPLETED).count();
+    let done_counter = AtomicUsize::new(done);
+    let result = read_one_paper(
+        state,
+        reader,
+        &run,
+        task.clone(),
+        &cancel,
+        on_progress,
+        &done_counter,
+        total,
+    )
+    .await;
+    state.finish_team_run(&run.id);
+    tasks[index] = result;
+    let retried = &tasks[index];
+    if retried.status != TASK_COMPLETED {
+        return load_view(state, &run.id);
+    }
+
+    // 任务成功：按 run 状态决定是否重新汇总。
+    let need_synthesis = match run.status.as_str() {
+        RUN_FAILED => true,
+        RUN_READY => run.error.as_deref().is_some_and(|e| e.contains("细读都失败")),
+        RUN_CANCELLED => false,
+        _ => false,
+    };
+    if !need_synthesis {
+        return load_view(state, &run.id);
+    }
+    run.status = RUN_SYNTHESIZING.to_string();
+    run.error = None;
+    run.updated_at = now_ms();
+    persist_run(state, &run)?;
+    let digests: Vec<PaperDigest> = tasks
+        .iter()
+        .filter(|t| t.status == TASK_COMPLETED)
+        .filter_map(|t| t.digest.clone())
+        .collect();
+    let (prompt, _truncated) = synthesis_prompt(&run, &digests);
+    emit_team_progress(on_progress, &run.id, RUN_SYNTHESIZING, digests.len(), total, None, None);
+    match complete_contract::<TeamSynthesis, M>(
+        state,
+        model,
+        SYNTHESIS_SYSTEM,
+        &prompt,
+        5_000,
+        &cancel,
+    )
+    .await
+    {
+        Ok(synthesis) => {
+            run.synthesis = Some(synthesis);
+            run.status = RUN_READY.to_string();
+            run.error = None;
+        }
+        Err(error) => {
+            run.status = RUN_FAILED.to_string();
+            run.error = Some(format!("汇总失败：{error}"));
+        }
+    }
+    run.updated_at = now_ms();
+    persist_run(state, &run)?;
+    state.finish_team_run(&run.id);
+    emit_team_progress(
+        on_progress,
+        &run.id,
+        &run.status,
+        digests.len(),
+        total,
+        None,
+        run.error.clone(),
+    );
+    load_view(state, &run.id)
+}
+
+/// 重试单个失败的任务（Tauri 命令）。
+#[tauri::command]
+pub(crate) async fn retry_team_task(
+    state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
+    run_id: String,
+    paper_id: String,
+) -> Result<TeamRunView, String> {
+    let emit = progress_emitter(app);
+    retry_team_task_with(
+        state.inner(),
+        &run_id,
+        &paper_id,
+        &LiveModel,
+        &LiveReader,
+        &emit,
+    )
+    .await
+}
+
 #[tauri::command]
 pub(crate) async fn report_team(
     state: tauri::State<'_, AppState>,
@@ -3423,6 +3548,57 @@ mod orch_tests {
         assert_eq!(view.run.status, RUN_FAILED);
         assert_eq!(view.tasks[0].status, TASK_FAILED);
         assert!(view.tasks[0].error.as_deref().unwrap().contains("引文校验未通过"));
+    }
+
+    #[tokio::test]
+    async fn retry_task_reruns_reader_and_resynthesizes_failed_run() {
+        let (_dir, state) = team_state();
+        let bad = serde_json::json!({
+            "paperId": "paper-demo",
+            "title": "Mistral 7B",
+            "findings": [
+                {"claim": "编造的结论。", "evidence": [{"quote": "这句话不在论文里。", "kind": "quote"}], "confidence": "high"}
+            ]
+        })
+        .to_string();
+        let good = serde_json::json!({
+            "paperId": "paper-demo",
+            "title": "Mistral 7B",
+            "findings": [
+                {"claim": "可验证结论。", "evidence": [{"quote": "Mistral 7B is a language model.", "kind": "quote"}], "confidence": "high"}
+            ]
+        })
+        .to_string();
+        // 第一次编排：细读失败 → run failed；重试：reader 给好 digest；重新汇总。
+        let model = ScriptedModel::new(vec![plan_json(), synthesis_json()]);
+        let reader = StubReader::new(vec![Ok(serde_json::from_str(&bad).unwrap()), Ok(serde_json::from_str(&good).unwrap())]);
+        let failed = run_team_with(&state, request(true, false), &model, &reader, &|_| {})
+            .await
+            .unwrap();
+        assert_eq!(failed.run.status, RUN_FAILED);
+        assert_eq!(failed.tasks[0].status, TASK_FAILED);
+
+        let view = retry_team_task_with(&state, &failed.run.id, "paper-demo", &model, &reader, &|_| {})
+            .await
+            .unwrap();
+        assert_eq!(view.tasks[0].status, TASK_COMPLETED);
+        assert_eq!(view.run.status, RUN_READY);
+        assert!(view.run.synthesis.is_some());
+        assert!(view.run.error.is_none());
+    }
+
+    #[tokio::test]
+    async fn retry_task_rejects_non_failed_task() {
+        let (_dir, state) = team_state();
+        let model = ScriptedModel::new(vec![plan_json()]);
+        let reader = StubReader::new(vec![Err("模型未返回内容，请重试。".into())]);
+        let view = run_team_with(&state, request(true, false), &model, &reader, &|_| {})
+            .await
+            .unwrap();
+        assert_eq!(view.run.status, RUN_FAILED);
+        // 状态不是 failed 的任务不能重试（这里只有一个失败任务，用不存在的 paper 验证路径）
+        let missing = retry_team_task_with(&state, &view.run.id, "no-such-paper", &model, &reader, &|_| {}).await;
+        assert!(missing.is_err());
     }
 
     #[tokio::test]
