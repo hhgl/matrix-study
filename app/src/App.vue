@@ -2080,7 +2080,7 @@ async function reloadLlm() {
       @open-diary="mainView = 'diary'"
     />
     <LibraryPanel
-      :open="libraryOpen && !onTopics && !onResearch"
+      :open="libraryOpen && !onTopics && !onResearch && !onTeam && !onDiary"
       :focus="libraryFocus"
       @close="libraryOpen = false"
       @switched="onCourseSwitched"
