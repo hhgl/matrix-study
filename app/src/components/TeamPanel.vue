@@ -152,6 +152,12 @@
             :disabled="busy" @click="void makeReport()">生成报告</button>
         </section>
 
+        <!-- 报告失败 / 等待生成 -->
+        <section v-if="view.status === 'ready' && !reportArtifact && view.error" class="team-report-error" aria-label="报告错误">
+          <p class="error-inline" role="alert">{{ view.error }}</p>
+          <button type="button" data-action="team-report" :disabled="busy" @click="void makeReport()">重试生成报告</button>
+        </section>
+
         <!-- 报告 -->
         <section v-if="reportArtifact" class="team-report" aria-label="报告">
           <h4>{{ reportArtifact.title }}</h4>
@@ -239,12 +245,13 @@ function statusLabel(status: string) {
   return STATUS_LABELS[status] ?? status;
 }
 
-const STAGE_ORDER = ["planning", "awaitingPlan", "reading", "synthesizing", "reporting", "completed"] as const;
+const STAGE_ORDER = ["planning", "awaitingPlan", "reading", "synthesizing", "ready", "reporting", "completed"] as const;
 const stageFlow = [
   { key: "planning", label: "规划" },
   { key: "awaitingPlan", label: "确认计划" },
   { key: "reading", label: "并行细读" },
   { key: "synthesizing", label: "汇总" },
+  { key: "ready", label: "汇总完成" },
   { key: "reporting", label: "生成报告" },
 ] as const;
 function isStageDone(key: string) {
