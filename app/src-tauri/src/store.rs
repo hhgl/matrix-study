@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 29;
+pub const SCHEMA_VERSION: i64 = 30;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -618,6 +618,29 @@ impl SessionStore {
                  );
                  CREATE INDEX IF NOT EXISTS idx_team_tasks_run ON team_tasks(run_id);
                  PRAGMA user_version = 29;
+                 COMMIT;",
+            )
+            .map_err(e)?;
+        }
+        if version < 30 {
+            // 通过论文学英语（mine.rs）：整篇识别的经典难句，精读后回填 card_id。
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 CREATE TABLE IF NOT EXISTS mined_sentences (
+                    id TEXT PRIMARY KEY,
+                    course_id TEXT NOT NULL,
+                    page INTEGER NOT NULL,
+                    sentence TEXT NOT NULL,
+                    context TEXT NOT NULL DEFAULT '',
+                    reason TEXT NOT NULL DEFAULT '',
+                    stars INTEGER NOT NULL DEFAULT 2,
+                    status TEXT NOT NULL DEFAULT 'mined',
+                    card_id TEXT,
+                    created_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_mined_course
+                    ON mined_sentences(course_id, status, stars);
+                 PRAGMA user_version = 30;
                  COMMIT;",
             )
             .map_err(e)?;

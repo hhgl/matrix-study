@@ -229,6 +229,35 @@ pub async fn paper_insights(
         .await
 }
 
+/// Mines classic hard sentences for English learning (idempotent per course).
+#[tauri::command]
+pub async fn mine_sentences(
+    state: State<'_, AppState>,
+    course_id: Option<String>,
+    max: Option<usize>,
+) -> Result<Vec<crate::mine::MinedSentence>, String> {
+    let course_id = course_id.unwrap_or_else(|| state.course().id.clone());
+    state.mine_sentences(&course_id, max.unwrap_or(8)).await
+}
+
+#[tauri::command]
+pub fn list_mined_sentences(
+    state: State<'_, AppState>,
+    course_id: Option<String>,
+) -> Result<Vec<crate::mine::MinedSentence>, String> {
+    let course_id = course_id.unwrap_or_else(|| state.course().id.clone());
+    state.list_mined_sentences(&course_id)
+}
+
+#[tauri::command]
+pub fn set_mined_status(
+    state: State<'_, AppState>,
+    id: String,
+    status: String,
+) -> Result<(), String> {
+    state.set_mined_status(&id, &status)
+}
+
 /// 16-section reading card of a paper (cached; `force` regenerates it).
 #[tauri::command]
 pub async fn paper_card(

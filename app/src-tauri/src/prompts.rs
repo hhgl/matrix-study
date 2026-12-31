@@ -56,6 +56,7 @@ pub const SPECS: &[PromptSpec] = &[
     PromptSpec { key: "paper.stage3", label: "论文阶段三·内化与复现", default: crate::service::PAPER_STAGE_THREE_GUIDE },
     PromptSpec { key: "paper.rules", label: "论文阶段切换规则", default: crate::service::PAPER_STAGE_RULES },
     PromptSpec { key: "paper.insights", label: "论文速览生成指令", default: crate::paper::INSIGHTS_SYSTEM },
+    PromptSpec { key: "paper.mineHardSentences", label: "经典难句挖掘指令", default: crate::mine::MINE_SYSTEM },
     PromptSpec { key: "spec.system", label: "协议精读人设（{title} 规范标题）", default: SPEC_SYSTEM_TEMPLATE_DEFAULT },
     PromptSpec { key: "translate.single", label: "划词翻译指令", default: crate::service::TRANSLATE_SYSTEM },
     PromptSpec { key: "translate.batch", label: "文献列表批量翻译指令", default: crate::service::BATCH_TRANSLATE_SYSTEM },

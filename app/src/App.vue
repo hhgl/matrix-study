@@ -18,6 +18,7 @@ import VideoPlayer from "./components/VideoPlayer.vue";
 import ChatPanel from "./components/ChatPanel.vue";
 import DerivationPanel from "./components/DerivationPanel.vue";
 import PaperInsightsPanel from "./components/PaperInsightsPanel.vue";
+import EnglishMiningPanel from "./components/EnglishMiningPanel.vue";
 import ReaderPanel from "./components/ReaderPanel.vue";
 import NotesPanel from "./components/NotesPanel.vue";
 import FormulaPanel from "./components/FormulaPanel.vue";
@@ -632,7 +633,7 @@ async function captureVideoFrame() {
 // Middle-pane tabs: the textbook and the derivations read from captured
 // frames. Both stay mounted (v-show) so switching back does not reload the
 // PDF or lose scroll state.
-const centerTab = ref<"pdf" | "derivations" | "reading" | "knowledge" | "insights" | "formulas" | "notes" | "textbook-notes" | "reader">("pdf");
+const centerTab = ref<"pdf" | "derivations" | "reading" | "knowledge" | "insights" | "formulas" | "notes" | "textbook-notes" | "reader" | "english">("pdf");
 
 /// Papers have no video pane: the center column takes the whole width.
 const isPaper = computed(() => (courses.active?.kind ?? "") === "paper");
@@ -2260,6 +2261,17 @@ async function reloadLlm() {
               v-if="isPaper"
               type="button"
               role="tab"
+              data-tab="english"
+              :class="{ active: centerTab === 'english' }"
+              :aria-selected="centerTab === 'english'"
+              @click="centerTab = 'english'"
+            >
+              学英语
+            </button>
+            <button
+              v-if="isPaper"
+              type="button"
+              role="tab"
               data-tab="formulas"
               :class="{ active: centerTab === 'formulas' }"
               :aria-selected="centerTab === 'formulas'"
@@ -2550,6 +2562,12 @@ async function reloadLlm() {
             @generate="loadPaperSummary"
             @generate-card="loadPaperCard"
             @deep-read="deepReadActivePaper"
+          />
+          <EnglishMiningPanel
+            v-if="isPaper"
+            v-show="centerTab === 'english'"
+            :course-id="courses.active?.id ?? ''"
+            @jump="(page) => { centerTab = 'pdf'; linkage.setPdfPage(page); }"
           />
         </main>
 

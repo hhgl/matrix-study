@@ -2237,3 +2237,37 @@ export function saveDiaryImage(input: {
     ext: input.ext,
   });
 }
+// ---------------------------------------------------------------------------
+// 通过论文学英语：经典难句挖掘（mine.rs）
+// ---------------------------------------------------------------------------
+
+export interface MinedSentence {
+  id: string;
+  courseId: string;
+  page: number;
+  sentence: string;
+  context: string;
+  reason: string;
+  stars: number;
+  status: string;
+  cardId: string | null;
+  createdAt: number;
+}
+
+/** Mines classic hard sentences for a paper (idempotent per course). */
+export function mineSentences(courseId?: string, max = 8): Promise<MinedSentence[]> {
+  return invoke<MinedSentence[]>("mine_sentences", {
+    courseId: courseId || null,
+    max,
+  });
+}
+
+export function listMinedSentences(courseId?: string): Promise<MinedSentence[]> {
+  return invoke<MinedSentence[]>("list_mined_sentences", {
+    courseId: courseId || null,
+  });
+}
+
+export function setMinedStatus(id: string, status: string): Promise<void> {
+  return invoke<void>("set_mined_status", { id, status });
+}

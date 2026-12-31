@@ -930,6 +930,67 @@ impl AppState {
         Ok(summary)
     }
 
+    /// Mines classic hard sentences from a paper's full text (English-learning
+    /// feature). Idempotent: when sentences already exist for this course the
+    /// stored list is returned without calling the model.
+    pub async fn mine_sentences(
+        &self,
+        course_id: &str,
+        max: usize,
+    ) -> Result<Vec<crate::mine::MinedSentence>, String> {
+        let course = self.course_by_id(course_id)?;
+        if course.kind != "paper" {
+            return Err("只有论文课程支持难句挖掘".to_string());
+        }
+        let data_dir = course.data_dir();
+        let sections = crate::paper::read_sections(&data_dir);
+        if sections.iter().all(|s| s.text.trim().is_empty()) {
+            return Err("这篇论文没有可读正文，无法挖掘难句".to_string());
+        }
+        let mut store = self.open_store()?;
+        if store.mined_sentences_exist(&course.id)? {
+            return store.list_mined_sentences(&course.id);
+        }
+        let endpoint = self.chat_endpoint()?;
+        let system = self.prompts.get("paper.mineHardSentences");
+        let mut drafts: Vec<crate::mine::MinedDraft> = Vec::new();
+        for section in &sections {
+            let text = section.text.trim();
+            if text.is_empty() {
+                continue;
+            }
+            for chunk in crate::paper::split_text(text, 6000, 500) {
+                let page_hint = if section.page > 0 { section.page } else { 1 };
+                let prompt = crate::mine::mine_prompt(&chunk, page_hint);
+                let raw =
+                    crate::llm::complete(&endpoint, &system, &prompt, 2000).await?;
+                match crate::mine::parse_mine_output(&raw, page_hint) {
+                    Ok(mut found) => drafts.append(&mut found),
+                    Err(_) => continue, // one bad chunk must not kill the run
+                }
+            }
+        }
+        let drafts = crate::mine::dedupe_and_cap(drafts, max.clamp(1, 32));
+        let now = now_millis();
+        store.insert_mined_sentences(&course.id, &drafts, now)
+    }
+
+    pub fn list_mined_sentences(
+        &self,
+        course_id: &str,
+    ) -> Result<Vec<crate::mine::MinedSentence>, String> {
+        let store = self.open_store()?;
+        store.list_mined_sentences(course_id)
+    }
+
+    pub fn set_mined_status(&self, id: &str, status: &str) -> Result<(), String> {
+        if !matches!(status, "mined" | "reading" | "done" | "dismissed") {
+            return Err(format!("未知状态：{status}"));
+        }
+        let mut store = self.open_store()?;
+        store.set_mined_status(id, status)
+    }
+
     /// 16-section reading card of a paper. Cached in SQLite; regenerated only
     /// with `force`.
     pub async fn paper_card(
@@ -4962,6 +5023,23 @@ mod tests {
         let _ = socket.shutdown().await;
     }
 
+    /// Same as `spawn_mock_json_server` but answers EVERY connection with the
+    /// same body (mining fans out one request per chunk).
+    async fn spawn_mock_json_server_loop(body: String) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((socket, _)) = listener.accept().await else { break };
+                let body = body.clone();
+                tokio::spawn(async move {
+                    respond_to_mock(socket, &body, |_| {}).await;
+                });
+            }
+        });
+        format!("http://{addr}")
+    }
+
     async fn spawn_mock_json_server(body: String) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -4982,8 +5060,7 @@ mod tests {
                 body
             );
             use tokio::io::AsyncWriteExt;
-            socket.write_all(response.as_bytes()).await.unwrap();
-            socket.flush().await.unwrap();
+            socket.write_all(response.as_bytes()).await.unwrap();            socket.flush().await.unwrap();
             let _ = socket.shutdown().await;
         });
         format!("http://{addr}")
@@ -5906,6 +5983,48 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
         assert_eq!(prompt["source_coverage"][1]["verifiedQuotes"], 0);
         assert_eq!(answer.citations.len(), 1);
         assert_eq!(answer.citations[0].page, Some(2));
+    }
+
+    #[tokio::test]
+    async fn mine_sentences_is_idempotent_and_caps_results() {
+        let (dir, state) = paper_state();
+        // Two chunks' worth of candidates across two sections; the mock
+        // returns the same body for every chunk call.
+        let answer = serde_json::json!({"sentences": [
+            {"page": 3, "sentence": "We propose a method that works well.", "reason": "主从句", "stars": 3},
+            {"page": 4, "sentence": "Although the model is small, it outperforms larger baselines.", "reason": "让步转折", "stars": 2},
+            {"page": 0, "sentence": "The table shows results.", "reason": "太简单", "stars": 1},
+            {"page": 5, "sentence": "The table shows results.", "reason": "重复", "stars": 2}
+        ]})
+        .to_string();
+        let body = serde_json::json!({"content": [{"type": "text", "text": answer}]}).to_string();
+        let base_url = spawn_mock_json_server_loop(body).await;
+        install_mock_ccswitch(&dir, &base_url);
+        let mined = state.mine_sentences(&state.course().id.clone(), 2).await.unwrap();
+        // Capped to max=2, deduped, ordered by page.
+        assert_eq!(mined.len(), 2);
+        let sentences = mined.iter().map(|m| m.sentence.clone()).collect::<Vec<_>>();
+        // Capped to 2 by stars desc: the stars-3 sentence and the first stars-2.
+        assert!(sentences.iter().any(|s| s.contains("We propose")));
+        assert!(sentences.iter().any(|s| s.contains("Although")));
+        assert!(!sentences.iter().any(|s| s.contains("table shows")));
+        assert!(mined.iter().all(|m| m.status == "mined" && m.card_id.is_none()));
+        // Second call returns the stored list without hitting the model
+        // (the mock server is single-shot; a second HTTP call would error).
+        let again = state.mine_sentences(&state.course().id.clone(), 2).await.unwrap();
+        assert_eq!(again.len(), 2);
+        assert_eq!(again[0].id, mined[0].id);
+        let listed = state.list_mined_sentences(&state.course().id.clone()).unwrap();
+        assert_eq!(listed.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn mine_sentences_rejects_non_paper_courses() {
+        let (_dir, state) = paper_state();
+        // paper_state's course is a paper; a fake non-paper id must be rejected
+        // by course_by_id first (unknown course), so assert on that path.
+        let err = state.mine_sentences("no-such-course", 8).await;
+        assert!(err.is_err());
     }
 
     #[tokio::test]

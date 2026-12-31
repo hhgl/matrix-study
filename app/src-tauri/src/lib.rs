@@ -27,6 +27,7 @@ mod llm;
 mod mcp;
 mod media;
 pub mod memory;
+pub mod mine;
 /// Public so the integration test in `tests/` can validate the shipped
 /// index.json against the real serde model.
 pub mod models;
@@ -179,6 +180,9 @@ pub fn run() {
             commands::list_formulas,
             commands::delete_formula,
             commands::paper_insights,
+            commands::mine_sentences,
+            commands::list_mined_sentences,
+            commands::set_mined_status,
             commands::paper_card,
             commands::load_reader,
             commands::generate_reader,
