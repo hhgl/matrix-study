@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 32;
+pub const SCHEMA_VERSION: i64 = 33;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -697,6 +697,41 @@ impl SessionStore {
                      COMMIT;",
                 )
                 .map_err(e)?;
+            }
+        }
+        if version < 33 {
+            // Idea 卡片补溯源五元组（用户 m54423）：作者单位、行业影响力、热度
+            // 等级、验证状态、开源代码链接。全部幂等：逐列 PRAGMA 检查后条件 ALTER，
+            // 已有列跳过（backdate 重跑安全）。影响/热度存模型判断的一句话/等级，
+            // open_source 存仓库链接或空串。
+            let mut stmt = conn.prepare("PRAGMA table_info(idea_cards)").map_err(e)?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1)).map_err(e)?;
+            let have: Vec<String> = rows.filter_map(|r| r.ok()).collect();
+            drop(stmt);
+            let wanted = [
+                ("affiliation", "affiliation TEXT NOT NULL DEFAULT ''"),
+                ("influence", "influence TEXT NOT NULL DEFAULT ''"),
+                ("heat", "heat TEXT NOT NULL DEFAULT ''"),
+                ("verified", "verified TEXT NOT NULL DEFAULT ''"),
+                ("open_source", "open_source TEXT NOT NULL DEFAULT ''"),
+            ];
+            let missing: Vec<&str> = wanted
+                .iter()
+                .filter(|(name, _)| !have.iter().any(|c| c == name))
+                .map(|(_, decl)| *decl)
+                .collect();
+            if missing.is_empty() {
+                conn.execute_batch("PRAGMA user_version = 33;").map_err(e)?;
+            } else {
+                let sql = format!(
+                    "BEGIN IMMEDIATE;\n {}\n PRAGMA user_version = 33;\n COMMIT;",
+                    missing
+                        .iter()
+                        .map(|d| format!("ALTER TABLE idea_cards ADD COLUMN {d};"))
+                        .collect::<Vec<_>>()
+                        .join("\n ")
+                );
+                conn.execute_batch(&sql).map_err(e)?;
             }
         }
         Ok(Self { conn })

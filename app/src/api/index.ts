@@ -2324,6 +2324,16 @@ export interface IdeaCard {
   maturity: "green" | "yellow" | "red";
   sourceTitle: string;
   sourceUrl: string;
+  /** 作者单位（机构，未知留空）。 */
+  affiliation: string;
+  /** 行业影响力一句话（引用量 / 工业采用等）。 */
+  influence: string;
+  /** 热度等级：hot | warm | cold。 */
+  heat: "hot" | "warm" | "cold" | string;
+  /** 验证状态：已复现 / 工业验证 / 仅论文实验 等。 */
+  verified: string;
+  /** 开源仓库链接，没有则空串。 */
+  openSource: string;
   createdAt: number;
 }
 
@@ -2362,6 +2372,8 @@ export function distillIdea(input: {
   sourceText: string;
   sourceTitle?: string;
   url?: string;
+  /** 客观信号：HF 赞数 / GitHub 星数 / 摘要中的仓库链接，供模型判断热度与开源。 */
+  extraContext?: string;
 }): Promise<IdeaCard> {
   return invoke("distill_idea", {
     input: {
@@ -2369,6 +2381,7 @@ export function distillIdea(input: {
       sourceText: input.sourceText,
       sourceTitle: input.sourceTitle ?? "",
       url: input.url ?? "",
+      extraContext: input.extraContext ?? "",
     },
   });
 }

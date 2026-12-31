@@ -35,6 +35,11 @@ function card(id: string, problem: string, maturity: IdeaCard["maturity"] = "gre
     maturity,
     sourceTitle: "arXiv 2601.00001",
     sourceUrl: "https://arxiv.org/abs/2601.00001",
+    affiliation: "东南大学",
+    influence: "引用 1200+",
+    heat: "hot",
+    verified: "工业验证",
+    openSource: "https://github.com/foo/bar",
     createdAt: 1767000000000,
   };
 }
@@ -67,6 +72,13 @@ describe("IdeaView", () => {
     expect(w.get('[data-idea-id="idea-1"] .card-title').text()).toContain("卡片 idea-1");
     expect(w.get('[data-idea-id="idea-1"] .card-problem').text()).toBe("P2");
     expect(w.get('[data-idea-id="idea-1"] .card-dot').classes()).toContain("green");
+    // 溯源五元组：单位 / 热度 / 验证 / 开源 / 影响力
+    const prov = w.get('[data-role="card-prov"]');
+    expect(prov.text()).toContain("东南大学");
+    expect(prov.text()).toContain("🔥 高热");
+    expect(prov.text()).toContain("工业验证");
+    expect(prov.get(".prov-item.repo").attributes("href")).toBe("https://github.com/foo/bar");
+    expect(w.get('[data-idea-id="idea-1"] .card-line').text()).toContain("引用 1200+");
     // 业务问题 chips：全部 + P1 + P2
     expect(w.findAll("[data-problem]").map((chip) => chip.attributes("data-problem")))
       .toEqual(["", "P1", "P2"]);

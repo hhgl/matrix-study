@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import NewsView from "./NewsView.vue";
+import { extractGithubRepo } from "../lib/distill";
 import type { Course, FeedPaper } from "../api";
 
 const discoverPapers = vi.fn();
@@ -225,6 +226,34 @@ describe("NewsView idea distill", () => {
     expect(arg.title).toBe("story");
     // HN 条目没有摘要时用标题兜底作为原料
     expect(arg.sourceText).toBe("story");
+    // 客观信号：HN 讨论热度传给模型
+    expect((arg as { extraContext?: string }).extraContext).toContain("42 points");
+  });
+
+  it("GitHub 源提炼时传星数与仓库链接作为客观信号", async () => {
+    const w = await mountView();
+    await w.get("[data-source='github']").trigger("click");
+    await flushPromises();
+    await w.get("[data-action='news-distill']").trigger("click");
+    await flushPromises();
+    const arg = distillIdea.mock.calls[0][0] as { extraContext: string };
+    expect(arg.extraContext).toContain("★5");
+    expect(arg.extraContext).toContain("https://github.com/o/r");
+  });
+
+  it("HF 热榜提炼时传 ▲赞数信号", async () => {
+    const w = await mountView();
+    await w.get("[data-source='hf']").trigger("click");
+    await flushPromises();
+    await w.get("[data-action='news-distill']").trigger("click");
+    await flushPromises();
+    const arg = distillIdea.mock.calls[0][0] as { extraContext: string };
+    expect(arg.extraContext).toContain("▲42");
+  });
+
+  it("extractGithubRepo 从摘要里挖出仓库链接", () => {
+    expect(extractGithubRepo("代码见 https://github.com/org/repo 与更多。")).toBe("https://github.com/org/repo");
+    expect(extractGithubRepo("没有任何链接")).toBe("");
   });
 });
 

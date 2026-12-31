@@ -33,6 +33,12 @@ const MATURITY_LABEL: Record<string, string> = {
   red: "🔴 纯理论前沿",
 };
 
+const HEAT_LABEL: Record<string, string> = {
+  hot: "🔥 高热",
+  warm: "温",
+  cold: "❄ 冷",
+};
+
 const filtered = computed(() =>
   problemFilter.value
     ? cards.value.filter((card) => card.problem === problemFilter.value)
@@ -170,6 +176,13 @@ onMounted(load);
           >{{ deletingId === card.id ? "删除中…" : "删除" }}</button>
         </div>
         <p class="card-trick">{{ card.trick }}</p>
+        <div v-if="card.affiliation || card.heat || card.verified" class="card-prov" data-role="card-prov">
+          <span v-if="card.affiliation" class="prov-item" :title="`作者单位：${card.affiliation}`">🏛 {{ card.affiliation }}</span>
+          <span v-if="card.heat" class="prov-item heat" :class="card.heat" :data-heat="card.heat">{{ HEAT_LABEL[card.heat] ?? card.heat }}</span>
+          <span v-if="card.verified" class="prov-item" :title="`验证状态：${card.verified}`">✅ {{ card.verified }}</span>
+          <a v-if="card.openSource" class="prov-item repo" :href="card.openSource" target="_blank" rel="noopener">代码</a>
+        </div>
+        <p v-if="card.influence" class="card-line"><span class="card-label">影响</span>{{ card.influence }}</p>
         <p v-if="card.limits" class="card-line"><span class="card-label">局限</span>{{ card.limits }}</p>
         <p v-if="card.transfer" class="card-line"><span class="card-label">迁移</span>{{ card.transfer }}</p>
         <div class="card-foot">
@@ -245,6 +258,12 @@ onMounted(load);
 .card-del { flex: none; }
 .card-trick { margin: 0; font-size: 13px; line-height: 1.6; color: var(--fg); }
 .card-line { margin: 0; font-size: 12.5px; line-height: 1.6; color: var(--fg-dim); }
+.card-prov { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0; font-size: 12px; color: var(--fg-dim); }
+.prov-item { display: inline-flex; align-items: center; }
+.prov-item.heat.hot { color: #d2543c; font-weight: 600; }
+.prov-item.heat.cold { color: var(--fg-dim); }
+.prov-item.repo { color: var(--accent, #4a7adf); text-decoration: none; }
+.prov-item.repo:hover { text-decoration: underline; }
 .card-label {
   display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 4px;
   background: var(--bg-hover); font-size: 11px; color: var(--fg-dim);

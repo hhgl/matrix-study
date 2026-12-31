@@ -3,6 +3,7 @@
 // 数据抓取复用「探索」页的 arXiv API 命令（discoverPapers），日报是
 // 一次性 LLM 调用（newsDigest，后端组装提示词）。本页不落库：刷新即最新。
 import { computed, ref, watch } from "vue";
+import { distillContext } from "../lib/distill";
 import {
   discoverPapers,
   distillIdea,
@@ -222,11 +223,13 @@ const importNote = ref("");
 const distillingId = ref("");
 const distilledIds = ref(new Set<string>());
 
-async function distillOne(key: string, title: string, sourceText: string, url: string) {
+/** 从摘要文本提取 GitHub 仓库链接、组装蒸馏客观信号——见 lib/distill.ts。 */
+
+async function distillOne(key: string, title: string, sourceText: string, url: string, extraContext = "") {
   if (distillingId.value) return;
   distillingId.value = key;
   try {
-    const card = await distillIdea({ title, sourceText, sourceTitle: title, url });
+    const card = await distillIdea({ title, sourceText, sourceTitle: title, url, extraContext });
     distilledIds.value = new Set([...distilledIds.value, key]);
     importNote.value = `已提炼灵感卡片《${card.title.slice(0, 24)}》`;
   } catch (e) {
@@ -238,12 +241,14 @@ async function distillOne(key: string, title: string, sourceText: string, url: s
 
 function distillPaper(paper: FeedPaper) {
   const id = paper.version || paper.arxivId;
-  void distillOne(id, paper.title, paper.abstract, `https://arxiv.org/abs/${id}`);
+  const context = distillContext("arxiv", paper.comment, `https://arxiv.org/abs/${id}`, paper.abstract);
+  void distillOne(id, paper.title, paper.abstract, `https://arxiv.org/abs/${id}`, context);
 }
 
 function distillItem(item: NewsItem) {
   const key = `rss:${item.url || item.title}`;
-  void distillOne(key, item.title, item.summary || item.title, item.url);
+  const context = distillContext(item.kind, item.extra, item.url, item.summary);
+  void distillOne(key, item.title, item.summary || item.title, item.url, context);
 }
 
 function distilledLabel(key: string): string {

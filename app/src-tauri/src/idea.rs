@@ -40,6 +40,21 @@ pub(crate) struct IdeaCard {
     pub source_title: String,
     #[serde(default)]
     pub source_url: String,
+    /// 作者单位（机构，未知留空）。
+    #[serde(default)]
+    pub affiliation: String,
+    /// 行业影响力一句话（引用量 / 工业采用等）。
+    #[serde(default)]
+    pub influence: String,
+    /// 热度等级：hot | warm | cold（模型结合客观信号判断）。
+    #[serde(default)]
+    pub heat: String,
+    /// 验证状态：已复现 / 工业验证 / 仅论文实验 等。
+    #[serde(default)]
+    pub verified: String,
+    /// 开源仓库链接，没有则空串。
+    #[serde(default)]
+    pub open_source: String,
     #[serde(default)]
     pub created_at: i64,
 }
@@ -53,6 +68,19 @@ pub(crate) struct BusinessProblem {
 }
 
 /// 模型可能用 emoji / 中文 / 单字母表示成熟度；全部归一到三档常量。
+/// 归一热度等级：hot | warm | cold（容忍中文与大小写）；认不出时归 warm
+/// （能被订阅源推到用户面前本身就说明有一定热度，别把 moderate 写成 cold）。
+pub(crate) fn normalize_heat(raw: &str) -> &'static str {
+    let lowered = raw.trim().to_lowercase();
+    if lowered.contains("hot") || lowered.contains("高热") || lowered.contains("热议") {
+        "hot"
+    } else if lowered.contains("cold") || lowered.contains("冷门") || lowered.contains("人问津") {
+        "cold"
+    } else {
+        "warm"
+    }
+}
+
 pub(crate) fn normalize_maturity(raw: &str) -> &'static str {
     let value = raw.trim();
     let lower = value.to_lowercase();
@@ -102,7 +130,12 @@ fn card_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IdeaCard> {
         maturity: row.get(7)?,
         source_title: row.get(8)?,
         source_url: row.get(9)?,
-        created_at: row.get(10)?,
+        affiliation: row.get(10)?,
+        influence: row.get(11)?,
+        heat: row.get(12)?,
+        verified: row.get(13)?,
+        open_source: row.get(14)?,
+        created_at: row.get(15)?,
     })
 }
 
@@ -116,11 +149,13 @@ pub(crate) fn load_idea_cards(
         .map(normalize_problem);
     let sql = if code.is_some() {
         "SELECT id, title, trick, transfer, limits, problem, tech_tags, maturity, \
-         source_title, source_url, created_at FROM idea_cards \
+         source_title, source_url, affiliation, influence, heat, verified, open_source, \
+         created_at FROM idea_cards \
          WHERE problem = ?1 ORDER BY created_at DESC, id DESC"
     } else {
         "SELECT id, title, trick, transfer, limits, problem, tech_tags, maturity, \
-         source_title, source_url, created_at FROM idea_cards \
+         source_title, source_url, affiliation, influence, heat, verified, open_source, \
+         created_at FROM idea_cards \
          ORDER BY created_at DESC, id DESC"
     };
     let mut statement = conn.prepare(sql).map_err(|error| error.to_string())?;
@@ -151,13 +186,16 @@ pub(crate) fn upsert_idea_card(conn: &Connection, card: &IdeaCard) -> Result<(),
     .map_err(|error| error.to_string())?;
     conn.execute(
         "INSERT INTO idea_cards(id, title, trick, transfer, limits, problem, tech_tags, \
-         maturity, source_title, source_url, created_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+         maturity, source_title, source_url, affiliation, influence, heat, verified, \
+         open_source, created_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
          ON CONFLICT(id) DO UPDATE SET
            title=excluded.title, trick=excluded.trick, transfer=excluded.transfer,
            limits=excluded.limits, problem=excluded.problem, tech_tags=excluded.tech_tags,
            maturity=excluded.maturity, source_title=excluded.source_title,
-           source_url=excluded.source_url",
+           source_url=excluded.source_url, affiliation=excluded.affiliation,
+           influence=excluded.influence, heat=excluded.heat, verified=excluded.verified,
+           open_source=excluded.open_source",
         rusqlite::params![
             card.id,
             card.title,
@@ -169,6 +207,11 @@ pub(crate) fn upsert_idea_card(conn: &Connection, card: &IdeaCard) -> Result<(),
             maturity,
             card.source_title,
             card.source_url,
+            card.affiliation,
+            card.influence,
+            normalize_heat(&card.heat),
+            card.verified,
+            card.open_source,
             card.created_at,
         ],
     )
@@ -240,9 +283,16 @@ pub(crate) fn build_distill_prompt(
     title: &str,
     source_text: &str,
     problems: &[BusinessProblem],
+    extra_context: &str,
 ) -> String {
     let mut prompt = String::new();
     prompt.push_str(&format!("【标题】\n{}\n\n【原文 / 摘要】\n{}\n\n", title, source_text));
+    let extra = extra_context.trim();
+    if extra.is_empty() {
+        prompt.push_str("【客观信号】\n（无：热度与开源字段按你的知识判断，不确定就写保守值）\n\n");
+    } else {
+        prompt.push_str(&format!("【客观信号】\n{extra}\n\n"));
+    }
     if problems.is_empty() {
         prompt.push_str("【我的业务问题清单】\n（暂无，problem 留空即可）\n\n");
     } else {
@@ -254,7 +304,7 @@ pub(crate) fn build_distill_prompt(
     }
     prompt.push_str(
         "请从中只提炼 1~2 个最反直觉、最具启发性的核心 Idea，严格输出一个 JSON 对象：\n\
-         {\"title\":\"一句话钩子：它打破了什么常规\",\"trick\":\"核心机制：用什么巧妙的架构/公式/算法解决（可含两句话，覆盖最多两个 Idea 的共性）\",\"transfer\":\"业务迁移联想：把这个思想迁移到清单中的业务问题会产生什么新方案\",\"limits\":\"局限与前提：在什么场景会失效（算力、数据标注、信噪比等隐藏假设）\",\"problem\":\"最相关的业务问题代号（从清单中选，如 P2）\",\"techTags\":[\"3 个技术机制标签，如 动态门控、状态解耦、跨层联合优化\"],\"maturity\":\"green|yellow|red（green=工程可落地，yellow=需算法验证，red=纯理论前沿）\"}\n\
+         {\"title\":\"一句话钩子：它打破了什么常规\",\"trick\":\"核心机制：用什么巧妙的架构/公式/算法解决（可含两句话，覆盖最多两个 Idea 的共性）\",\"transfer\":\"业务迁移联想：把这个思想迁移到清单中的业务问题会产生什么新方案\",\"limits\":\"局限与前提：在什么场景会失效（算力、数据标注、信噪比等隐藏假设）\",\"problem\":\"最相关的业务问题代号（从清单中选，如 P2）\",\"techTags\":[\"3 个技术机制标签，如 动态门控、状态解耦、跨层联合优化\"],\"maturity\":\"green|yellow|red（green=工程可落地，yellow=需算法验证，red=纯理论前沿）\",\"affiliation\":\"作者单位（机构名，未知写 未知）\",\"influence\":\"行业影响力一句话（引用量、工业采用、标准跟进等；未知写 暂无公开数据）\",\"heat\":\"hot|warm|cold（hot=领域热议/大厂跟进，warm=有引用有讨论，cold=少人问津）\",\"verified\":\"验证状态：已复现 / 工业验证 / 仅论文实验\",\"openSource\":\"开源代码仓库链接，没有则空字符串\"}\n\
          只输出 JSON。",
     );
     prompt
@@ -269,6 +319,11 @@ pub(crate) fn parse_idea_card(raw: &str) -> Result<IdeaCard, String> {
     card.limits = card.limits.trim().to_string();
     card.problem = normalize_problem(&card.problem);
     card.maturity = normalize_maturity(&card.maturity).to_string();
+    card.affiliation = card.affiliation.trim().to_string();
+    card.influence = card.influence.trim().to_string();
+    card.heat = normalize_heat(&card.heat).to_string();
+    card.verified = card.verified.trim().to_string();
+    card.open_source = card.open_source.trim().to_string();
     if card.title.is_empty() && card.trick.is_empty() {
         return Err("模型输出的 Idea 卡片缺少标题与核心机制。".into());
     }
@@ -297,7 +352,7 @@ pub(crate) async fn distill(
         let endpoint = state.chat_endpoint()?;
         (problems, endpoint)
     };
-    let prompt = build_distill_prompt(title, source_text, &problems);
+    let prompt = build_distill_prompt(title, source_text, &problems, &input.extra_context);
     let raw = llm::complete_streaming(&endpoint, DISTILL_SYSTEM, &prompt, 2000).await?;
     let mut card = parse_idea_card(&raw)?;
     // id 用毫秒 + 纳秒尾数，单机单用户下不会撞；created_at 单独取毫秒。
@@ -329,6 +384,10 @@ pub(crate) struct DistillInput {
     pub source_title: String,
     #[serde(default)]
     pub url: String,
+    /// 客观信号（前端拼好）：HF 赞数 / GitHub 星数 / 摘要中的仓库链接等，
+    /// 模型据此判断热度与开源字段，不许凭空编。
+    #[serde(default)]
+    pub extra_context: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -530,12 +589,26 @@ mod tests {
                 name: "世界模型反事实推演".into(),
             },
         ];
-        let prompt = build_distill_prompt("论文 X", "摘要内容", &problems);
+        let prompt = build_distill_prompt("论文 X", "摘要内容", &problems, "");
         assert!(prompt.contains("【标题】\n论文 X"));
         assert!(prompt.contains("P2：端边侧算力约束"));
         assert!(prompt.contains("\"problem\""));
         assert!(prompt.contains("techTags"));
-        let empty = build_distill_prompt("论文 Y", "摘要", &[]);
+        assert!(prompt.contains("\"affiliation\""));
+        assert!(prompt.contains("\"heat\""));
+        assert!(prompt.contains("\"openSource\""));
+        // 无客观信号时提示模型保守判断
+        assert!(prompt.contains("客观信号"));
+        // 带客观信号（HF 赞数 / GitHub 星数 / 摘要内仓库链接）时注入提示词
+        let hinted = build_distill_prompt(
+            "论文 X",
+            "摘要内容",
+            &problems,
+            "HuggingFace 赞数：42；开源仓库：https://github.com/foo/bar（★5.2k）",
+        );
+        assert!(hinted.contains("github.com/foo/bar"));
+        assert!(hinted.contains("42"));
+        let empty = build_distill_prompt("论文 Y", "摘要", &[], "");
         assert!(empty.contains("暂无"));
     }
 
@@ -559,5 +632,59 @@ mod tests {
         assert_eq!(stored.problem, "P4");
         assert_eq!(stored.maturity, "green");
         assert_eq!(stored.created_at, 42);
+    }
+
+    #[test]
+    fn provenance_fields_roundtrip_through_db() {
+        let (_dir, s) = store();
+        let conn = s.conn();
+        let card = IdeaCard {
+            id: "idea-prov".into(),
+            title: "五元组".into(),
+            trick: "机制".into(),
+            affiliation: "东南大学".into(),
+            influence: "引用 1200+，被 3GPP 标准草案引用".into(),
+            heat: "Hot".into(),
+            verified: "工业验证".into(),
+            open_source: "https://github.com/foo/bar".into(),
+            created_at: 7,
+            ..Default::default()
+        };
+        upsert_idea_card(conn, &card).unwrap();
+        let stored = &load_idea_cards(conn, None).unwrap()[0];
+        assert_eq!(stored.affiliation, "东南大学");
+        assert_eq!(stored.influence, "引用 1200+，被 3GPP 标准草案引用");
+        assert_eq!(stored.heat, "hot");
+        assert_eq!(stored.verified, "工业验证");
+        assert_eq!(stored.open_source, "https://github.com/foo/bar");
+    }
+
+    #[test]
+    fn parse_extracts_provenance_and_normalizes_heat() {
+        let raw = "```json\n{\"title\":\"钩子\",\"trick\":\"机制\",\"transfer\":\"联想\",\"limits\":\"局限\",\"problem\":\"P1\",\"techTags\":[\"a\",\"b\",\"c\"],\"maturity\":\"yellow\",\"affiliation\":\" 清华大学 \",\"influence\":\"引用 800\",\"heat\":\"领域热议，大厂跟进\",\"verified\":\"仅论文实验\",\"openSource\":\" https://github.com/x/y \"}\n```";
+        let card = parse_idea_card(raw).unwrap();
+        assert_eq!(card.affiliation, "清华大学");
+        assert_eq!(card.influence, "引用 800");
+        assert_eq!(card.heat, "hot");
+        assert_eq!(card.verified, "仅论文实验");
+        assert_eq!(card.open_source, "https://github.com/x/y");
+        // 缺省：旧格式输出没有这些字段 → 空 + warm 默认
+        let legacy = parse_idea_card(
+            "{\"title\":\"t\",\"trick\":\"m\",\"transfer\":\"\",\"limits\":\"\",\"problem\":\"\",\"techTags\":[],\"maturity\":\"red\"}",
+        )
+        .unwrap();
+        assert_eq!(legacy.affiliation, "");
+        assert_eq!(legacy.heat, "warm");
+        assert_eq!(legacy.open_source, "");
+    }
+
+    #[test]
+    fn normalize_heat_maps_signals() {
+        assert_eq!(normalize_heat("hot"), "hot");
+        assert_eq!(normalize_heat("热议"), "hot");
+        assert_eq!(normalize_heat("冷门"), "cold");
+        assert_eq!(normalize_heat("少人问津"), "cold");
+        assert_eq!(normalize_heat("未知"), "warm");
+        assert_eq!(normalize_heat(""), "warm");
     }
 }
