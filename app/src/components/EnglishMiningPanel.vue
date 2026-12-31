@@ -23,6 +23,7 @@ const readingId = ref("");
 const pendingCount = computed(() =>
   items.value.filter((m) => m.status === "mined" || m.status === "reading").length,
 );
+const doneCount = computed(() => items.value.filter((m) => m.status === "done").length);
 
 /** Reads every pending sentence, one at a time, updating rows as they finish. */
 async function readAll() {
@@ -100,6 +101,46 @@ async function mark(id: string, status: string) {
   if (row) row.status = status;
 }
 
+/** Vocabulary drill state: flattened word cards from all loaded readings. */
+const vocab = ref<{ w: string; phonetic: string; meaning: string }[]>([]);
+const flipped = ref<Record<number, boolean>>({});
+
+/** Loads close readings for done rows not in memory (cache hits, no model cost). */
+async function ensureDoneReadings() {
+  for (const row of items.value) {
+    if (row.status !== "done" || readings.value.has(row.id)) continue;
+    try {
+      readings.value.set(row.id, await readMinedSentence(row.id));
+    } catch {
+      // One unreadable row just contributes no words.
+    }
+  }
+}
+
+async function openVocab() {
+  await ensureDoneReadings();
+  const seen = new Set<string>();
+  const list: { w: string; phonetic: string; meaning: string }[] = [];
+  for (const r of readings.value.values()) {
+    for (const word of r.words) {
+      const key = word.w.toLowerCase();
+      if (seen.has(key) || !word.w.trim()) continue;
+      seen.add(key);
+      list.push({ w: word.w, phonetic: word.phonetic ?? "", meaning: word.meaning });
+    }
+  }
+  vocab.value = list;
+  flipped.value = {};
+}
+
+const allFlipped = computed(() => vocab.value.length > 0 && vocab.value.every((_, i) => flipped.value[i]));
+
+function flipAll() {
+  const next: Record<number, boolean> = {};
+  if (!allFlipped.value) vocab.value.forEach((_, i) => (next[i] = true));
+  flipped.value = next;
+}
+
 const STATUS_LABEL: Record<string, string> = {
   mined: "待精读",
   reading: "精读中",
@@ -139,6 +180,15 @@ onMounted(() => void refresh());
           @click="readAll"
         >
           {{ readingId !== "" ? "精读中…" : `批量精读（${pendingCount}）` }}
+        </button>
+        <button
+          v-if="doneCount > 0"
+          type="button"
+          class="secondary"
+          data-action="vocab-open"
+          @click="openVocab"
+        >
+          词汇复习
         </button>
       </div>
     </div>
@@ -229,11 +279,36 @@ onMounted(() => void refresh());
         </div>
       </article>
     </section>
+    <section v-if="vocab.length" class="vocab" data-vocab-panel>
+      <div class="vocab-head">
+        <h3>词汇复习（{{ vocab.length }}）</h3>
+        <button type="button" class="link" data-action="vocab-close" @click="vocab = []">关闭</button>
+        <button type="button" class="link" data-action="vocab-flip-all" @click="flipAll">
+          {{ allFlipped ? "全部盖住" : "全部翻开" }}
+        </button>
+      </div>
+      <div class="vocab-grid">
+        <button
+          v-for="(word, i) in vocab"
+          :key="word.w"
+          type="button"
+          class="vocab-card"
+          :class="{ flipped: flipped[i] }"
+          :data-vocab-card="word.w"
+          @click="flipped = { ...flipped, [i]: !flipped[i] }"
+        >
+          <span v-if="!flipped[i]" class="vocab-front">
+            {{ word.w }} <i v-if="word.phonetic">{{ word.phonetic }}</i>
+          </span>
+          <span v-else class="vocab-back" data-vocab-back>{{ word.meaning }}</span>
+        </button>
+      </div>
+    </section>
   </div>
 </template>
 
 <style scoped>
-.mining { display: flex; flex-direction: column; gap: 12px; padding: 12px; }
+.mining { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 12px; }
 .mining-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .mining-head h2 { margin: 0; font-size: 15px; }
 .mining-actions { display: flex; align-items: center; gap: 8px; }
@@ -258,4 +333,11 @@ button.link { border: none; background: none; color: var(--accent); cursor: poin
 .word-chip { display: inline-block; margin: 2px 8px 2px 0; padding: 1px 6px; border: 1px solid var(--line); border-radius: 6px; }
 .reading-block code { font-size: 12px; }
 .reading-block p { margin: 2px 0; }
+.vocab-head { display: flex; align-items: center; gap: 10px; }
+.vocab-head h3 { margin: 0; font-size: 13px; color: var(--fg-dim); }
+.vocab-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
+.vocab-card { text-align: left; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: none; cursor: pointer; font-size: 13px; min-height: 44px; }
+.vocab-card.flipped { border-color: var(--accent); }
+.vocab-front i { color: var(--fg-dim); font-size: 12px; margin-left: 4px; }
+.vocab-back { color: var(--accent); }
 </style>

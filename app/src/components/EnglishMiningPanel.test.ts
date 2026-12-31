@@ -167,3 +167,49 @@ describe("EnglishMiningPanel batch reading", () => {
     expect(w.find("[data-mining-reading-card=m1]").exists()).toBe(false);
   });
 });
+
+describe("EnglishMiningPanel vocab drill", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.listMinedSentences.mockResolvedValue([]);
+  });
+
+  it("collects words from done readings, deduped, and flips cards", async () => {
+    mocks.mineSentences.mockResolvedValue([SENTENCE("m1", 3), SENTENCE("m2", 2)]);
+    mocks.readMinedSentence.mockResolvedValue({
+      ...READING,
+      words: [
+        { w: "recursion", pos: "n.", meaning: "递归", phonetic: "/rɪˈkɜːrʒn/" },
+        { w: "Recursion", pos: "n.", meaning: "重复项", phonetic: "" },
+        { w: "pretraining", pos: "n.", meaning: "预训练", phonetic: "/ˌpriːˈtreɪnɪŋ/" },
+      ],
+    });
+    const w = mount(EnglishMiningPanel, { props: { courseId: "c1" } });
+    await flushPromises();
+    await w.find("[data-action=mine-sentences]").trigger("click");
+    await flushPromises();
+    await w.find("[data-action=read-all-mined]").trigger("click");
+    await flushPromises();
+    await w.find("[data-action=vocab-open]").trigger("click");
+    // Recursion deduped case-insensitively: first wins.
+    const cards = w.findAll("[data-vocab-card]");
+    expect(cards.length).toBe(2);
+    expect(cards[0].text()).toContain("recursion");
+    // Flip one card to see the meaning.
+    await cards[0].trigger("click");
+    expect(w.find("[data-vocab-back]").text()).toBe("递归");
+    await w.find("[data-action=vocab-flip-all]").trigger("click");
+    expect(w.findAll("[data-vocab-back]").length).toBe(2);
+    await w.find("[data-action=vocab-close]").trigger("click");
+    expect(w.find("[data-vocab-panel]").exists()).toBe(false);
+  });
+
+  it("the vocab button stays hidden until some sentence is done", async () => {
+    mocks.mineSentences.mockResolvedValue([SENTENCE("m1", 3)]);
+    const w = mount(EnglishMiningPanel, { props: { courseId: "c1" } });
+    await flushPromises();
+    await w.find("[data-action=mine-sentences]").trigger("click");
+    await flushPromises();
+    expect(w.find("[data-action=vocab-open]").exists()).toBe(false);
+  });
+});
