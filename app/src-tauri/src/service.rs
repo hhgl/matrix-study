@@ -2979,6 +2979,14 @@ impl AppState {
         self.translate_many_with(&endpoint, texts).await
     }
 
+    /// One-shot AI 日报：把资讯页当前频道的条目交给模型生成中文简报。
+    /// 单次调用（无缓存无会话），失败时把错误原样抛给前端展示。
+    pub async fn news_digest(&self, prompt: &str) -> Result<String, String> {
+        let endpoint = self.chat_endpoint()?;
+        let system = self.prompt("news.digest");
+        crate::llm::complete(&endpoint, &system, prompt, 6000).await
+    }
+
     /// Streaming variant of [`Self::translate_many`]: the untranslated
     /// passages go out as one request per `TRANSLATE_BATCH` slice (same
     /// numbering contract as the batch prompt). Each completed batch reports

@@ -12,7 +12,7 @@ function mountRail(
 describe("SideRail", () => {
   it("lists the three document columns, topic library and diary", () => {
     const w = mountRail();
-    expect(w.findAll("[data-rail]").map((b) => b.attributes("data-rail"))).toEqual(["paper", "spec", "course", "topic-library", "diary"]);
+    expect(w.findAll("[data-rail]").map((b) => b.attributes("data-rail"))).toEqual(["paper", "spec", "course", "topic-library", "diary", "news"]);
     expect(w.find('[data-rail="paper"]').attributes("title")).toBe("我导入的论文");
     expect(w.find('[data-rail="spec"]').attributes("title")).toBe("我导入的 3GPP 协议");
     expect(w.find('[data-rail="course"]').attributes("title")).toBe("我的课程");

@@ -1,0 +1,481 @@
+<script setup lang="ts">
+// AI 资讯页：三大方向的 arXiv 高信噪比频道 + AI 日报。
+// 数据抓取复用「探索」页的 arXiv API 命令（discoverPapers），日报是
+// 一次性 LLM 调用（newsDigest，后端组装提示词）。本页不落库：刷新即最新。
+import { computed, ref, watch } from "vue";
+import {
+  discoverPapers,
+  importPaper,
+  newsDigest,
+  searchGithub,
+  searchHn,
+  translateMany,
+  type Course,
+  type FeedPaper,
+  type NewsItem,
+} from "../api";
+
+const emit = defineEmits<{
+  (event: "close"): void;
+  (event: "imported", course: Course): void;
+}>();
+
+/** One preset channel: a direction the user cares about, backed by one arXiv query. */
+interface Channel {
+  id: string;
+  label: string;
+  hint: string;
+  /** arXiv `search_query` with an explicit prefix so the backend passes it through verbatim. */
+  query: string;
+}
+
+const CHANNELS: Channel[] = [
+  {
+    id: "comm",
+    label: "通信 AI / AI-RAN",
+    hint: "空口智能、波束空间、信道孪生、语义通信",
+    query:
+      'cat:eess.SP OR cat:cs.NI AND (abs:"AI-RAN" OR abs:"AI-native RAN" OR abs:"Agentic RAN" OR abs:"beamspace" OR abs:"CSI feedback" OR abs:"channel digital twin" OR abs:"semantic communication")',
+  },
+  {
+    id: "agentic",
+    label: "Agentic AI",
+    hint: "智能体规划、工具调用、MCP、多智能体编排",
+    query:
+      'cat:cs.AI OR cat:cs.MA AND (abs:"agentic" OR abs:"multi-agent" OR abs:"tool use" OR abs:"agent-native" OR abs:"MCP")',
+  },
+  {
+    id: "llm",
+    label: "大模型架构 / 推理系统",
+    hint: "KV cache、PD 分离、MoE、端边推理",
+    query:
+      'cat:cs.LG OR cat:cs.DC AND (abs:"KV cache" OR abs:"PD disaggregation" OR abs:"LLM serving" OR abs:"mixture-of-experts" OR abs:"speculative decoding")',
+  },
+];
+
+const PAGE = 20;
+const QUERY_KEY = "news.queries.v1";
+
+const activeId = ref<string>(localStorage.getItem("news.channel") || CHANNELS[0].id);
+const queries = ref<Record<string, string>>(readQueries());
+const papers = ref<FeedPaper[]>([]);
+const items = ref<NewsItem[]>([]);
+const source = ref<"arxiv" | "github" | "hn">("arxiv");
+const loading = ref(false);
+const error = ref("");
+const loadedAt = ref("");
+const queryDraft = ref("");
+const editing = ref(false);
+/** arxivId → 中文（标题/摘要头），标题缺失视为英文原文未译出。 */
+const zh = ref<Record<string, { title: string; abstract: string }>>({});
+const translateOn = ref(localStorage.getItem("news.translate") !== "0");
+const expanded = ref<string>("");
+
+const active = computed(() => CHANNELS.find((c) => c.id === activeId.value) ?? CHANNELS[0]);
+
+function readQueries(): Record<string, string> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(QUERY_KEY) || "{}");
+    const out: Record<string, string> = {};
+    for (const channel of CHANNELS) {
+      const value = typeof raw[channel.id] === "string" ? raw[channel.id].trim() : "";
+      out[channel.id] = value || channel.query;
+    }
+    return out;
+  } catch {
+    return Object.fromEntries(CHANNELS.map((c) => [c.id, c.query]));
+  }
+}
+
+function saveQueries() {
+  localStorage.setItem(QUERY_KEY, JSON.stringify(queries.value));
+}
+
+function switchTo(id: string) {
+  if (editing.value) return; // 编辑中切换会丢草稿：先完成或取消
+  activeId.value = id;
+  localStorage.setItem("news.channel", id);
+}
+
+watch(activeId, () => {
+  expanded.value = "";
+  void load();
+}, { immediate: true });
+
+/** 每个源从频道检索式里取的关键词（GitHub/HN 用短查询）。 */
+function sourceQuery(): string {
+  const raw = queries.value[activeId.value] || active.value.query;
+  const words = raw.match(/abs:"([^"]+)"/g)?.map((s) => s.replace(/abs:"|"/g, "")) ?? [];
+  return words.slice(0, 3).join(" ") || raw.replace(/cat:\S+/g, "").trim();
+}
+
+async function load() {
+  const request = `${activeId.value}:${source.value}`;
+  loading.value = true;
+  error.value = "";
+  papers.value = [];
+  items.value = [];
+  try {
+    if (source.value === "arxiv") {
+      const feed = await discoverPapers(queries.value[activeId.value] || active.value.query, "", PAGE);
+      if (request !== `${activeId.value}:${source.value}`) return;
+      papers.value = feed.papers;
+      if (translateOn.value) void translateListing(feed.papers);
+    } else {
+      const q = sourceQuery();
+      const list = source.value === "github"
+        ? await searchGithub(`${q} pushed:>2026-06-01`, PAGE)
+        : await searchHn(q, PAGE);
+      if (request !== `${activeId.value}:${source.value}`) return;
+      items.value = list;
+    }
+    loadedAt.value = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+  } catch (e) {
+    if (request === `${activeId.value}:${source.value}`) error.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    if (request === `${activeId.value}:${source.value}`) loading.value = false;
+  }
+}
+
+function switchSource(kind: "arxiv" | "github" | "hn") {
+  if (source.value === kind) return;
+  source.value = kind;
+  expanded.value = "";
+  void load();
+}
+
+function isChinese(text: string) {
+  return /[\u3400-\u9fff]/.test(text);
+}
+
+/** 批量翻译标题与摘要头；失败的条目留英文，不打断列表。 */
+async function translateListing(list: FeedPaper[]) {
+  const titles = list.filter((p) => !isChinese(p.title)).map((p) => p.title);
+  const heads = list.map((p) => p.abstract.slice(0, 220));
+  const texts = [...titles, ...heads];
+  if (!texts.length) return;
+  try {
+    const results = await translateMany(texts);
+    results.forEach((text, i) => {
+      if (!text) return;
+      if (i < titles.length) {
+        const paper = list.find((p) => p.title === titles[i]);
+        if (paper) {
+          zh.value[paper.arxivId] = { ...(zh.value[paper.arxivId] ?? { abstract: "" }), title: text.trim() };
+        }
+      } else {
+        const paper = list[i - titles.length];
+        if (paper && text.trim() && text.trim() !== paper.abstract.slice(0, 220).trim()) {
+          zh.value[paper.arxivId] = { ...(zh.value[paper.arxivId] ?? { title: "" }), abstract: text.trim() };
+        }
+      }
+    });
+  } catch {
+    // 翻译失败保持英文展示
+  }
+}
+
+function toggleTranslate() {
+  translateOn.value = !translateOn.value;
+  localStorage.setItem("news.translate", translateOn.value ? "1" : "0");
+  if (translateOn.value) void translateListing(papers.value);
+}
+
+function startEdit() {
+  queryDraft.value = queries.value[activeId.value] ?? "";
+  editing.value = true;
+}
+
+function applyEdit() {
+  const value = queryDraft.value.trim();
+  if (value) {
+    queries.value = { ...queries.value, [activeId.value]: value };
+    saveQueries();
+  }
+  editing.value = false;
+  void load();
+}
+
+function resetQuery() {
+  queries.value = { ...queries.value, [activeId.value]: active.value.query };
+  saveQueries();
+  editing.value = false;
+  void load();
+}
+
+const importingId = ref("");
+const importNote = ref("");
+
+async function importOne(paper: FeedPaper) {
+  const id = paper.version || paper.arxivId;
+  importingId.value = id;
+  importNote.value = "";
+  try {
+    const course = await importPaper(id);
+    emit("imported", course);
+    importNote.value = `已导入《${course.title}》`;
+  } catch (e) {
+    importNote.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    importingId.value = "";
+  }
+}
+
+const digestOpen = ref(false);
+const digestText = ref("");
+const digestBusy = ref(false);
+const digestError = ref("");
+
+async function makeDigest() {
+  if (!papers.value.length || digestBusy.value) return;
+  digestBusy.value = true;
+  digestError.value = "";
+  digestText.value = "";
+  digestOpen.value = true;
+  try {
+    digestText.value = await newsDigest(papers.value);
+  } catch (e) {
+    digestError.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    digestBusy.value = false;
+  }
+}
+
+function titleOf(paper: FeedPaper) {
+  const translated = zh.value[paper.arxivId]?.title;
+  return translated || paper.title;
+}
+
+function abstractOf(paper: FeedPaper) {
+  return zh.value[paper.arxivId]?.abstract || paper.abstract;
+}
+
+function openAbs(paper: FeedPaper) {
+  window.open(`https://arxiv.org/abs/${paper.version || paper.arxivId}`, "_blank");
+}
+const hasContent = computed(() => source.value === "arxiv" ? papers.value.length > 0 : items.value.length > 0);
+
+function itemUrl(item: NewsItem) {
+  return item.url;
+}
+
+function openItem(item: NewsItem) {
+  if (item.url) window.open(item.url, "_blank");
+}
+</script>
+
+<template>
+  <section class="news" data-role="news-view">
+    <header class="news-head">
+      <div class="news-tabs" role="tablist">
+        <button
+          v-for="channel in CHANNELS"
+          :key="channel.id"
+          type="button"
+          role="tab"
+          class="news-tab"
+          :class="{ on: channel.id === activeId }"
+          :aria-selected="channel.id === activeId"
+          :data-channel="channel.id"
+          :title="channel.hint"
+          @click="switchTo(channel.id)"
+        >
+          {{ channel.label }}
+        </button>
+      </div>
+      <div class="news-tools">
+        <button
+          type="button"
+          class="ghost"
+          :class="{ on: translateOn }"
+          data-action="news-translate"
+          @click="toggleTranslate"
+        >双语</button>
+        <button type="button" class="ghost" data-action="news-refresh" @click="load">刷新</button>
+        <button
+          type="button"
+          class="primary"
+          data-action="news-digest"
+          :disabled="digestBusy || !papers.length"
+          @click="makeDigest"
+        >{{ digestBusy ? "生成中…" : "AI 日报" }}</button>
+        <button type="button" class="ghost" title="返回" data-action="news-close" @click="emit('close')">✕</button>
+      </div>
+    </header>
+
+    <div class="news-sources" role="tablist" aria-label="资讯源">
+      <button
+        v-for="s in (['arxiv','github','hn'] as const)"
+        :key="s"
+        type="button"
+        role="tab"
+        class="source-tab"
+        :class="{ on: source === s }"
+        :aria-selected="source === s"
+        :data-source="s"
+        @click="switchSource(s)"
+      >{{ s === "arxiv" ? "论文" : s === "github" ? "GitHub" : "Hacker News" }}</button>
+    </div>
+
+    <div class="news-query">
+      <template v-if="editing">
+        <input
+          v-model="queryDraft"
+          class="query-input"
+          data-role="news-query-input"
+          placeholder="arXiv 检索式，例如 cat:eess.SP AND abs:&quot;AI-RAN&quot;"
+          @keydown.enter="applyEdit"
+          @keydown.esc="editing = false"
+        />
+        <button type="button" class="primary" data-action="news-query-apply" @click="applyEdit">应用</button>
+        <button type="button" class="ghost" data-action="news-query-reset" @click="resetQuery">恢复默认</button>
+      </template>
+      <template v-else>
+        <code class="query-text" :title="queries[activeId]">{{ queries[activeId] }}</code>
+        <button type="button" class="ghost" data-action="news-query-edit" @click="startEdit">编辑</button>
+      </template>
+    </div>
+
+    <p v-if="importNote" class="news-note" data-role="news-import-note">{{ importNote }}</p>
+    <p v-if="error" class="news-error" data-role="news-error">{{ error }}</p>
+    <p v-if="loading" class="news-loading" data-role="news-loading">正在拉取 arXiv…</p>
+    <p v-else-if="!hasContent && !error" class="news-loading">这个频道暂时没有结果，换个检索式试试。</p>
+    <p v-else-if="loadedAt" class="news-meta">共 {{ papers.length }} 条 · 更新于 {{ loadedAt }}</p>
+
+    <ul v-if="source !== 'arxiv'" class="news-list" data-role="news-items">
+      <li v-for="item in items" :key="item.url + item.title" class="news-item" :data-news-item="item.kind">
+        <div class="item-main" @click="openItem(item)">
+          <div class="item-title"><span class="item-title-en">{{ item.title }}</span></div>
+          <div class="item-line">
+            <span class="item-date">{{ item.date }}</span>
+            <span class="item-cat">{{ item.extra }}</span>
+          </div>
+          <p v-if="item.summary" class="item-abstract">{{ item.summary }}</p>
+        </div>
+        <div class="item-side">
+          <a class="ghost" :href="itemUrl(item)" target="_blank" rel="noopener">打开</a>
+        </div>
+      </li>
+    </ul>
+
+    <ul v-else class="news-list" data-role="news-list">
+      <li
+        v-for="paper in papers"
+        :key="paper.arxivId"
+        class="news-item"
+        :data-arxiv-id="paper.arxivId"
+      >
+        <div class="item-main" @click="openAbs(paper)">
+          <div class="item-title">
+            <span class="item-title-en">{{ paper.title }}</span>
+            <span v-if="titleOf(paper) !== paper.title" class="item-title-zh">{{ titleOf(paper) }}</span>
+          </div>
+          <div class="item-line">
+            <span class="item-date">{{ paper.published }}</span>
+            <span class="item-cat">{{ paper.primaryCategory }}</span>
+            <span class="item-authors">{{ paper.authors.slice(0, 3).join(", ") }}<template v-if="paper.authors.length > 3"> et al.</template></span>
+          </div>
+          <p
+            class="item-abstract"
+            :class="{ open: expanded === paper.arxivId }"
+            @click.stop="expanded = expanded === paper.arxivId ? '' : paper.arxivId"
+          >{{ abstractOf(paper) }}</p>
+        </div>
+        <div class="item-side">
+          <button
+            type="button"
+            class="ghost"
+            :disabled="importingId === (paper.version || paper.arxivId)"
+            :data-action="'news-import'"
+            @click="importOne(paper)"
+          >{{ importingId === (paper.version || paper.arxivId) ? "导入中…" : "导入" }}</button>
+        </div>
+      </li>
+    </ul>
+
+    <div v-if="digestOpen" class="digest-mask" data-role="news-digest-mask" @click.self="digestOpen = false">
+      <div class="digest" data-role="news-digest">
+        <header class="digest-head">
+          <span>AI 日报 · {{ active.label }}</span>
+          <button type="button" class="ghost" data-action="news-digest-close" @click="digestOpen = false">✕</button>
+        </header>
+        <div class="digest-body" data-role="news-digest-body">
+          <p v-if="digestError" class="news-error">{{ digestError }}</p>
+          <p v-else-if="digestBusy" class="news-loading">正在阅读 {{ papers.length }} 条摘要…</p>
+          <pre v-else class="digest-text">{{ digestText }}</pre>
+        </div>
+      </div>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.news { display: flex; flex-direction: column; flex: 1; min-height: 0; padding: 12px 18px 20px; gap: 10px; }
+.news-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.news-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.news-tab {
+  padding: 7px 14px; border: 1px solid var(--line); border-radius: 999px;
+  background: var(--panel); color: var(--fg-dim); cursor: pointer; font-size: 13px;
+}
+.news-tab.on { background: var(--accent-soft); color: var(--fg); border-color: var(--accent); }
+.news-tab:hover { color: var(--fg); }
+.news-tools { display: flex; gap: 8px; align-items: center; }
+.news-query { display: flex; align-items: center; gap: 8px; min-height: 30px; }
+.query-text {
+  font-size: 12px; color: var(--fg-dim); overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; max-width: 70%;
+}
+.query-input { flex: 1; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--fg); font-size: 12px; }
+.news-meta { margin: 0; font-size: 12px; color: var(--fg-dim); }
+.news-note { margin: 0; font-size: 12px; color: var(--accent); }
+.news-error { margin: 0; font-size: 12px; color: #d33; }
+.news-loading { margin: 0; font-size: 12px; color: var(--fg-dim); }
+.news-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 10px; }
+.news-item {
+  display: flex; gap: 12px; padding: 12px 14px; border: 1px solid var(--line);
+  border-radius: 12px; background: var(--panel);
+}
+.item-main { flex: 1; min-width: 0; cursor: pointer; }
+.item-title { display: flex; flex-direction: column; gap: 2px; }
+.item-title-en { font-weight: 600; font-size: 14px; color: var(--fg); }
+.item-title-zh { font-size: 13px; color: var(--fg-dim); }
+.item-line { display: flex; gap: 10px; margin-top: 4px; font-size: 12px; color: var(--fg-dim); flex-wrap: wrap; }
+.item-date { font-variant-numeric: tabular-nums; }
+.item-cat { background: var(--bg-hover); border-radius: 4px; padding: 0 6px; }
+.item-authors { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 50%; }
+.item-abstract {
+  margin: 6px 0 0; font-size: 12.5px; line-height: 1.55; color: var(--fg-dim);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer;
+}
+.item-abstract.open { -webkit-line-clamp: unset; }
+.news-sources { display: flex; gap: 6px; }
+.source-tab {
+  padding: 4px 12px; border: 1px solid var(--line); border-radius: 999px;
+  background: transparent; color: var(--fg-dim); cursor: pointer; font-size: 12px;
+}
+.source-tab.on { background: var(--bg-hover); color: var(--fg); border-color: var(--accent); }
+.item-side { display: flex; align-items: flex-start; }
+.digest-mask {
+  position: fixed; inset: 0; background: rgba(0, 0, 0, 0.4); z-index: 60;
+  display: flex; align-items: center; justify-content: center;
+}
+.digest {
+  width: min(720px, 86vw); max-height: 80vh; display: flex; flex-direction: column;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px;
+}
+.digest-head { display: flex; justify-content: space-between; align-items: center; font-weight: 600; margin-bottom: 10px; }
+.digest-body { overflow-y: auto; min-height: 120px; }
+.digest-text { margin: 0; white-space: pre-wrap; font-size: 13px; line-height: 1.7; font-family: inherit; color: var(--fg); }
+.ghost {
+  padding: 5px 12px; border: 1px solid var(--line); border-radius: 8px;
+  background: transparent; color: var(--fg-dim); cursor: pointer; font-size: 12px;
+}
+.ghost:hover { color: var(--fg); }
+.ghost.on { color: var(--accent); border-color: var(--accent); }
+.ghost:disabled { opacity: 0.5; cursor: default; }
+.primary {
+  padding: 5px 12px; border: 0; border-radius: 8px;
+  background: var(--accent); color: var(--on-accent); cursor: pointer; font-size: 12px;
+}
+.primary:disabled { opacity: 0.5; cursor: default; }
+</style>

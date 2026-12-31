@@ -68,6 +68,7 @@ pub const SPECS: &[PromptSpec] = &[
     PromptSpec { key: "research.extract", label: "研究证据提取指令", default: crate::research::EXTRACT },
     PromptSpec { key: "research.compareQuestion", label: "分组关联分析提问模板（{name} 分组名）", default: COMPARE_QUESTION_DEFAULT },
     PromptSpec { key: "research.deepReadQuestion", label: "论文深读提问模板", default: DEEP_READ_QUESTION_DEFAULT },
+    PromptSpec { key: "news.digest", label: "AI 资讯日报指令", default: crate::news::NEWS_SYSTEM },
 ];
 
 fn default_for(key: &str) -> Option<&'static str> {

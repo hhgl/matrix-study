@@ -2752,6 +2752,26 @@ pub async fn discover_papers(
     crate::paper::fetch_feed(&client, &kind, max.unwrap_or(20)).await
 }
 
+/// GitHub 仓库搜索（资讯页多源之一）。`q` 是完整 GitHub search 语法。
+#[tauri::command]
+pub async fn search_github(
+    q: String,
+    max: Option<usize>,
+) -> Result<Vec<crate::news::NewsItem>, String> {
+    let client = crate::paper::client()?;
+    crate::news::fetch_github(&client, "https://api.github.com", &q, max.unwrap_or(10)).await
+}
+
+/// Hacker News 故事搜索（资讯页多源之一），按时间倒序。
+#[tauri::command]
+pub async fn search_hn(
+    q: String,
+    max: Option<usize>,
+) -> Result<Vec<crate::news::NewsItem>, String> {
+    let client = crate::paper::client()?;
+    crate::news::fetch_hn(&client, "https://hn.algolia.com/api/v1", &q, max.unwrap_or(10)).await
+}
+
 /// Downloads a paper (PDF + HTML rendering), builds the reading tree and adds
 /// it to the library as a course of `kind: "paper"`.
 #[tauri::command]
@@ -3519,6 +3539,16 @@ pub async fn translate_many(
     texts: Vec<String>,
 ) -> Result<Vec<Option<String>>, String> {
     state.translate_many(&texts).await
+}
+
+/// AI 资讯日报：把当前频道的条目交给模型生成中文简报（单次 LLM 调用）。
+#[tauri::command]
+pub async fn news_digest(
+    state: tauri::State<'_, AppState>,
+    papers: Vec<crate::paper::FeedPaper>,
+) -> Result<String, String> {
+    let prompt = crate::news::build_digest_prompt(&papers, crate::news::DIGEST_MAX_PAPERS);
+    state.news_digest(&prompt).await
 }
 
 /// A finished line of [`translate_document`]: `index` points at the request's

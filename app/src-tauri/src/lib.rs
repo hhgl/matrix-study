@@ -28,6 +28,7 @@ mod mcp;
 mod media;
 pub mod memory;
 pub mod mine;
+pub mod news;
 /// Public so the integration test in `tests/` can validate the shipped
 /// index.json against the real serde model.
 pub mod models;
@@ -191,6 +192,9 @@ pub fn run() {
             commands::list_highlights,
             commands::translate_text,
             commands::translate_many,
+            commands::news_digest,
+            commands::search_github,
+            commands::search_hn,
             commands::translate_document,
             commands::annotate_text,
             commands::close_read_text,

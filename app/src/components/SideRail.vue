@@ -16,11 +16,13 @@ const props = defineProps<{
   /** 研究助手没有独立入口，只从专题文献库跳转；保留用于点亮所属导航。 */
   researchOpen?: boolean;
   diaryOpen?: boolean;
+  newsOpen?: boolean;
 }>();
 const emit = defineEmits<{
   (event: "library", focus: LibraryFocus): void;
   (event: "open-topic-library"): void;
   (event: "open-diary"): void;
+  (event: "open-news"): void;
   (event: "open-settings"): void;
 }>();
 
@@ -33,7 +35,7 @@ type ItemId = LibraryFocus;
 
 /** One rail item counts as active at a time, so the user always knows where they are. */
 const active = computed<ItemId | null>(() => {
-  if (props.topicLibraryOpen || props.researchOpen || props.diaryOpen) return null;
+  if (props.topicLibraryOpen || props.researchOpen || props.diaryOpen || props.newsOpen) return null;
   if (props.papersPage) return "paper";
   if (props.libraryOpen) return props.libraryFocus;
   return null;
@@ -79,6 +81,12 @@ function click(id: ItemId) {
       data-rail="diary" @click="emit('open-diary')">
       <span class="glyph" aria-hidden="true">📓</span>
       <span class="label">日记</span>
+    </button>
+    <button type="button" class="item" :class="{ on: newsOpen }"
+      title="AI 资讯" :aria-current="newsOpen ? 'page' : undefined"
+      data-rail="news" @click="emit('open-news')">
+      <span class="glyph" aria-hidden="true">📡</span>
+      <span class="label">资讯</span>
     </button>
     <button type="button" class="item rail-settings" title="设置" aria-haspopup="dialog"
       @click="emit('open-settings')">

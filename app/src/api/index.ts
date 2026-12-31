@@ -806,6 +806,28 @@ export function discoverPapers(input: string, category = "", max = 20): Promise<
   return invoke<Feed>("discover_papers", { input: input || null, category: category || null, max });
 }
 
+/** AI 资讯日报：把一批 feed 条目交给模型生成中文简报（后端组 prompt，单次调用）。 */
+export interface NewsItem {
+  kind: "arxiv" | "github" | "hn";
+  title: string;
+  url: string;
+  date: string;
+  extra: string;
+  summary: string;
+}
+
+export function searchGithub(q: string, max = 10): Promise<NewsItem[]> {
+  return invoke("search_github", { q, max });
+}
+
+export function searchHn(q: string, max = 10): Promise<NewsItem[]> {
+  return invoke("search_hn", { q, max });
+}
+
+export function newsDigest(papers: FeedPaper[]): Promise<string> {
+  return invoke<string>("news_digest", { papers });
+}
+
 export interface PaperTerm {
   term: string;
   meaning: string;

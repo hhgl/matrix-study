@@ -1,0 +1,161 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { flushPromises, mount } from "@vue/test-utils";
+import NewsView from "./NewsView.vue";
+import type { Course, FeedPaper } from "../api";
+
+const discoverPapers = vi.fn();
+const importPaper = vi.fn();
+const translateMany = vi.fn();
+const newsDigest = vi.fn();
+const searchGithub = vi.fn();
+const searchHn = vi.fn();
+
+vi.mock("../api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../api")>();
+  return {
+    ...actual,
+    discoverPapers: (...a: unknown[]) => discoverPapers(...a),
+    importPaper: (...a: unknown[]) => importPaper(...a),
+    translateMany: (...a: unknown[]) => translateMany(...a),
+    newsDigest: (...a: unknown[]) => newsDigest(...a),
+    searchGithub: (...a: unknown[]) => searchGithub(...a),
+    searchHn: (...a: unknown[]) => searchHn(...a),
+  };
+});
+
+function paper(id: string, title: string, abstract = "An abstract about wireless AI."): FeedPaper {
+  return {
+    arxivId: id,
+    version: `${id}v1`,
+    title,
+    authors: ["Alice", "Bob"],
+    abstract,
+    published: "2026-12-31",
+    primaryCategory: "cs.LG",
+    categories: [""].slice(0, 0),
+    comment: "",
+    journalRef: "",
+    doi: "",
+  };
+}
+
+const PAPERS: FeedPaper[] = [
+  paper("2601.00001", "AI-RAN Beam Search"),
+  paper("2601.00002", "Agentic Tool Use"),
+];
+
+async function mountView() {
+  const w = mount(NewsView, {
+    props: { visible: true } as never,
+  });
+  await flushPromises();
+  return w;
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  vi.clearAllMocks();
+  discoverPapers.mockResolvedValue({ query: "q", total: 2, papers: PAPERS });
+  searchGithub.mockResolvedValue([{ kind: "github", title: "repo", url: "https://github.com/o/r", date: "2026-12-30", extra: "o/r · ★5 · Rust", summary: "repo" }]);
+  searchHn.mockResolvedValue([{ kind: "hn", title: "story", url: "https://example.com", date: "2026-12-31", extra: "42 points · 7 comments", summary: "" }]);
+  translateMany.mockResolvedValue([]);
+  newsDigest.mockResolvedValue("# 日报\n- 一条");
+  importPaper.mockResolvedValue({ id: "c1", title: "AI-RAN Beam Search", kind: "paper" } as Course);
+});
+
+describe("NewsView", () => {
+  it("renders the three preset channels and loads the first one", async () => {
+    const w = await mountView();
+    const tabs = w.findAll("[data-channel]").map((t) => t.text());
+    expect(tabs).toEqual(["通信 AI / AI-RAN", "Agentic AI", "大模型架构 / 推理系统"]);
+    expect(discoverPapers).toHaveBeenCalledTimes(1);
+    expect(w.findAll("[data-role='news-list'] li")).toHaveLength(2);
+    expect(w.find("[data-role='news-error']").exists()).toBe(false);
+  });
+
+  it("switching channels loads that channel's query", async () => {
+    const w = await mountView();
+    discoverPapers.mockClear();
+    await w.get("[data-channel='agentic']").trigger("click");
+    await flushPromises();
+    expect(discoverPapers).toHaveBeenCalledTimes(1);
+    expect(discoverPapers.mock.calls[0][0]).toContain("agentic");
+  });
+
+  it("translates listing when 双语 stays on", async () => {
+    translateMany.mockResolvedValue(["AI-RAN 波束搜索", "摘要一", "摘要二"]);
+    const w = await mountView();
+    await flushPromises();
+    expect(translateMany).toHaveBeenCalled();
+    expect(w.text()).toContain("AI-RAN 波束搜索");
+  });
+
+  it("AI 日报 calls newsDigest with the loaded papers", async () => {
+    const w = await mountView();
+    await w.get("[data-action='news-digest']").trigger("click");
+    await flushPromises();
+    expect(newsDigest).toHaveBeenCalledTimes(1);
+    const sent = newsDigest.mock.calls[0][0] as FeedPaper[];
+    expect(sent).toHaveLength(2);
+    expect(w.find("[data-role='news-digest-body']").text()).toContain("日报");
+  });
+
+  it("import calls importPaper with the arxiv id and emits imported", async () => {
+    const w = await mountView();
+    await w.find("[data-action='news-import']").trigger("click");
+    await flushPromises();
+    expect(importPaper).toHaveBeenCalledWith("2601.00001v1");
+    expect(w.emitted("imported")).toEqual([[expect.objectContaining({ id: "c1" })]]);
+  });
+
+  it("editing the query applies a custom search and persists it", async () => {
+    const w = await mountView();
+    discoverPapers.mockClear();
+    await w.get("[data-action='news-query-edit']").trigger("click");
+    await w.get("[data-role='news-query-input']").setValue('cat:cs.NI AND abs:"O-RAN"');
+    await w.get("[data-action='news-query-apply']").trigger("click");
+    await flushPromises();
+    expect(discoverPapers.mock.calls[0][0]).toContain('abs:"O-RAN"');
+    expect(JSON.parse(localStorage.getItem("news.queries.v1") || "{}").comm).toContain("O-RAN");
+  });
+
+  it("shows the fetch error in the error slot", async () => {
+    discoverPapers.mockRejectedValue(new Error("arXiv 限流"));
+    const w = mount(NewsView, { props: { visible: true } as never });
+    await flushPromises();
+    expect(w.find("[data-role='news-error']").text()).toContain("arXiv 限流");
+  });
+});
+
+describe("NewsView multi-source", () => {
+  it("GitHub 源调用 searchGithub 并渲染仓库条目", async () => {
+    const w = await mountView();
+    searchGithub.mockClear();
+    await w.get("[data-source='github']").trigger("click");
+    await flushPromises();
+    expect(searchGithub).toHaveBeenCalledTimes(1);
+    expect(searchGithub.mock.calls[0][0]).toContain("AI-RAN");
+    expect(w.findAll("[data-role='news-items'] li")).toHaveLength(1);
+    expect(w.text()).toContain("★5");
+  });
+
+  it("HN 源调用 searchHn", async () => {
+    const w = await mountView();
+    searchHn.mockClear();
+    await w.get("[data-source='hn']").trigger("click");
+    await flushPromises();
+    expect(searchHn).toHaveBeenCalledTimes(1);
+    expect(w.findAll("[data-role='news-items'] li")).toHaveLength(1);
+  });
+
+  it("切回论文源恢复 arXiv 列表", async () => {
+    const w = await mountView();
+    await w.get("[data-source='github']").trigger("click");
+    await flushPromises();
+    discoverPapers.mockClear();
+    await w.get("[data-source='arxiv']").trigger("click");
+    await flushPromises();
+    expect(discoverPapers).toHaveBeenCalledTimes(1);
+    expect(w.findAll("[data-role='news-list'] li")).toHaveLength(2);
+  });
+});

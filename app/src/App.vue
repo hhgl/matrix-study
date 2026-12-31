@@ -49,6 +49,7 @@ import AddPaperDialog from "./components/AddPaperDialog.vue";
 import AddSpecDialog from "./components/AddSpecDialog.vue";
 import DiscoverView from "./components/DiscoverView.vue";
 import DiaryView from "./components/DiaryView.vue";
+import NewsView from "./components/NewsView.vue";
 import LibraryPanel, { type LibraryFocus } from "./components/LibraryPanel.vue";
 import SpecReader from "./components/SpecReader.vue";
 import ResearchAssistant from "./components/ResearchAssistant.vue";
@@ -178,11 +179,12 @@ const courseDialogOpen = ref(false);
 /**
  * The reader stays mounted when discovery or the topic library is open.
  */
-const mainView = ref<"reader" | "papers" | "topics" | "research" | "diary" | "team">("reader");
+const mainView = ref<"reader" | "papers" | "topics" | "research" | "diary" | "team" | "news">("reader");
 const onPapers = computed(() => mainView.value === "papers");
 const onTopics = computed(() => mainView.value === "topics");
 const onResearch = computed(() => mainView.value === "research");
 const onDiary = computed(() => mainView.value === "diary");
+const onNews = computed(() => mainView.value === "news");
 const researchRef = ref<InstanceType<typeof ResearchAssistant>>();
 function openResearch(sourceIds?: string[], notebookId?: string, question?: string, mode?: ResearchMode) {
   mainView.value = "research";
@@ -315,6 +317,12 @@ async function onPaperImported(course: Course) {
     libraryOpen.value = true;
   }
   closePapers();
+}
+
+/** 资讯页导入论文成功：加入库并回到阅读器。 */
+async function onNewsImported(course: Course) {
+  if (!await onCourseAdded(course)) return;
+  mainView.value = "reader";
 }
 
 // Remember the open library column and the last document read in each category.
@@ -2075,13 +2083,15 @@ async function reloadLlm() {
       :topic-library-open="onTopics"
       :research-open="onResearch"
       :diary-open="onDiary"
+      :news-open="onNews"
       @open-settings="settingsOpen = true"
       @library="toggleLibrary"
       @open-topic-library="mainView = 'topics'"
       @open-diary="mainView = 'diary'"
+      @open-news="mainView = 'news'"
     />
     <LibraryPanel
-      :open="libraryOpen && !onTopics && !onResearch && !onTeam && !onDiary"
+      :open="libraryOpen && !onTopics && !onResearch && !onTeam && !onDiary && !onNews"
       :focus="libraryFocus"
       @close="libraryOpen = false"
       @switched="onCourseSwitched"
@@ -2133,7 +2143,12 @@ async function reloadLlm() {
       v-if="onDiary"
       @close="mainView = 'reader'"
     />
-    <div v-show="!onTopics && !onResearch && !onDiary && !onTeam" class="main">
+    <NewsView
+      v-if="onNews"
+      @close="mainView = 'reader'"
+      @imported="onNewsImported"
+    />
+    <div v-show="!onTopics && !onResearch && !onDiary && !onTeam && !onNews" class="main">
     <header class="titlebar">
       <span class="app-title">{{ emptyLibrary ? "资料库" : courses.active?.title ?? "课程" }}</span>
       <button
