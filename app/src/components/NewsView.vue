@@ -582,7 +582,7 @@ function openItem(item: NewsItem) {
 .news-query { display: flex; align-items: center; gap: 8px; min-height: 30px; }
 .query-text {
   font-size: 12px; color: var(--fg-dim); overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; max-width: 70%;
+  white-space: nowrap; flex: 1; min-width: 0;
 }
 .query-input { flex: 1; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--fg); font-size: 12px; }
 .news-meta { margin: 0; font-size: 12px; color: var(--fg-dim); }
