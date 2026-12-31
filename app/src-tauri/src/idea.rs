@@ -352,7 +352,33 @@ pub(crate) async fn distill(
         let endpoint = state.chat_endpoint()?;
         (problems, endpoint)
     };
-    let prompt = build_distill_prompt(title, source_text, &problems, &input.extra_context);
+    // OpenAlex 客观信号：arXiv 论文按 DOI 直查引用数/机构/期刊/OA 链接，
+    // 失败静默跳过（蒸馏不因增强挂掉）。见 openalex.rs。
+    let mut extra_context = input.extra_context.trim().to_string();
+    if let Some(arxiv_id) = crate::openalex::arxiv_id_from_url(&input.url) {
+        if let Ok(client) = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(3))
+            .timeout(std::time::Duration::from_secs(8))
+            .build()
+        {
+            if let Some(signals) = crate::openalex::fetch_work_signals(
+                &client,
+                crate::openalex::OPENALEX_BASE,
+                &arxiv_id,
+                title,
+            )
+            .await
+            {
+                let text = crate::openalex::format_signals(&signals);
+                extra_context = if extra_context.is_empty() {
+                    text
+                } else {
+                    format!("{extra_context}；{text}")
+                };
+            }
+        }
+    }
+    let prompt = build_distill_prompt(title, source_text, &problems, &extra_context);
     let raw = llm::complete_streaming(&endpoint, DISTILL_SYSTEM, &prompt, 2000).await?;
     let mut card = parse_idea_card(&raw)?;
     // id 用毫秒 + 纳秒尾数，单机单用户下不会撞；created_at 单独取毫秒。

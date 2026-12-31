@@ -30,6 +30,7 @@ mod media;
 pub mod memory;
 pub mod mine;
 pub mod news;
+mod openalex;
 /// Public so the integration test in `tests/` can validate the shipped
 /// index.json against the real serde model.
 pub mod models;
