@@ -377,3 +377,230 @@ mod tests3 {
         assert_eq!(urlencode("a b\"c"), "a%20b%22c");
     }
 }
+
+/// 解析 Hugging Face daily_papers 的一条（`{"paper":{...}}`）。
+pub fn parse_hf_paper(entry: &str) -> Option<NewsItem> {
+    let json: serde_json::Value = serde_json::from_str(entry).ok()?;
+    let paper = json.get("paper")?;
+    let title = paper.get("title")?.as_str()?.trim().to_string();
+    if title.is_empty() {
+        return None;
+    }
+    let id = paper.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let upvotes = paper.get("upvotes").and_then(|u| u.as_u64()).unwrap_or(0);
+    let date = paper
+        .get("publishedAt")
+        .and_then(|p| p.as_str())
+        .map(|p| p.chars().take(10).collect())
+        .unwrap_or_default();
+    let github = paper
+        .get("githubRepo")
+        .and_then(|g| g.as_str())
+        .filter(|g| !g.is_empty())
+        .map(|g| format!(" · {g}"))
+        .unwrap_or_default();
+    Some(NewsItem {
+        kind: "hf".into(),
+        title: title.clone(),
+        url: format!("https://huggingface.co/papers/{id}"),
+        date,
+        extra: format!("▲{upvotes}{github}"),
+        summary: paper
+            .get("summary")
+            .and_then(|s| s.as_str())
+            .map(|s| s.chars().take(400).collect())
+            .unwrap_or_default(),
+    })
+}
+
+/// 解析整段 HF daily_papers 响应。
+pub fn parse_hf_response(xml: &str) -> Vec<NewsItem> {
+    let json: serde_json::Value = serde_json::from_str(xml).unwrap_or(serde_json::Value::Null);
+    json.as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|item| parse_hf_paper(&item.to_string()))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+}
+
+/// 拉取 Hugging Face 每日热榜论文（需要能直连或走代理）。
+pub async fn fetch_hf_daily(client: &reqwest::Client, base: &str, max: usize) -> Result<Vec<NewsItem>, String> {
+    let url = format!("{base}/api/daily_papers");
+    let resp = client.get(&url).send().await.map_err(|e| format!("Hugging Face 请求失败: {e}"))?;
+    let status = resp.status();
+    let body = resp.text().await.map_err(|e| format!("HF 响应读取失败: {e}"))?;
+    if !status.is_success() {
+        return Err(format!("Hugging Face 返回 {status}"));
+    }
+    let mut items = parse_hf_response(&body);
+    items.truncate(max);
+    Ok(items)
+}
+
+fn xml_tag_text(block: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = block.find(&open)? + open.len();
+    let rest = &block[start..];
+    let end = rest.find(&close)?;
+    let mut text = rest[..end].to_string();
+    // 去 CDATA 与实体空白
+    if let (Some(s), Some(e)) = (text.find("<![CDATA["), text.find("]]>")) {
+        if e > s {
+            text = text[s + 9..e].to_string();
+        }
+    }
+    Some(text.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").trim().to_string())
+}
+
+/// 解析 RSS 2.0 的一个 `<item>` 块。
+pub fn parse_rss_item(block: &str) -> Option<NewsItem> {
+    let title = xml_tag_text(block, "title")?;
+    if title.is_empty() {
+        return None;
+    }
+    let link = xml_tag_text(block, "link").unwrap_or_default();
+    let date = xml_tag_text(block, "pubDate")
+        .or_else(|| xml_tag_text(block, "dc:date"))
+        .unwrap_or_default();
+    // RFC2822 日期 → 取日月年段（如 "Wed, 31 Dec 2026 10:00:00 GMT"）
+    let date = date
+        .split([' ', ','])
+        .filter(|s| !s.is_empty())
+        .skip(1)
+        .take(3)
+        .collect::<Vec<_>>()
+        .join("-");
+    let summary = xml_tag_text(block, "description")
+        .map(|d| d.chars().take(300).collect())
+        .unwrap_or_default();
+    Some(NewsItem {
+        kind: "rss".into(),
+        title: title.clone(),
+        url: link,
+        date,
+        extra: String::new(),
+        summary,
+    })
+}
+
+/// 解析整段 RSS（取 title/link/pubDate/description）。
+pub fn parse_rss_response(xml: &str) -> Vec<NewsItem> {
+    xml.split("<item>")
+        .skip(1)
+        .filter_map(|block| {
+            let end = block.find("</item>").unwrap_or(block.len());
+            parse_rss_item(&block[..end])
+        })
+        .collect()
+}
+
+/// 拉取 RSS 并按关键词过滤（大小写不敏感；空关键词不过滤）。
+pub async fn fetch_rss(client: &reqwest::Client, url: &str, keyword: &str, max: usize) -> Result<Vec<NewsItem>, String> {
+    let resp = client.get(url).header("User-Agent", "matrixstudy").send().await
+        .map_err(|e| format!("RSS 请求失败: {e}"))?;
+    let status = resp.status();
+    let body = resp.text().await.map_err(|e| format!("RSS 响应读取失败: {e}"))?;
+    if !status.is_success() {
+        return Err(format!("RSS 源返回 {status}"));
+    }
+    let needle = keyword.to_lowercase();
+    let items: Vec<NewsItem> = parse_rss_response(&body)
+        .into_iter()
+        .filter(|item| {
+            needle.is_empty()
+                || item.title.to_lowercase().contains(&needle)
+                || item.summary.to_lowercase().contains(&needle)
+        })
+        .take(max)
+        .collect();
+    Ok(items)
+}
+
+/// 读 macOS 系统代理（scutil --proxy）；GUI 启动的 app 没有 http_proxy 环境变量，
+/// 只能这样拿到 Clash 等本地代理端口。非 macOS 或未开启返回 None。
+pub fn system_proxy() -> Option<String> {
+    let out = std::process::Command::new("scutil")
+        .arg("--proxy")
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let enabled = text.contains("HTTPEnable : 1");
+    let port = text
+        .lines()
+        .find_map(|l| l.strip_prefix(" HTTPPort : ").map(str::to_string))?;
+    if enabled {
+        Some(format!("http://127.0.0.1:{port}"))
+    } else {
+        None
+    }
+}
+
+/// 资讯页抓取用的 client：自动带上系统代理（HF/NVIDIA 等需要代理的源）。
+pub fn news_client() -> reqwest::Client {
+    let mut builder = reqwest::Client::builder();
+    if let Some(proxy) = std::env::var("HTTPS_PROXY")
+        .ok()
+        .filter(|p| !p.is_empty())
+        .or_else(system_proxy)
+    {
+        if let Ok(p) = reqwest::Proxy::all(&proxy) {
+            builder = builder.proxy(p);
+        }
+    }
+    builder.build().unwrap_or_else(|_| reqwest::Client::new())
+}
+
+#[cfg(test)]
+mod tests4 {
+    use super::*;
+
+    #[test]
+    fn parses_an_hf_paper_entry() {
+        let entry = r#"{"paper":{"id":"2612.1","title":"KV Cache Survey","upvotes":42,"publishedAt":"2026-12-30T00:00:00.000Z","summary":"A survey.","githubRepo":"org/repo"}}"#;
+        let item = parse_hf_paper(entry).expect("item");
+        assert_eq!(item.kind, "hf");
+        assert_eq!(item.url, "https://huggingface.co/papers/2612.1");
+        assert_eq!(item.date, "2026-12-30");
+        assert!(item.extra.contains("▲42"));
+        assert!(item.extra.contains("org/repo"));
+    }
+
+    #[test]
+    fn hf_response_without_array_is_empty() {
+        assert!(parse_hf_response("not json").is_empty());
+    }
+
+    #[test]
+    fn parses_an_rss_item_with_cdata() {
+        let block = "<item><title><![CDATA[NVIDIA Aerial update]]></title><link>https://b/1</link><pubDate>Wed, 30 Dec 2026 10:00:00 GMT</pubDate><description><![CDATA[<p>hello &amp; hi</p>]]></description></item>";
+        let item = parse_rss_item(block).expect("item");
+        assert_eq!(item.title, "NVIDIA Aerial update");
+        assert_eq!(item.url, "https://b/1");
+        assert_eq!(item.date, "30-Dec-2026");
+        assert_eq!(item.summary, "<p>hello & hi</p>");
+    }
+
+    #[test]
+    fn rss_keyword_filter_is_case_insensitive() {
+        let xml = "<rss><item><title>AI-RAN summit recap</title><link>l1</link></item><item><title> unrelated </title><link>l2</link></item></rss>";
+        assert_eq!(parse_rss_response(xml).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn fetch_rss_hits_a_mock_server() {
+        let mut server = mockito::Server::new_async().await;
+        server
+            .mock("GET", "/feed.xml")
+            .with_body("<rss><item><title>Beamforming with LLM</title><link>https://x/1</link><pubDate>Wed, 30 Dec 2026 10:00:00 GMT</pubDate></item></rss>")
+            .create_async()
+            .await;
+        let client = reqwest::Client::new();
+        let items = fetch_rss(&client, &format!("{}/feed.xml", server.url()), "beamforming", 10).await.expect("ok");
+        assert_eq!(items.len(), 1);
+        let none = fetch_rss(&client, &format!("{}/feed.xml", server.url()), "nomatch", 10).await.expect("ok");
+        assert!(none.is_empty());
+    }
+}

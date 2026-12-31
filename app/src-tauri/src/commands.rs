@@ -2762,6 +2762,22 @@ pub async fn search_github(
     crate::news::fetch_github(&client, "https://api.github.com", &q, max.unwrap_or(10)).await
 }
 
+/// Hugging Face 每日热榜论文（高信噪比 AI 论文源）。
+#[tauri::command]
+pub async fn search_hf_daily(max: Option<usize>) -> Result<Vec<crate::news::NewsItem>, String> {
+    crate::news::fetch_hf_daily(&crate::news::news_client(), "https://huggingface.co", max.unwrap_or(20)).await
+}
+
+/// 拉取 RSS 源（风向标内容化），按关键词过滤。
+#[tauri::command]
+pub async fn fetch_radar_rss(
+    url: String,
+    keyword: Option<String>,
+    max: Option<usize>,
+) -> Result<Vec<crate::news::NewsItem>, String> {
+    crate::news::fetch_rss(&crate::news::news_client(), &url, keyword.as_deref().unwrap_or(""), max.unwrap_or(20)).await
+}
+
 /// Hacker News 故事搜索（资讯页多源之一），按时间倒序。
 #[tauri::command]
 pub async fn search_hn(

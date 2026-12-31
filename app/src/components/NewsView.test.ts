@@ -9,6 +9,8 @@ const translateMany = vi.fn();
 const newsDigest = vi.fn();
 const searchGithub = vi.fn();
 const searchHn = vi.fn();
+const searchHfDaily = vi.fn();
+const fetchRadarRss = vi.fn();
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
@@ -20,6 +22,8 @@ vi.mock("../api", async (importOriginal) => {
     newsDigest: (...a: unknown[]) => newsDigest(...a),
     searchGithub: (...a: unknown[]) => searchGithub(...a),
     searchHn: (...a: unknown[]) => searchHn(...a),
+    searchHfDaily: (...a: unknown[]) => searchHfDaily(...a),
+    fetchRadarRss: (...a: unknown[]) => fetchRadarRss(...a),
   };
 });
 
@@ -58,6 +62,8 @@ beforeEach(() => {
   discoverPapers.mockResolvedValue({ query: "q", total: 2, papers: PAPERS });
   searchGithub.mockResolvedValue([{ kind: "github", title: "repo", url: "https://github.com/o/r", date: "2026-12-30", extra: "o/r · ★5 · Rust", summary: "repo" }]);
   searchHn.mockResolvedValue([{ kind: "hn", title: "story", url: "https://example.com", date: "2026-12-31", extra: "42 points · 7 comments", summary: "" }]);
+  searchHfDaily.mockResolvedValue([{ kind: "hf", title: "HF paper", url: "https://huggingface.co/papers/2601.1", date: "2026-12-31", extra: "▲42", summary: "s" }]);
+  fetchRadarRss.mockResolvedValue([{ kind: "rss", title: "NVIDIA post", url: "https://blogs.nvidia.com/1", date: "2026-12-30", extra: "", summary: "Aerial update" }]);
   translateMany.mockResolvedValue([]);
   newsDigest.mockResolvedValue("# 日报\n- 一条");
   importPaper.mockResolvedValue({ id: "c1", title: "AI-RAN Beam Search", kind: "paper" } as Course);
@@ -183,5 +189,27 @@ describe("NewsView phrase fallback", () => {
     await w.get("[data-channel='agentic']").trigger("click");
     await flushPromises();
     expect(w.find("[data-role='news-radar']").text()).toContain("AGNTCon");
+  });
+});
+
+describe("NewsView HF source and radar pull", () => {
+  it("HF 热榜源调用 searchHfDaily 并渲染 ▲赞数", async () => {
+    const w = await mountView();
+    searchHfDaily.mockClear();
+    await w.get("[data-source='hf']").trigger("click");
+    await flushPromises();
+    expect(searchHfDaily).toHaveBeenCalledTimes(1);
+    expect(w.text()).toContain("▲42");
+  });
+
+  it("风向标 NVIDIA 博客点「拉取」读 RSS 并显示返回条", async () => {
+    const w = await mountView();
+    await w.get("[data-radar-pull='NVIDIA 博客']").trigger("click");
+    await flushPromises();
+    expect(fetchRadarRss).toHaveBeenCalledWith("https://blogs.nvidia.com/feed/", "AI", 20);
+    expect(w.find("[data-role='radar-items']").exists()).toBe(true);
+    expect(w.text()).toContain("NVIDIA post");
+    await w.get("[data-action='radar-back']").trigger("click");
+    expect(w.find("[data-role='radar-items']").exists()).toBe(false);
   });
 });

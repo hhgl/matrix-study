@@ -808,7 +808,7 @@ export function discoverPapers(input: string, category = "", max = 20): Promise<
 
 /** AI 资讯日报：把一批 feed 条目交给模型生成中文简报（后端组 prompt，单次调用）。 */
 export interface NewsItem {
-  kind: "arxiv" | "github" | "hn";
+  kind: "arxiv" | "github" | "hn" | "hf" | "rss";
   title: string;
   url: string;
   date: string;
@@ -822,6 +822,14 @@ export function searchGithub(q: string, max = 10): Promise<NewsItem[]> {
 
 export function searchHn(q: string, max = 10): Promise<NewsItem[]> {
   return invoke("search_hn", { q, max });
+}
+
+export function searchHfDaily(max = 20): Promise<NewsItem[]> {
+  return invoke("search_hf_daily", { max });
+}
+
+export function fetchRadarRss(url: string, keyword = "", max = 20): Promise<NewsItem[]> {
+  return invoke("fetch_radar_rss", { url, keyword, max });
 }
 
 export function newsDigest(papers: FeedPaper[]): Promise<string> {

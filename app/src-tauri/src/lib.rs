@@ -195,6 +195,8 @@ pub fn run() {
             commands::news_digest,
             commands::search_github,
             commands::search_hn,
+            commands::search_hf_daily,
+            commands::fetch_radar_rss,
             commands::translate_document,
             commands::annotate_text,
             commands::close_read_text,

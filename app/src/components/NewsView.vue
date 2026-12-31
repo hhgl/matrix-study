@@ -5,9 +5,11 @@
 import { computed, ref, watch } from "vue";
 import {
   discoverPapers,
+  fetchRadarRss,
   importPaper,
   newsDigest,
   searchGithub,
+  searchHfDaily,
   searchHn,
   translateMany,
   type Course,
@@ -60,7 +62,9 @@ const activeId = ref<string>(localStorage.getItem("news.channel") || CHANNELS[0]
 const queries = ref<Record<string, string>>(readQueries());
 const papers = ref<FeedPaper[]>([]);
 const items = ref<NewsItem[]>([]);
-const source = ref<"arxiv" | "github" | "hn">("arxiv");
+const source = ref<"arxiv" | "github" | "hn" | "hf">("arxiv");
+/** 风向标 RSS 拉取结果（优先显示；null=显示常规源列表）。 */
+const radarItems = ref<{ label: string; items: NewsItem[] } | null>(null);
 const loading = ref(false);
 const error = ref("");
 const loadedAt = ref("");
@@ -127,7 +131,9 @@ async function load() {
       for (const phrase of sourcePhrases()) {
         list = source.value === "github"
           ? await searchGithub(`"${phrase}" pushed:>2026-06-01`, PAGE)
-          : await searchHn(`"${phrase}"`, PAGE);
+          : source.value === "hn"
+            ? await searchHn(`"${phrase}"`, PAGE)
+            : await searchHfDaily(PAGE);
         if (list.length) break;
       }
       if (request !== `${activeId.value}:${source.value}`) return;
@@ -141,7 +147,8 @@ async function load() {
   }
 }
 
-function switchSource(kind: "arxiv" | "github" | "hn") {
+function switchSource(kind: "arxiv" | "github" | "hn" | "hf") {
+  radarItems.value = null;
   if (source.value === kind) return;
   source.value = kind;
   expanded.value = "";
@@ -226,16 +233,17 @@ async function importOne(paper: FeedPaper) {
 }
 
 /** 各频道的会议与联盟风向标（静态精选，来自追踪清单）。 */
-const RADAR: Record<string, { label: string; url: string; note?: string }[]> = {
+const RADAR: Record<string, { label: string; url: string; note?: string; rss?: { url: string; keyword?: string } }[]> = {
   comm: [
     { label: "AI-RAN Alliance", url: "https://ai-ran.org", note: "三大工作组白皮书与 AI-RAN Summit" },
     { label: "3GPP", url: "https://www.3gpp.org", note: "Rel-19/20 AI/ML 空口增强 (SA2/RAN1/RAN3)" },
     { label: "O-RAN Alliance", url: "https://o-ran-sc.org", note: "WG2 / nGRG，RIC 与 Agent 协同" },
     { label: "TM Forum 自智网络", url: "https://www.tmforum.org", note: "L4/L5 自治等级与 AI-Native 标准" },
     { label: "Ericsson Research", url: "https://www.ericsson.com/en/research", note: "AI-native RAN 演进系列" },
-    { label: "NVIDIA Aerial", url: "https://developer.nvidia.com/aerial", note: "GPU 加速 RAN 与 AI-RAN 平台" },
+    { label: "NVIDIA 博客", url: "https://blogs.nvidia.com", note: "Aerial / AI-RAN 动态（点「拉取」读 RSS）", rss: { url: "https://blogs.nvidia.com/feed/", keyword: "AI" } },
   ],
   agentic: [
+    { label: "Hugging Face 热榜", url: "https://huggingface.co/papers", note: "每日社区高赞论文（切「HF 热榜」源）" },
     { label: "AGNTCon + MCPCon", url: "https://agntcon.com", note: "Linux Foundation，MCP 标准；SF 04-28/29、伦敦 09-15/16" },
     { label: "AI Engineer World's Fair", url: "https://ai.engineer", note: "2027-06-29~07-01 旧金山" },
     { label: "Berkeley Agentic AI Summit", url: "https://rdi.berkeley.edu", note: "2027-08-20~21，前沿与安全" },
@@ -260,13 +268,14 @@ async function makeDigest() {
   digestText.value = "";
   digestOpen.value = true;
   try {
-    digestText.value = await newsDigest(source.value === "arxiv"
+    const feed: FeedPaper[] = source.value === "arxiv" && !radarItems.value
       ? papers.value
-      : items.value.map((it) => ({
+      : (radarItems.value?.items ?? items.value).map((it) => ({
           arxivId: it.url, version: it.url, title: it.title, authors: [],
           abstract: it.summary || it.extra, published: it.date,
           primaryCategory: it.kind, categories: [], comment: "", journalRef: "", doi: "",
-        })));
+        }));
+    digestText.value = await newsDigest(feed);
   } catch (e) {
     digestError.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -286,7 +295,24 @@ function abstractOf(paper: FeedPaper) {
 function openAbs(paper: FeedPaper) {
   window.open(`https://arxiv.org/abs/${paper.version || paper.arxivId}`, "_blank");
 }
-const hasContent = computed(() => source.value === "arxiv" ? papers.value.length > 0 : items.value.length > 0);
+const hasContent = computed(() => radarItems.value
+  ? radarItems.value.items.length > 0
+  : source.value === "arxiv" ? papers.value.length > 0 : items.value.length > 0);
+
+async function pullRadar(radar: { label: string; rss?: { url: string; keyword?: string } }) {
+  if (!radar.rss) return;
+  loading.value = true;
+  error.value = "";
+  try {
+    const list = await fetchRadarRss(radar.rss.url, radar.rss.keyword ?? "", PAGE);
+    radarItems.value = { label: radar.label, items: list };
+    loadedAt.value = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    loading.value = false;
+  }
+}
 
 function itemUrl(item: NewsItem) {
   return item.url;
@@ -338,7 +364,7 @@ function openItem(item: NewsItem) {
 
     <div class="news-sources" role="tablist" aria-label="资讯源">
       <button
-        v-for="s in (['arxiv','github','hn'] as const)"
+        v-for="s in (['arxiv','github','hn','hf'] as const)"
         :key="s"
         type="button"
         role="tab"
@@ -347,7 +373,7 @@ function openItem(item: NewsItem) {
         :aria-selected="source === s"
         :data-source="s"
         @click="switchSource(s)"
-      >{{ s === "arxiv" ? "论文" : s === "github" ? "GitHub" : "Hacker News" }}</button>
+      >{{ s === "arxiv" ? "论文" : s === "github" ? "GitHub" : s === "hn" ? "Hacker News" : "HF 热榜" }}</button>
     </div>
 
     <div class="news-query">
@@ -372,20 +398,49 @@ function openItem(item: NewsItem) {
     <details v-if="RADAR[active.id]?.length" class="radar" data-role="news-radar">
       <summary>会议 / 联盟风向标（{{ active.label }}）</summary>
       <div class="radar-list">
-        <a v-for="r in RADAR[active.id]" :key="r.url" :href="r.url" target="_blank" rel="noopener" class="radar-item">
-          <span class="radar-name">{{ r.label }}</span>
+        <component
+          v-for="r in RADAR[active.id]"
+          :key="r.url"
+          :is="r.rss ? 'button' : 'a'"
+          class="radar-item"
+          :href="r.rss ? undefined : r.url"
+          :target="r.rss ? undefined : '_blank'"
+          :rel="r.rss ? undefined : 'noopener'"
+          :data-radar-pull="r.rss ? r.label : undefined"
+          @click="r.rss ? pullRadar(r) : undefined"
+        >
+          <span class="radar-name">{{ r.label }}<template v-if="r.rss"> ⤓</template></span>
           <span v-if="r.note" class="radar-note">{{ r.note }}</span>
-        </a>
+        </component>
       </div>
     </details>
 
     <p v-if="importNote" class="news-note" data-role="news-import-note">{{ importNote }}</p>
     <p v-if="error" class="news-error" data-role="news-error">{{ error }}</p>
     <p v-if="loading" class="news-loading" data-role="news-loading">正在拉取 arXiv…</p>
-    <p v-else-if="!hasContent && !error" class="news-loading">这个频道暂时没有结果，换个检索式试试。</p>
-    <p v-else-if="loadedAt" class="news-meta">共 {{ source === "arxiv" ? papers.length : items.length }} 条 · 更新于 {{ loadedAt }}</p>
+    <p v-else-if="!hasContent && !error" class="news-loading">这个频道暂时没有结果，换个源或检索式试试。</p>
+    <p v-else-if="loadedAt" class="news-meta">共 {{ radarItems ? radarItems.items.length : source === "arxiv" ? papers.length : items.length }} 条 · 更新于 {{ loadedAt }}</p>
 
-    <ul v-if="source !== 'arxiv'" class="news-list" data-role="news-items">
+    <div v-if="radarItems" class="radar-banner">
+      来自「{{ radarItems.label }}」· {{ radarItems.items.length }} 条
+      <button type="button" class="ghost" data-action="radar-back" @click="radarItems = null">返回</button>
+    </div>
+
+    <ul v-if="radarItems" class="news-list" data-role="radar-items">
+      <li v-for="item in radarItems.items" :key="item.url + item.title" class="news-item">
+        <div class="item-main" @click="openItem(item)">
+          <div class="item-title"><span class="item-title-en">{{ item.title }}</span></div>
+          <div class="item-line">
+            <span class="item-date">{{ item.date }}</span>
+            <span class="item-cat">{{ item.extra }}</span>
+          </div>
+          <p v-if="item.summary" class="item-abstract">{{ item.summary }}</p>
+        </div>
+        <div class="item-side"><a class="ghost" :href="itemUrl(item)" target="_blank" rel="noopener">打开</a></div>
+      </li>
+    </ul>
+
+    <ul v-else-if="source !== 'arxiv'" class="news-list" data-role="news-items">
       <li v-for="item in items" :key="item.url + item.title" class="news-item" :data-news-item="item.kind">
         <div class="item-main" @click="openItem(item)">
           <div class="item-title"><span class="item-title-en">{{ item.title }}</span></div>
@@ -479,6 +534,8 @@ function openItem(item: NewsItem) {
 }
 .radar-name { color: var(--accent); font-weight: 600; }
 .radar-note { color: var(--fg-dim); font-size: 11px; }
+.radar-banner { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--fg-dim); }
+button.radar-item { text-align: left; cursor: pointer; background: var(--panel); }
 .news-note { margin: 0; font-size: 12px; color: var(--accent); }
 .news-error { margin: 0; font-size: 12px; color: #d33; }
 .news-loading { margin: 0; font-size: 12px; color: var(--fg-dim); }
