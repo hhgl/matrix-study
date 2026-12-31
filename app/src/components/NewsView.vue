@@ -254,13 +254,19 @@ const digestBusy = ref(false);
 const digestError = ref("");
 
 async function makeDigest() {
-  if (!papers.value.length || digestBusy.value) return;
+  if (!hasContent.value || digestBusy.value) return;
   digestBusy.value = true;
   digestError.value = "";
   digestText.value = "";
   digestOpen.value = true;
   try {
-    digestText.value = await newsDigest(papers.value);
+    digestText.value = await newsDigest(source.value === "arxiv"
+      ? papers.value
+      : items.value.map((it) => ({
+          arxivId: it.url, version: it.url, title: it.title, authors: [],
+          abstract: it.summary || it.extra, published: it.date,
+          primaryCategory: it.kind, categories: [], comment: "", journalRef: "", doi: "",
+        })));
   } catch (e) {
     digestError.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -377,7 +383,7 @@ function openItem(item: NewsItem) {
     <p v-if="error" class="news-error" data-role="news-error">{{ error }}</p>
     <p v-if="loading" class="news-loading" data-role="news-loading">正在拉取 arXiv…</p>
     <p v-else-if="!hasContent && !error" class="news-loading">这个频道暂时没有结果，换个检索式试试。</p>
-    <p v-else-if="loadedAt" class="news-meta">共 {{ papers.length }} 条 · 更新于 {{ loadedAt }}</p>
+    <p v-else-if="loadedAt" class="news-meta">共 {{ source === "arxiv" ? papers.length : items.length }} 条 · 更新于 {{ loadedAt }}</p>
 
     <ul v-if="source !== 'arxiv'" class="news-list" data-role="news-items">
       <li v-for="item in items" :key="item.url + item.title" class="news-item" :data-news-item="item.kind">
