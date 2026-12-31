@@ -17,12 +17,14 @@ const props = defineProps<{
   researchOpen?: boolean;
   diaryOpen?: boolean;
   newsOpen?: boolean;
+  ideasOpen?: boolean;
 }>();
 const emit = defineEmits<{
   (event: "library", focus: LibraryFocus): void;
   (event: "open-topic-library"): void;
   (event: "open-diary"): void;
   (event: "open-news"): void;
+  (event: "open-ideas"): void;
   (event: "open-settings"): void;
 }>();
 
@@ -35,7 +37,7 @@ type ItemId = LibraryFocus;
 
 /** One rail item counts as active at a time, so the user always knows where they are. */
 const active = computed<ItemId | null>(() => {
-  if (props.topicLibraryOpen || props.researchOpen || props.diaryOpen || props.newsOpen) return null;
+  if (props.topicLibraryOpen || props.researchOpen || props.diaryOpen || props.newsOpen || props.ideasOpen) return null;
   if (props.papersPage) return "paper";
   if (props.libraryOpen) return props.libraryFocus;
   return null;
@@ -87,6 +89,12 @@ function click(id: ItemId) {
       data-rail="news" @click="emit('open-news')">
       <span class="glyph" aria-hidden="true">📡</span>
       <span class="label">资讯</span>
+    </button>
+    <button type="button" class="item" :class="{ on: ideasOpen }"
+      title="灵感库：原子化 Idea 卡片" :aria-current="ideasOpen ? 'page' : undefined"
+      data-rail="ideas" @click="emit('open-ideas')">
+      <span class="glyph" aria-hidden="true">💡</span>
+      <span class="label">灵感</span>
     </button>
     <button type="button" class="item rail-settings" title="设置" aria-haspopup="dialog"
       @click="emit('open-settings')">

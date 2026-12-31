@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 30;
+pub const SCHEMA_VERSION: i64 = 32;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -644,6 +644,60 @@ impl SessionStore {
                  COMMIT;",
             )
             .map_err(e)?;
+        }
+        if version < 31 {
+            // Idea 库（idea.rs）：原子化灵感卡片 + 业务痛点清单，多对多靠标签。
+            // tech_tags 存 JSON 字符串数组；problem 存业务问题代号（P1/P2/…）。
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 CREATE TABLE IF NOT EXISTS idea_cards (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    trick TEXT NOT NULL,
+                    transfer TEXT NOT NULL DEFAULT '',
+                    problem TEXT NOT NULL DEFAULT '',
+                    tech_tags TEXT NOT NULL DEFAULT '[]',
+                    maturity TEXT NOT NULL DEFAULT 'yellow',
+                    source_title TEXT NOT NULL DEFAULT '',
+                    source_url TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_idea_problem
+                    ON idea_cards(problem, created_at);
+                 CREATE TABLE IF NOT EXISTS business_problems (
+                    code TEXT PRIMARY KEY,
+                    name TEXT NOT NULL
+                 );
+                 PRAGMA user_version = 31;
+                 COMMIT;",
+            )
+            .map_err(e)?;
+            let _ = conn.execute_batch(
+                "INSERT OR IGNORE INTO business_problems(code, name) VALUES
+                 ('P1','多故障类型（100+ 根因）下的长尾质差识别准确率瓶颈'),
+                 ('P2','AI-Native RAN 场景下端边侧跑大模型的显存与时延约束'),
+                 ('P3','多智能体协同时的状态漂移与幻觉控制'),
+                 ('P4','通信世界模型低成本接入现网 MR/话单数据做反事实推演');",
+            );
+        }
+        if version < 32 {
+            // Idea 卡片补「局限与前提」列（用户蒸馏模板第 3 项：什么场景会失效）。
+            // 与 v28 相同的幂等写法：列已存在时跳过 ALTER（backdate 测试会重跑）。
+            let mut stmt = conn.prepare("PRAGMA table_info(idea_cards)").map_err(e)?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1)).map_err(e)?;
+            let have_limits = rows.filter_map(|r| r.ok()).any(|name| name == "limits");
+            drop(stmt);
+            if have_limits {
+                conn.execute_batch("PRAGMA user_version = 32;").map_err(e)?;
+            } else {
+                conn.execute_batch(
+                    "BEGIN IMMEDIATE;
+                     ALTER TABLE idea_cards ADD COLUMN limits TEXT NOT NULL DEFAULT '';
+                     PRAGMA user_version = 32;
+                     COMMIT;",
+                )
+                .map_err(e)?;
+            }
         }
         Ok(Self { conn })
     }

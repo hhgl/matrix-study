@@ -3147,7 +3147,7 @@ mod tests {
             conn.execute_batch("PRAGMA user_version = 28;").unwrap();
         }
         let store = SessionStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 30);
+        assert_eq!(store.schema_version().unwrap(), crate::store::SCHEMA_VERSION);
         let count: i64 = store
             .conn()
             .query_row(

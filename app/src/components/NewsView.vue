@@ -5,6 +5,7 @@
 import { computed, ref, watch } from "vue";
 import {
   discoverPapers,
+  distillIdea,
   fetchRadarRss,
   importPaper,
   newsDigest,
@@ -216,6 +217,38 @@ function resetQuery() {
 
 const importingId = ref("");
 const importNote = ref("");
+
+// —— Idea 提炼：论文 / 资讯条目一键拆卡入库（灵感库）——
+const distillingId = ref("");
+const distilledIds = ref(new Set<string>());
+
+async function distillOne(key: string, title: string, sourceText: string, url: string) {
+  if (distillingId.value) return;
+  distillingId.value = key;
+  try {
+    const card = await distillIdea({ title, sourceText, sourceTitle: title, url });
+    distilledIds.value = new Set([...distilledIds.value, key]);
+    importNote.value = `已提炼灵感卡片《${card.title.slice(0, 24)}》`;
+  } catch (e) {
+    importNote.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    distillingId.value = "";
+  }
+}
+
+function distillPaper(paper: FeedPaper) {
+  const id = paper.version || paper.arxivId;
+  void distillOne(id, paper.title, paper.abstract, `https://arxiv.org/abs/${id}`);
+}
+
+function distillItem(item: NewsItem) {
+  const key = `rss:${item.url || item.title}`;
+  void distillOne(key, item.title, item.summary || item.title, item.url);
+}
+
+function distilledLabel(key: string): string {
+  return distilledIds.value.has(key) ? "✓ 已入库" : "✦ 提炼";
+}
 
 async function importOne(paper: FeedPaper) {
   const id = paper.version || paper.arxivId;
@@ -436,7 +469,16 @@ function openItem(item: NewsItem) {
           </div>
           <p v-if="item.summary" class="item-abstract">{{ item.summary }}</p>
         </div>
-        <div class="item-side"><a class="ghost" :href="itemUrl(item)" target="_blank" rel="noopener">打开</a></div>
+        <div class="item-side">
+          <button
+            type="button"
+            class="ghost"
+            :disabled="distillingId === `rss:${item.url || item.title}`"
+            :data-action="'news-distill'"
+            @click="distillItem(item)"
+          >{{ distillingId === `rss:${item.url || item.title}` ? "提炼中…" : distilledLabel(`rss:${item.url || item.title}`) }}</button>
+          <a class="ghost" :href="itemUrl(item)" target="_blank" rel="noopener">打开</a>
+        </div>
       </li>
     </ul>
 
@@ -451,6 +493,13 @@ function openItem(item: NewsItem) {
           <p v-if="item.summary" class="item-abstract">{{ item.summary }}</p>
         </div>
         <div class="item-side">
+          <button
+            type="button"
+            class="ghost"
+            :disabled="distillingId === `rss:${item.url || item.title}` || (!distillingId && false)"
+            :data-action="'news-distill'"
+            @click="distillItem(item)"
+          >{{ distillingId === `rss:${item.url || item.title}` ? "提炼中…" : distilledLabel(`rss:${item.url || item.title}`) }}</button>
           <a class="ghost" :href="itemUrl(item)" target="_blank" rel="noopener">打开</a>
         </div>
       </li>
@@ -487,6 +536,13 @@ function openItem(item: NewsItem) {
             :data-action="'news-import'"
             @click="importOne(paper)"
           >{{ importingId === (paper.version || paper.arxivId) ? "导入中…" : "导入" }}</button>
+          <button
+            type="button"
+            class="ghost"
+            :disabled="distillingId === (paper.version || paper.arxivId)"
+            :data-action="'news-distill'"
+            @click="distillPaper(paper)"
+          >{{ distillingId === (paper.version || paper.arxivId) ? "提炼中…" : distilledLabel(paper.version || paper.arxivId) }}</button>
         </div>
       </li>
     </ul>
@@ -563,7 +619,7 @@ button.radar-item { text-align: left; cursor: pointer; background: var(--panel);
   background: transparent; color: var(--fg-dim); cursor: pointer; font-size: 12px;
 }
 .source-tab.on { background: var(--bg-hover); color: var(--fg); border-color: var(--accent); }
-.item-side { display: flex; align-items: flex-start; }
+.item-side { display: flex; align-items: flex-start; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .digest-mask {
   position: fixed; inset: 0; background: rgba(0, 0, 0, 0.4); z-index: 60;
   display: flex; align-items: center; justify-content: center;

@@ -2307,3 +2307,68 @@ export function setMinedStatus(id: string, status: string): Promise<void> {
 export function readMinedSentence(id: string): Promise<CloseReading> {
   return invoke<CloseReading>("read_mined_sentence", { id });
 }
+
+// ---------------------------------------------------------------------------
+// Idea 库：原子化灵感卡片 + 业务痛点清单
+// ---------------------------------------------------------------------------
+
+/** 一张 Idea 卡片：只存最反直觉的 1~2 个机制，靠 problem + techTags 碰撞。 */
+export interface IdeaCard {
+  id: string;
+  title: string;
+  trick: string;
+  transfer: string;
+  limits: string;
+  problem: string;
+  techTags: string[];
+  maturity: "green" | "yellow" | "red";
+  sourceTitle: string;
+  sourceUrl: string;
+  createdAt: number;
+}
+
+export interface BusinessProblem {
+  code: string;
+  name: string;
+}
+
+export function listIdeaCards(problem: string | null = null): Promise<IdeaCard[]> {
+  return invoke("list_idea_cards", { problem });
+}
+
+export function saveIdeaCard(card: IdeaCard): Promise<IdeaCard> {
+  return invoke("save_idea_card", { card });
+}
+
+export function deleteIdeaCard(id: string): Promise<boolean> {
+  return invoke("delete_idea_card", { id });
+}
+
+export function listBusinessProblems(): Promise<BusinessProblem[]> {
+  return invoke("list_business_problems");
+}
+
+export function addBusinessProblem(code: string, name: string): Promise<string> {
+  return invoke("add_business_problem", { code, name });
+}
+
+export function deleteBusinessProblem(code: string): Promise<boolean> {
+  return invoke("delete_business_problem", { code });
+}
+
+/** 从论文/资讯提炼一张 Idea 卡片（模型按固定模板输出 JSON，入库后返回）。 */
+export function distillIdea(input: {
+  title: string;
+  sourceText: string;
+  sourceTitle?: string;
+  url?: string;
+}): Promise<IdeaCard> {
+  return invoke("distill_idea", {
+    input: {
+      title: input.title,
+      sourceText: input.sourceText,
+      sourceTitle: input.sourceTitle ?? "",
+      url: input.url ?? "",
+    },
+  });
+}

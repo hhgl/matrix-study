@@ -50,6 +50,7 @@ import AddSpecDialog from "./components/AddSpecDialog.vue";
 import DiscoverView from "./components/DiscoverView.vue";
 import DiaryView from "./components/DiaryView.vue";
 import NewsView from "./components/NewsView.vue";
+import IdeaView from "./components/IdeaView.vue";
 import LibraryPanel, { type LibraryFocus } from "./components/LibraryPanel.vue";
 import SpecReader from "./components/SpecReader.vue";
 import ResearchAssistant from "./components/ResearchAssistant.vue";
@@ -179,12 +180,13 @@ const courseDialogOpen = ref(false);
 /**
  * The reader stays mounted when discovery or the topic library is open.
  */
-const mainView = ref<"reader" | "papers" | "topics" | "research" | "diary" | "team" | "news">("reader");
+const mainView = ref<"reader" | "papers" | "topics" | "research" | "diary" | "team" | "news" | "ideas">("reader");
 const onPapers = computed(() => mainView.value === "papers");
 const onTopics = computed(() => mainView.value === "topics");
 const onResearch = computed(() => mainView.value === "research");
 const onDiary = computed(() => mainView.value === "diary");
 const onNews = computed(() => mainView.value === "news");
+const onIdeas = computed(() => mainView.value === "ideas");
 const researchRef = ref<InstanceType<typeof ResearchAssistant>>();
 function openResearch(sourceIds?: string[], notebookId?: string, question?: string, mode?: ResearchMode) {
   mainView.value = "research";
@@ -2084,14 +2086,16 @@ async function reloadLlm() {
       :research-open="onResearch"
       :diary-open="onDiary"
       :news-open="onNews"
+      :ideas-open="onIdeas"
       @open-settings="settingsOpen = true"
       @library="toggleLibrary"
       @open-topic-library="mainView = 'topics'"
       @open-diary="mainView = 'diary'"
       @open-news="mainView = 'news'"
+      @open-ideas="mainView = 'ideas'"
     />
     <LibraryPanel
-      :open="libraryOpen && !onTopics && !onResearch && !onTeam && !onDiary && !onNews"
+      :open="libraryOpen && !onTopics && !onResearch && !onTeam && !onDiary && !onNews && !onIdeas"
       :focus="libraryFocus"
       @close="libraryOpen = false"
       @switched="onCourseSwitched"
@@ -2148,7 +2152,11 @@ async function reloadLlm() {
       @close="mainView = 'reader'"
       @imported="onNewsImported"
     />
-    <div v-show="!onTopics && !onResearch && !onDiary && !onTeam && !onNews" class="main">
+    <IdeaView
+      v-if="onIdeas"
+      @close="mainView = 'reader'"
+    />
+    <div v-show="!onTopics && !onResearch && !onDiary && !onTeam && !onNews && !onIdeas" class="main">
     <header class="titlebar">
       <span class="app-title">{{ emptyLibrary ? "资料库" : courses.active?.title ?? "课程" }}</span>
       <button

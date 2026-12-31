@@ -11,12 +11,14 @@ const searchGithub = vi.fn();
 const searchHn = vi.fn();
 const searchHfDaily = vi.fn();
 const fetchRadarRss = vi.fn();
+const distillIdea = vi.fn();
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return {
     ...actual,
     discoverPapers: (...a: unknown[]) => discoverPapers(...a),
+    distillIdea: (...a: unknown[]) => distillIdea(...a),
     importPaper: (...a: unknown[]) => importPaper(...a),
     translateMany: (...a: unknown[]) => translateMany(...a),
     newsDigest: (...a: unknown[]) => newsDigest(...a),
@@ -58,6 +60,7 @@ async function mountView() {
 
 beforeEach(() => {
   localStorage.clear();
+  distillIdea.mockResolvedValue({ id: "idea-1", title: "门控 Idea" });
   vi.clearAllMocks();
   discoverPapers.mockResolvedValue({ query: "q", total: 2, papers: PAPERS });
   searchGithub.mockResolvedValue([{ kind: "github", title: "repo", url: "https://github.com/o/r", date: "2026-12-30", extra: "o/r · ★5 · Rust", summary: "repo" }]);
@@ -189,6 +192,39 @@ describe("NewsView phrase fallback", () => {
     await w.get("[data-channel='agentic']").trigger("click");
     await flushPromises();
     expect(w.find("[data-role='news-radar']").text()).toContain("AGNTCon");
+  });
+});
+
+describe("NewsView idea distill", () => {
+  it("论文条目点「✦ 提炼」调 distillIdea 并标记已入库", async () => {
+    const w = await mountView();
+    await w.get("[data-action='news-distill']").trigger("click");
+    await flushPromises();
+    expect(distillIdea).toHaveBeenCalledTimes(1);
+    const arg = distillIdea.mock.calls[0][0] as { title: string; sourceText: string; url: string };
+    expect(arg.title).toBe("AI-RAN Beam Search");
+    expect(arg.url).toContain("arxiv.org/abs/2601.00001v1");
+    expect(w.get("[data-action='news-distill']").text()).toBe("✓ 已入库");
+  });
+
+  it("提炼失败时把错误写进提示条", async () => {
+    distillIdea.mockRejectedValue(new Error("模型没有返回文本"));
+    const w = await mountView();
+    await w.get("[data-action='news-distill']").trigger("click");
+    await flushPromises();
+    expect(w.text()).toContain("模型没有返回文本");
+  });
+
+  it("资讯条目（HN）也能提炼，摘要作为原料", async () => {
+    const w = await mountView();
+    await w.get("[data-source='hn']").trigger("click");
+    await flushPromises();
+    await w.get("[data-action='news-distill']").trigger("click");
+    await flushPromises();
+    const arg = distillIdea.mock.calls[0][0] as { title: string; sourceText: string };
+    expect(arg.title).toBe("story");
+    // HN 条目没有摘要时用标题兜底作为原料
+    expect(arg.sourceText).toBe("story");
   });
 });
 

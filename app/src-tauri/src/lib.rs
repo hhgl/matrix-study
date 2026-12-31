@@ -16,6 +16,7 @@ mod dub;
 mod compaction;
 mod context;
 mod history;
+mod idea;
 mod imagegen;
 mod commands;
 mod diary;
@@ -258,6 +259,13 @@ pub fn run() {
             studio::rename_studio_artifact,
             studio::export_studio_artifact,
             studio::open_studio_artifact_page,
+            idea::list_idea_cards,
+            idea::save_idea_card,
+            idea::delete_idea_card,
+            idea::list_business_problems,
+            idea::add_business_problem,
+            idea::delete_business_problem,
+            idea::distill_idea,
             memory::list_agent_memories,
             memory::save_agent_memory,
             memory::delete_agent_memory,
