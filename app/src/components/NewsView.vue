@@ -9,6 +9,7 @@ import {
   distillIdea,
   fetchRadarRss,
   importPaper,
+  listIdeaCards,
   newsDigest,
   searchGithub,
   searchHfDaily,
@@ -127,6 +128,7 @@ async function load() {
       if (request !== `${activeId.value}:${source.value}`) return;
       papers.value = feed.papers;
       if (translateOn.value) void translateListing(feed.papers);
+      void autoDistillPapers(feed.papers);
     } else {
       // GitHub/HN 的多词查询是 AND 语义，太严容易空：逐个短语（带引号）回退。
       let list: NewsItem[] = [];
@@ -222,6 +224,88 @@ const importNote = ref("");
 // —— Idea 提炼：论文 / 资讯条目一键拆卡入库（灵感库）——
 const distillingId = ref("");
 const distilledIds = ref(new Set<string>());
+
+// —— 刷新后自动提炼：新论文逐篇拆卡入库（灵感库按 problem 归类 P1–P4）——
+const AUTO_DISTILL_KEY = "news.autodistill";
+const AUTO_DISTILL_LIMIT = 8;
+const autoDistill = ref(localStorage.getItem(AUTO_DISTILL_KEY) !== "0");
+const autoBusy = ref(false);
+
+/** arXiv 链接归一成不带版本号的 id，用于和已入库卡片的 sourceUrl 比对。 */
+function arxivKey(url: string): string {
+  const match = url.match(/arxiv\.org\/abs\/([^?#]+)/i);
+  return match ? match[1].replace(/v\d+$/i, "").toLowerCase() : url.trim().toLowerCase();
+}
+
+function toggleAutoDistill() {
+  autoDistill.value = !autoDistill.value;
+  localStorage.setItem(AUTO_DISTILL_KEY, autoDistill.value ? "1" : "0");
+}
+
+/**
+ * 刷新完成后：先按库里已有卡片的 sourceUrl 标「✓ 已入库」，
+ * 再把没入库的新论文逐篇自动提炼（每轮最多 AUTO_DISTILL_LIMIT 篇，
+ * 串行避免压垮模型；单篇失败跳过不打断）。卡片由蒸馏提示词按
+ * 业务痛点分类（P1–P4），灵感库侧栏的分组即是归类结果。
+ */
+async function autoDistillPapers(feedPapers: FeedPaper[]) {
+  let existingTitles: string[] = [];
+  let seen: Set<string>;
+  try {
+    const cards = await listIdeaCards(null);
+    seen = new Set(cards.map((card) => arxivKey(card.sourceUrl)));
+    existingTitles = cards.map((card) => card.title);
+  } catch {
+    return; // 库都读不到，别谈自动提炼
+  }
+  // 无论开关与否，先把已入库的标记出来（按钮显示 ✓ 已入库）
+  for (const feedPaper of feedPapers) {
+    const id = feedPaper.version || feedPaper.arxivId;
+    if (seen.has(arxivKey(`https://arxiv.org/abs/${id}`)) || existingTitles.includes(feedPaper.title)) {
+      distilledIds.value = new Set([...distilledIds.value, id]);
+    }
+  }
+  if (!autoDistill.value || autoBusy.value || distillingId.value) return;
+  const fresh = feedPapers
+    .filter((feedPaper) => {
+      const id = feedPaper.version || feedPaper.arxivId;
+      return !distilledIds.value.has(id) && !seen.has(arxivKey(`https://arxiv.org/abs/${id}`));
+    })
+    .slice(0, AUTO_DISTILL_LIMIT);
+  if (!fresh.length) return;
+  autoBusy.value = true;
+  try {
+    const tally: Record<string, number> = {};
+    let failed = 0;
+    for (let index = 0; index < fresh.length; index++) {
+      const feedPaper = fresh[index];
+      const id = feedPaper.version || feedPaper.arxivId;
+      const url = `https://arxiv.org/abs/${id}`;
+      importNote.value = `自动提炼 ${index + 1}/${fresh.length}：${feedPaper.title.slice(0, 18)}…`;
+      try {
+        const context = distillContext("arxiv", feedPaper.comment, url, feedPaper.abstract);
+        const card = await distillIdea({
+          title: feedPaper.title,
+          sourceText: feedPaper.abstract,
+          sourceTitle: feedPaper.title,
+          url,
+          extraContext: context,
+        });
+        distilledIds.value = new Set([...distilledIds.value, id]);
+        tally[card.problem] = (tally[card.problem] || 0) + 1;
+      } catch {
+        failed += 1;
+      }
+    }
+    const summary = Object.entries(tally)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([problem, count]) => `${problem}×${count}`)
+      .join(" ");
+    importNote.value = `自动提炼完成：入库 ${fresh.length - failed} 篇${failed ? `，失败 ${failed} 篇` : ""}${summary ? `（${summary}）` : ""}`;
+  } finally {
+    autoBusy.value = false;
+  }
+}
 
 /** 从摘要文本提取 GitHub 仓库链接、组装蒸馏客观信号——见 lib/distill.ts。 */
 
@@ -388,6 +472,14 @@ function openItem(item: NewsItem) {
           data-action="news-translate"
           @click="toggleTranslate"
         >双语</button>
+        <button
+          type="button"
+          class="ghost"
+          :class="{ on: autoDistill }"
+          :title="autoDistill ? '刷新后自动提炼新论文（每轮最多 8 篇）' : '已关闭：只手动提炼'"
+          data-action="news-autodistill"
+          @click="toggleAutoDistill"
+        >{{ autoDistill ? "自动提炼·开" : "自动提炼·关" }}</button>
         <button type="button" class="ghost" data-action="news-refresh" @click="load">刷新</button>
         <button
           type="button"

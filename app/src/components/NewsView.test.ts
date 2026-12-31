@@ -12,6 +12,7 @@ const searchGithub = vi.fn();
 const searchHn = vi.fn();
 const searchHfDaily = vi.fn();
 const fetchRadarRss = vi.fn();
+const listIdeaCards = vi.fn();
 const distillIdea = vi.fn();
 
 vi.mock("../api", async (importOriginal) => {
@@ -27,6 +28,7 @@ vi.mock("../api", async (importOriginal) => {
     searchHn: (...a: unknown[]) => searchHn(...a),
     searchHfDaily: (...a: unknown[]) => searchHfDaily(...a),
     fetchRadarRss: (...a: unknown[]) => fetchRadarRss(...a),
+    listIdeaCards: (...a: unknown[]) => listIdeaCards(...a),
   };
 });
 
@@ -61,7 +63,12 @@ async function mountView() {
 
 beforeEach(() => {
   localStorage.clear();
-  distillIdea.mockResolvedValue({ id: "idea-1", title: "门控 Idea" });
+  distillIdea.mockResolvedValue({ id: "idea-1", title: "门控 Idea", problem: "P1 算法验证" });
+  // 默认两篇都「已入库」：既有用例只测手动提炼，不被自动提炼干扰
+  listIdeaCards.mockResolvedValue([
+    { id: "c1", sourceUrl: "https://arxiv.org/abs/2601.00001v1", title: "AI-RAN Beam Search" },
+    { id: "c2", sourceUrl: "https://arxiv.org/abs/2601.00002", title: "Agentic Tool Use" },
+  ]);
   vi.clearAllMocks();
   discoverPapers.mockResolvedValue({ query: "q", total: 2, papers: PAPERS });
   searchGithub.mockResolvedValue([{ kind: "github", title: "repo", url: "https://github.com/o/r", date: "2026-12-30", extra: "o/r · ★5 · Rust", summary: "repo" }]);
@@ -254,6 +261,52 @@ describe("NewsView idea distill", () => {
   it("extractGithubRepo 从摘要里挖出仓库链接", () => {
     expect(extractGithubRepo("代码见 https://github.com/org/repo 与更多。")).toBe("https://github.com/org/repo");
     expect(extractGithubRepo("没有任何链接")).toBe("");
+  });
+});
+
+describe("NewsView auto distill", () => {
+  it("刷新后自动提炼未入库的新论文并按 problem 归类", async () => {
+    listIdeaCards.mockResolvedValue([]); // 两篇都是新论文
+    const w = await mountView();
+    await flushPromises();
+    expect(distillIdea).toHaveBeenCalledTimes(2);
+    const note = w.get("[data-role='news-import-note']").text();
+    expect(note).toContain("自动提炼完成");
+    expect(note).toContain("P1 算法验证×2");
+    // 入库后按钮标记 ✓
+    expect(w.get("[data-action='news-distill']").text()).toBe("✓ 已入库");
+  });
+
+  it("已入库的论文不重复提炼，按钮直接显示已入库", async () => {
+    const w = await mountView();
+    await flushPromises();
+    expect(distillIdea).not.toHaveBeenCalled();
+    expect(w.get("[data-action='news-distill']").text()).toBe("✓ 已入库");
+  });
+
+  it("开关关闭时不自动提炼", async () => {
+    localStorage.setItem("news.autodistill", "0");
+    listIdeaCards.mockResolvedValue([]);
+    await mountView();
+    await flushPromises();
+    expect(distillIdea).not.toHaveBeenCalled();
+  });
+
+  it("每轮最多提炼 8 篇", async () => {
+    listIdeaCards.mockResolvedValue([]);
+    const many = Array.from({ length: 11 }, (_, i) => paper(`2601.0001${i}`, `论文 ${i}`));
+    discoverPapers.mockResolvedValue({ query: "q", total: 11, papers: many });
+    await mountView();
+    await flushPromises();
+    expect(distillIdea).toHaveBeenCalledTimes(8);
+  });
+
+  it("开关按钮切换并持久化", async () => {
+    const w = await mountView();
+    expect(w.get("[data-action='news-autodistill']").text()).toBe("自动提炼·开");
+    await w.get("[data-action='news-autodistill']").trigger("click");
+    expect(w.get("[data-action='news-autodistill']").text()).toBe("自动提炼·关");
+    expect(localStorage.getItem("news.autodistill")).toBe("0");
   });
 });
 
