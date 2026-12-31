@@ -183,6 +183,7 @@ pub fn run() {
             commands::mine_sentences,
             commands::list_mined_sentences,
             commands::set_mined_status,
+    commands::read_mined_sentence,
             commands::paper_card,
             commands::load_reader,
             commands::generate_reader,

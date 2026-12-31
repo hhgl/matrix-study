@@ -258,6 +258,14 @@ pub fn set_mined_status(
     state.set_mined_status(&id, &status)
 }
 
+#[tauri::command]
+pub async fn read_mined_sentence(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<crate::annotation::CloseReading, String> {
+    state.read_mined_sentence(&id).await
+}
+
 /// 16-section reading card of a paper (cached; `force` regenerates it).
 #[tauri::command]
 pub async fn paper_card(

@@ -2271,3 +2271,9 @@ export function listMinedSentences(courseId?: string): Promise<MinedSentence[]> 
 export function setMinedStatus(id: string, status: string): Promise<void> {
   return invoke<void>("set_mined_status", { id, status });
 }
+
+/** CloseReading shape shared with the selection flow (structure/words/translation/writing). */
+/** Reads one mined sentence (close reading; shares the selection cache). */
+export function readMinedSentence(id: string): Promise<CloseReading> {
+  return invoke<CloseReading>("read_mined_sentence", { id });
+}

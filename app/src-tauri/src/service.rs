@@ -991,6 +991,58 @@ impl AppState {
         store.set_mined_status(id, status)
     }
 
+    /// 精读一句挖掘出的难句。走划词精读同一条路径（缓存共享），成功后把
+    /// 该条标记为 done；句子已被删除/忽略时返回错误。
+    pub async fn read_mined_sentence(
+        &self,
+        id: &str,
+    ) -> Result<crate::annotation::CloseReading, String> {
+        let store = self.open_store()?;
+        let row = store.mined_sentence(id).map_err(|_| "记录不存在".to_string())?;
+        if row.status == "dismissed" {
+            return Err("该句已被忽略".to_string());
+        }
+        self.set_mined_status(id, "reading")?;
+        let endpoint = self.chat_endpoint()?;
+        let context = Some(row.context.as_str()).filter(|c| !c.trim().is_empty());
+        match self.close_read_text_with(&endpoint, &row.sentence, context).await {
+            Ok(reading) => {
+                self.set_mined_status(id, "done")?;
+                Ok(reading)
+            }
+            Err(err) => {
+                let _ = self.set_mined_status(id, "mined");
+                Err(err)
+            }
+        }
+    }
+
+    /// 批量精读：跳过已精读/忽略的句子，逐句调用 `read_mined_sentence`。
+    /// 每句独立容错；`on_progress` 收到 `(done, total, id)`。
+    pub async fn read_all_mined(
+        &self,
+        course_id: &str,
+        on_progress: Option<&(dyn Fn(usize, usize, &str) + Send + Sync)>,
+    ) -> Result<Vec<(String, Result<(), String>)>, String> {
+        let store = self.open_store()?;
+        let rows: Vec<crate::mine::MinedSentence> = store
+            .list_mined_sentences(course_id)?
+            .into_iter()
+            .filter(|r| r.status == "mined" || r.status == "reading")
+            .collect();
+        drop(store);
+        let total = rows.len();
+        let mut results = Vec::new();
+        for (done, row) in rows.iter().enumerate() {
+            let outcome = self.read_mined_sentence(&row.id).await;
+            if let Some(on_progress) = on_progress {
+                on_progress(done + 1, total, &row.id);
+            }
+            results.push((row.id.clone(), outcome.map(|_| ())));
+        }
+        Ok(results)
+    }
+
     /// 16-section reading card of a paper. Cached in SQLite; regenerated only
     /// with `force`.
     pub async fn paper_card(
@@ -6016,6 +6068,74 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
         assert_eq!(again[0].id, mined[0].id);
         let listed = state.list_mined_sentences(&state.course().id.clone()).unwrap();
         assert_eq!(listed.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn read_mined_sentence_marks_done_and_shares_cache() {
+        let (dir, state) = paper_state();
+        // The same mock answers both the mine call and the close-reading call:
+        // mine returns two sentences; reading returns a CloseReading JSON.
+        // The loop server always returns the last body set, so instead of one
+        // body we rely on idempotent mine (insert directly) and a fresh loop
+        // server for the reading phase.
+        let mut store = state.open_store().unwrap();
+        let drafts = vec![
+            crate::mine::MinedDraft { page: 1, sentence: "We propose a method that works well.".into(), reason: "主从句".into(), stars: 3 },
+            crate::mine::MinedDraft { page: 2, sentence: "Although the model is small, it outperforms larger baselines.".into(), reason: "让步".into(), stars: 2 },
+        ];
+        let now = 1799000000000i64;
+        let _ = store.insert_mined_sentences(&state.course().id, &drafts, now).unwrap();
+        let listed = store.list_mined_sentences(&state.course().id).unwrap();
+        drop(store);
+
+        let reading = serde_json::json!({
+            "structure": ["主干：X unlocks Y"],
+            "words": [{"w": "recursion", "pos": "n.", "meaning": "递归", "phonetic": "/rɪˈkɜːrʒn/"}],
+            "translation": "MoLT-KV 消除了同位置跨环依赖。",
+            "writing": {"technique": "主句+插入式分词", "pattern": "X eliminates Y", "rewrite": "MoE drops routing.", "tip": "描述贡献"}
+        })
+        .to_string();
+        let body = serde_json::json!({"content": [{"type": "text", "text": reading}]}).to_string();
+        let base_url = spawn_mock_json_server_loop(body).await;
+        install_mock_ccswitch(&dir, &base_url);
+
+        // One sentence reads fine and flips to done.
+        let out = state.read_mined_sentence(&listed[0].id).await.unwrap();
+        assert_eq!(out.translation, "MoLT-KV 消除了同位置跨环依赖。");
+        let mut store = state.open_store().unwrap();
+        let after = store.mined_sentence(&listed[0].id).unwrap();
+        assert_eq!(after.status, "done");
+        // The close reading is shared with the selection flow via the
+        // annotations cache: reading the same sentence again costs nothing.
+        let cache = store.cached_annotation(&crate::derivation::fingerprint(after.sentence.as_bytes())).unwrap().unwrap();
+        assert!(cache.close_reading.is_some());
+
+        // A dismissed sentence is rejected.
+        store.set_mined_status(&listed[1].id, "dismissed").unwrap();
+        drop(store);
+        let err = state.read_mined_sentence(&listed[1].id).await.unwrap_err();
+        assert!(err.contains("忽略"));
+    }
+
+    #[tokio::test]
+    async fn read_mined_sentence_failure_restores_mined_status() {
+        let (dir, state) = paper_state();
+        let mut store = state.open_store().unwrap();
+        let drafts = vec![
+            crate::mine::MinedDraft { page: 1, sentence: "We propose a method that works well.".into(), reason: "主从句".into(), stars: 3 },
+        ];
+        let _ = store.insert_mined_sentences(&state.course().id, &drafts, 1799000000000i64).unwrap();
+        let listed = store.list_mined_sentences(&state.course().id).unwrap();
+        drop(store);
+        // The mock returns garbage, so close reading fails and the row goes
+        // back to `mined` (from `reading`).
+        let body = serde_json::json!({"content": [{"type": "text", "text": "not json"}]}).to_string();
+        let base_url = spawn_mock_json_server_loop(body).await;
+        install_mock_ccswitch(&dir, &base_url);
+        let err = state.read_mined_sentence(&listed[0].id).await;
+        assert!(err.is_err());
+        let store = state.open_store().unwrap();
+        assert_eq!(store.mined_sentence(&listed[0].id).unwrap().status, "mined");
     }
 
     #[tokio::test]

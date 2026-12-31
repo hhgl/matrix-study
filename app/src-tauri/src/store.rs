@@ -3020,7 +3020,7 @@ mod tests {
     #[test]
     fn stores_lists_and_updates_highlights_per_page() {
         let dir = tempfile::tempdir().unwrap();
-        let mut store = SessionStore::open(dir.path().join("study.db")).unwrap();
+        let store = SessionStore::open(dir.path().join("study.db")).unwrap();
         assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
 
         let rect = crate::highlight::HighlightRect {

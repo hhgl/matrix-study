@@ -2,8 +2,8 @@
 // 通过论文学英语：经典难句列表。P0 提供 挖掘按钮 + 星级分组列表 +
 // 状态标记；点击句子跳原文（$emit jump）由父组件处理。
 import { computed, onMounted, ref } from "vue";
-import type { MinedSentence } from "../api";
-import { listMinedSentences, mineSentences, setMinedStatus } from "../api";
+import type { CloseReading, MinedSentence } from "../api";
+import { listMinedSentences, mineSentences, readMinedSentence, setMinedStatus } from "../api";
 
 const props = defineProps<{ courseId: string }>();
 const emit = defineEmits<{
@@ -14,6 +14,50 @@ const items = ref<MinedSentence[]>([]);
 const loading = ref(false);
 const error = ref("");
 const filter = ref<"all" | "mined" | "done" | "dismissed">("all");
+/** Sentence id -> its close reading, fetched once and kept for the session. */
+const readings = ref<Map<string, CloseReading>>(new Map());
+const openId = ref("");
+/** Which sentence is being read right now (batch progress indicator). */
+const readingId = ref("");
+
+const pendingCount = computed(() =>
+  items.value.filter((m) => m.status === "mined" || m.status === "reading").length,
+);
+
+/** Reads every pending sentence, one at a time, updating rows as they finish. */
+async function readAll() {
+  error.value = "";
+  const queue = items.value.filter((m) => m.status === "mined" || m.status === "reading");
+  for (const row of queue) {
+    readingId.value = row.id;
+    try {
+      readings.value.set(row.id, await readMinedSentence(row.id));
+      row.status = "done";
+    } catch (err) {
+      row.status = "mined";
+      error.value = `${row.sentence.slice(0, 40)}…：${String(err)}`;
+    }
+  }
+  readingId.value = "";
+}
+
+/** Opens one sentence's close reading (fetching it if not loaded yet). */
+async function toggle(id: string) {
+  if (openId.value === id) {
+    openId.value = "";
+    return;
+  }
+  openId.value = id;
+  if (!readings.value.has(id)) {
+    try {
+      readings.value.set(id, await readMinedSentence(id));
+      const row = items.value.find((m) => m.id === id);
+      if (row) row.status = "done";
+    } catch (err) {
+      error.value = String(err);
+    }
+  }
+}
 
 const shown = computed(() =>
   items.value.filter((m) => filter.value === "all" || m.status === filter.value),
@@ -86,6 +130,16 @@ onMounted(() => void refresh());
         >
           {{ items.length > 0 ? "重新挖掘" : "挖掘难句" }}
         </button>
+        <button
+          v-if="pendingCount > 0"
+          type="button"
+          class="secondary"
+          :disabled="readingId !== ''"
+          data-action="read-all-mined"
+          @click="readAll"
+        >
+          {{ readingId !== "" ? "精读中…" : `批量精读（${pendingCount}）` }}
+        </button>
       </div>
     </div>
     <p v-if="loading" class="mining-loading" data-mining-loading>
@@ -117,6 +171,19 @@ onMounted(() => void refresh());
           {{ m.reason }}
         </p>
         <div class="mining-item-actions">
+          <button
+            type="button"
+            class="link"
+            :data-action="'mining-open-' + m.id"
+            @click="toggle(m.id)"
+          >
+            {{ openId === m.id ? "收起精读" : readings.has(m.id) ? "看精读" : m.status === "done" ? "看精读" : "精读这句" }}
+          </button>
+          <span
+            v-if="readingId === m.id"
+            class="mining-status"
+            :data-mining-reading="m.id"
+          >精读中…</span>
           <span class="mining-status" data-mining-status>{{ STATUS_LABEL[m.status] || m.status }}</span>
           <button
             v-if="m.status !== 'dismissed'"
@@ -136,6 +203,29 @@ onMounted(() => void refresh());
           >
             恢复
           </button>
+        </div>
+        <div v-if="openId === m.id && readings.has(m.id)" class="mining-reading" :data-mining-reading-card="m.id">
+          <p v-if="readings.get(m.id)?.translation" class="reading-block" data-reading-translation>
+            <strong>译文</strong>
+            {{ readings.get(m.id)?.translation }}
+          </p>
+          <ol v-if="(readings.get(m.id)?.structure ?? []).length" class="reading-block" data-reading-structure>
+            <strong>结构</strong>
+            <li v-for="(step, i) in readings.get(m.id)?.structure" :key="i">{{ step }}</li>
+          </ol>
+          <p v-if="(readings.get(m.id)?.words ?? []).length" class="reading-block" data-reading-words>
+            <strong>难词</strong>
+            <span v-for="w in readings.get(m.id)?.words" :key="w.w" class="word-chip">
+              {{ w.w }} <i>{{ w.phonetic }}</i> {{ w.pos }} {{ w.meaning }}
+            </span>
+          </p>
+          <div v-if="readings.get(m.id)?.writing?.pattern" class="reading-block" data-reading-writing>
+            <strong>句型</strong>
+            <p>{{ readings.get(m.id)?.writing?.technique }}</p>
+            <p><code>{{ readings.get(m.id)?.writing?.pattern }}</code></p>
+            <p>{{ readings.get(m.id)?.writing?.rewrite }}</p>
+            <p>{{ readings.get(m.id)?.writing?.tip }}</p>
+          </div>
         </div>
       </article>
     </section>
@@ -161,4 +251,11 @@ onMounted(() => void refresh());
 .mining-item-actions { display: flex; align-items: center; gap: 10px; }
 .mining-status { font-size: 12px; color: var(--fg-dim); }
 button.link { border: none; background: none; color: var(--accent); cursor: pointer; font-size: 12px; padding: 0; }
+.mining-reading { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 8px; display: flex; flex-direction: column; gap: 8px; }
+.reading-block { margin: 0; font-size: 12px; line-height: 1.6; }
+.reading-block strong { display: block; margin-bottom: 2px; color: var(--fg-dim); }
+.reading-block ol { margin: 2px 0 0; padding-left: 18px; }
+.word-chip { display: inline-block; margin: 2px 8px 2px 0; padding: 1px 6px; border: 1px solid var(--line); border-radius: 6px; }
+.reading-block code { font-size: 12px; }
+.reading-block p { margin: 2px 0; }
 </style>
