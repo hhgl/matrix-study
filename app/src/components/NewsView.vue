@@ -579,10 +579,11 @@ function openItem(item: NewsItem) {
 .news-tab.on { background: var(--accent-soft); color: var(--fg); border-color: var(--accent); }
 .news-tab:hover { color: var(--fg); }
 .news-tools { display: flex; gap: 8px; align-items: center; }
-.news-query { display: flex; align-items: center; gap: 8px; min-height: 30px; }
+.news-query { display: flex; align-items: flex-start; gap: 8px; min-height: 30px; }
 .query-text {
-  font-size: 12px; color: var(--fg-dim); overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; flex: 1; min-width: 0;
+  font-size: 12px; color: var(--fg-dim); line-height: 1.5;
+  white-space: normal; word-break: break-all; overflow-wrap: anywhere;
+  flex: 1; min-width: 0;
 }
 .query-input { flex: 1; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--fg); font-size: 12px; }
 .news-meta { margin: 0; font-size: 12px; color: var(--fg-dim); }
@@ -600,7 +601,7 @@ button.radar-item { text-align: left; cursor: pointer; background: var(--panel);
 .news-note { margin: 0; font-size: 12px; color: var(--accent); }
 .news-error { margin: 0; font-size: 12px; color: #d33; }
 .news-loading { margin: 0; font-size: 12px; color: var(--fg-dim); }
-.news-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 10px; }
+.news-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
 .news-item {
   display: flex; gap: 12px; padding: 12px 14px; border: 1px solid var(--line);
   border-radius: 12px; background: var(--panel);
