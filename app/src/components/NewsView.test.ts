@@ -116,7 +116,7 @@ describe("NewsView", () => {
     await w.get("[data-action='news-query-apply']").trigger("click");
     await flushPromises();
     expect(discoverPapers.mock.calls[0][0]).toContain('abs:"O-RAN"');
-    expect(JSON.parse(localStorage.getItem("news.queries.v1") || "{}").comm).toContain("O-RAN");
+    expect(JSON.parse(localStorage.getItem("news.queries.v2") || "{}").comm).toContain("O-RAN");
   });
 
   it("shows the fetch error in the error slot", async () => {
@@ -134,7 +134,8 @@ describe("NewsView multi-source", () => {
     await w.get("[data-source='github']").trigger("click");
     await flushPromises();
     expect(searchGithub).toHaveBeenCalledTimes(1);
-    expect(searchGithub.mock.calls[0][0]).toContain("AI-RAN");
+    expect(searchGithub.mock.calls[0][0]).toContain('"AI-RAN"');
+    expect(searchGithub.mock.calls[0][0]).toContain("pushed:");
     expect(w.findAll("[data-role='news-items'] li")).toHaveLength(1);
     expect(w.text()).toContain("★5");
   });
@@ -145,6 +146,7 @@ describe("NewsView multi-source", () => {
     await w.get("[data-source='hn']").trigger("click");
     await flushPromises();
     expect(searchHn).toHaveBeenCalledTimes(1);
+    expect(searchHn.mock.calls[0][0]).toContain('"');
     expect(w.findAll("[data-role='news-items'] li")).toHaveLength(1);
   });
 
@@ -157,5 +159,29 @@ describe("NewsView multi-source", () => {
     await flushPromises();
     expect(discoverPapers).toHaveBeenCalledTimes(1);
     expect(w.findAll("[data-role='news-list'] li")).toHaveLength(2);
+  });
+});
+
+describe("NewsView phrase fallback", () => {
+  it("GitHub 第一个短语空结果时回退到下一个短语", async () => {
+    searchGithub.mockReset();
+    searchGithub.mockResolvedValueOnce([]); // "AI-RAN" 空
+    searchGithub.mockResolvedValueOnce([{ kind: "github", title: "ran", url: "https://github.com/o/ran", date: "2026-12-30", extra: "o/ran", summary: "" }]);
+    const w = await mountView();
+    await w.get("[data-source='github']").trigger("click");
+    await flushPromises();
+    expect(searchGithub).toHaveBeenCalledTimes(2);
+    expect(searchGithub.mock.calls[1][0]).toContain('"AI-native RAN"');
+    expect(w.findAll("[data-role='news-items'] li")).toHaveLength(1);
+  });
+
+  it("渲染风向标导航并随频道切换", async () => {
+    const w = await mountView();
+    const radar = w.find("[data-role='news-radar']");
+    expect(radar.exists()).toBe(true);
+    expect(radar.text()).toContain("AI-RAN Alliance");
+    await w.get("[data-channel='agentic']").trigger("click");
+    await flushPromises();
+    expect(w.find("[data-role='news-radar']").text()).toContain("AGNTCon");
   });
 });

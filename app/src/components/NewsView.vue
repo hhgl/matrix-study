@@ -35,26 +35,26 @@ const CHANNELS: Channel[] = [
     label: "通信 AI / AI-RAN",
     hint: "空口智能、波束空间、信道孪生、语义通信",
     query:
-      'cat:eess.SP OR cat:cs.NI AND (abs:"AI-RAN" OR abs:"AI-native RAN" OR abs:"Agentic RAN" OR abs:"beamspace" OR abs:"CSI feedback" OR abs:"channel digital twin" OR abs:"semantic communication")',
+      'cat:eess.SP OR cat:cs.NI OR cat:cs.IT AND (abs:"AI-RAN" OR abs:"AI-native RAN" OR abs:"Agentic RAN" OR abs:"beamspace" OR abs:"CSI feedback" OR abs:"channel digital twin" OR abs:"semantic communication" OR abs:"RAN intelligence" OR abs:"autonomous network")',
   },
   {
     id: "agentic",
     label: "Agentic AI",
     hint: "智能体规划、工具调用、MCP、多智能体编排",
     query:
-      'cat:cs.AI OR cat:cs.MA AND (abs:"agentic" OR abs:"multi-agent" OR abs:"tool use" OR abs:"agent-native" OR abs:"MCP")',
+      'cat:cs.AI OR cat:cs.MA AND (abs:"agentic" OR abs:"multi-agent" OR abs:"tool use" OR abs:"agent-native" OR abs:"MCP" OR abs:"root cause analysis" OR abs:"telecom")',
   },
   {
     id: "llm",
     label: "大模型架构 / 推理系统",
     hint: "KV cache、PD 分离、MoE、端边推理",
     query:
-      'cat:cs.LG OR cat:cs.DC AND (abs:"KV cache" OR abs:"PD disaggregation" OR abs:"LLM serving" OR abs:"mixture-of-experts" OR abs:"speculative decoding")',
+      'cat:cs.LG OR cat:cs.DC OR cat:cs.AR AND (abs:"KV cache" OR abs:"PD disaggregation" OR abs:"LLM serving" OR abs:"mixture-of-experts" OR abs:"speculative decoding" OR abs:"edge inference")',
   },
 ];
 
 const PAGE = 20;
-const QUERY_KEY = "news.queries.v1";
+const QUERY_KEY = "news.queries.v2";
 
 const activeId = ref<string>(localStorage.getItem("news.channel") || CHANNELS[0].id);
 const queries = ref<Record<string, string>>(readQueries());
@@ -102,11 +102,11 @@ watch(activeId, () => {
   void load();
 }, { immediate: true });
 
-/** 每个源从频道检索式里取的关键词（GitHub/HN 用短查询）。 */
-function sourceQuery(): string {
+/** 从频道检索式里提取 abs 短语（GitHub/HN 逐个短语尝试，空了才换下一个）。 */
+function sourcePhrases(): string[] {
   const raw = queries.value[activeId.value] || active.value.query;
-  const words = raw.match(/abs:"([^"]+)"/g)?.map((s) => s.replace(/abs:"|"/g, "")) ?? [];
-  return words.slice(0, 3).join(" ") || raw.replace(/cat:\S+/g, "").trim();
+  const phrases = raw.match(/abs:"([^"]+)"/g)?.map((s) => s.replace(/abs:"|"/g, "")) ?? [];
+  return phrases.length ? phrases.slice(0, 4) : [raw.replace(/cat:\S+/g, "").trim()].filter(Boolean);
 }
 
 async function load() {
@@ -122,10 +122,14 @@ async function load() {
       papers.value = feed.papers;
       if (translateOn.value) void translateListing(feed.papers);
     } else {
-      const q = sourceQuery();
-      const list = source.value === "github"
-        ? await searchGithub(`${q} pushed:>2026-06-01`, PAGE)
-        : await searchHn(q, PAGE);
+      // GitHub/HN 的多词查询是 AND 语义，太严容易空：逐个短语（带引号）回退。
+      let list: NewsItem[] = [];
+      for (const phrase of sourcePhrases()) {
+        list = source.value === "github"
+          ? await searchGithub(`"${phrase}" pushed:>2026-06-01`, PAGE)
+          : await searchHn(`"${phrase}"`, PAGE);
+        if (list.length) break;
+      }
       if (request !== `${activeId.value}:${source.value}`) return;
       items.value = list;
     }
@@ -220,6 +224,29 @@ async function importOne(paper: FeedPaper) {
     importingId.value = "";
   }
 }
+
+/** 各频道的会议与联盟风向标（静态精选，来自追踪清单）。 */
+const RADAR: Record<string, { label: string; url: string; note?: string }[]> = {
+  comm: [
+    { label: "AI-RAN Alliance", url: "https://ai-ran.org", note: "三大工作组白皮书与 AI-RAN Summit" },
+    { label: "3GPP", url: "https://www.3gpp.org", note: "Rel-19/20 AI/ML 空口增强 (SA2/RAN1/RAN3)" },
+    { label: "O-RAN Alliance", url: "https://o-ran-sc.org", note: "WG2 / nGRG，RIC 与 Agent 协同" },
+    { label: "TM Forum 自智网络", url: "https://www.tmforum.org", note: "L4/L5 自治等级与 AI-Native 标准" },
+    { label: "Ericsson Research", url: "https://www.ericsson.com/en/research", note: "AI-native RAN 演进系列" },
+    { label: "NVIDIA Aerial", url: "https://developer.nvidia.com/aerial", note: "GPU 加速 RAN 与 AI-RAN 平台" },
+  ],
+  agentic: [
+    { label: "AGNTCon + MCPCon", url: "https://agntcon.com", note: "Linux Foundation，MCP 标准；SF 04-28/29、伦敦 09-15/16" },
+    { label: "AI Engineer World's Fair", url: "https://ai.engineer", note: "2027-06-29~07-01 旧金山" },
+    { label: "Berkeley Agentic AI Summit", url: "https://rdi.berkeley.edu", note: "2027-08-20~21，前沿与安全" },
+    { label: "LangChain Interrupt", url: "https://langchain.com/interrupt", note: "2027-03-24~25，长程 Agent 实践" },
+  ],
+  llm: [
+    { label: "MLSys", url: "https://mlsys.org", note: "PD 分离 / KV cache / 调度首选" },
+    { label: "OSDI / SOSP / ASPLOS", url: "https://www.usenix.org/conference/osdi", note: "系统与硬件协同" },
+    { label: "CVPR", url: "https://www.thecvf.com", note: "多模态与世界模型（2027-06 西雅图）" },
+  ],
+};
 
 const digestOpen = ref(false);
 const digestText = ref("");
@@ -336,6 +363,16 @@ function openItem(item: NewsItem) {
       </template>
     </div>
 
+    <details v-if="RADAR[active.id]?.length" class="radar" data-role="news-radar">
+      <summary>会议 / 联盟风向标（{{ active.label }}）</summary>
+      <div class="radar-list">
+        <a v-for="r in RADAR[active.id]" :key="r.url" :href="r.url" target="_blank" rel="noopener" class="radar-item">
+          <span class="radar-name">{{ r.label }}</span>
+          <span v-if="r.note" class="radar-note">{{ r.note }}</span>
+        </a>
+      </div>
+    </details>
+
     <p v-if="importNote" class="news-note" data-role="news-import-note">{{ importNote }}</p>
     <p v-if="error" class="news-error" data-role="news-error">{{ error }}</p>
     <p v-if="loading" class="news-loading" data-role="news-loading">正在拉取 arXiv…</p>
@@ -427,6 +464,15 @@ function openItem(item: NewsItem) {
 }
 .query-input { flex: 1; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--fg); font-size: 12px; }
 .news-meta { margin: 0; font-size: 12px; color: var(--fg-dim); }
+.radar { font-size: 12px; color: var(--fg-dim); }
+.radar summary { cursor: pointer; user-select: none; }
+.radar-list { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.radar-item {
+  display: flex; flex-direction: column; gap: 1px; padding: 6px 10px;
+  border: 1px solid var(--line); border-radius: 8px; text-decoration: none;
+}
+.radar-name { color: var(--accent); font-weight: 600; }
+.radar-note { color: var(--fg-dim); font-size: 11px; }
 .news-note { margin: 0; font-size: 12px; color: var(--accent); }
 .news-error { margin: 0; font-size: 12px; color: #d33; }
 .news-loading { margin: 0; font-size: 12px; color: var(--fg-dim); }
