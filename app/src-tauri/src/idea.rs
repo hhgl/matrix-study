@@ -55,6 +55,12 @@ pub(crate) struct IdeaCard {
     /// 开源仓库链接，没有则空串。
     #[serde(default)]
     pub open_source: String,
+    /// 论文的模型结构信息（骨干/模块/数据流一句话）。
+    #[serde(default)]
+    pub model_structure: String,
+    /// 用到的数学工具及其解决的难题（如「分数阶傅里叶变换→远场稀疏波束聚焦」）。
+    #[serde(default)]
+    pub math_tools: String,
     #[serde(default)]
     pub created_at: i64,
 }
@@ -135,7 +141,9 @@ fn card_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IdeaCard> {
         heat: row.get(12)?,
         verified: row.get(13)?,
         open_source: row.get(14)?,
-        created_at: row.get(15)?,
+        model_structure: row.get(15)?,
+        math_tools: row.get(16)?,
+        created_at: row.get(17)?,
     })
 }
 
@@ -150,11 +158,13 @@ pub(crate) fn load_idea_cards(
     let sql = if code.is_some() {
         "SELECT id, title, trick, transfer, limits, problem, tech_tags, maturity, \
          source_title, source_url, affiliation, influence, heat, verified, open_source, \
+         model_structure, math_tools, \
          created_at FROM idea_cards \
          WHERE problem = ?1 ORDER BY created_at DESC, id DESC"
     } else {
         "SELECT id, title, trick, transfer, limits, problem, tech_tags, maturity, \
          source_title, source_url, affiliation, influence, heat, verified, open_source, \
+         model_structure, math_tools, \
          created_at FROM idea_cards \
          ORDER BY created_at DESC, id DESC"
     };
@@ -187,15 +197,16 @@ pub(crate) fn upsert_idea_card(conn: &Connection, card: &IdeaCard) -> Result<(),
     conn.execute(
         "INSERT INTO idea_cards(id, title, trick, transfer, limits, problem, tech_tags, \
          maturity, source_title, source_url, affiliation, influence, heat, verified, \
-         open_source, created_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
+         open_source, model_structure, math_tools, created_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
          ON CONFLICT(id) DO UPDATE SET
            title=excluded.title, trick=excluded.trick, transfer=excluded.transfer,
            limits=excluded.limits, problem=excluded.problem, tech_tags=excluded.tech_tags,
            maturity=excluded.maturity, source_title=excluded.source_title,
            source_url=excluded.source_url, affiliation=excluded.affiliation,
            influence=excluded.influence, heat=excluded.heat, verified=excluded.verified,
-           open_source=excluded.open_source",
+           open_source=excluded.open_source, model_structure=excluded.model_structure,
+           math_tools=excluded.math_tools",
         rusqlite::params![
             card.id,
             card.title,
@@ -212,6 +223,8 @@ pub(crate) fn upsert_idea_card(conn: &Connection, card: &IdeaCard) -> Result<(),
             normalize_heat(&card.heat),
             card.verified,
             card.open_source,
+            card.model_structure,
+            card.math_tools,
             card.created_at,
         ],
     )
@@ -304,7 +317,7 @@ pub(crate) fn build_distill_prompt(
     }
     prompt.push_str(
         "请从中只提炼 1~2 个最反直觉、最具启发性的核心 Idea，严格输出一个 JSON 对象：\n\
-         {\"title\":\"一句话钩子：它打破了什么常规\",\"trick\":\"核心机制：用什么巧妙的架构/公式/算法解决（可含两句话，覆盖最多两个 Idea 的共性）\",\"transfer\":\"业务迁移联想：把这个思想迁移到清单中的业务问题会产生什么新方案\",\"limits\":\"局限与前提：在什么场景会失效（算力、数据标注、信噪比等隐藏假设）\",\"problem\":\"最相关的业务问题代号（从清单中选，如 P2）\",\"techTags\":[\"3 个技术机制标签，如 动态门控、状态解耦、跨层联合优化\"],\"maturity\":\"green|yellow|red（green=工程可落地，yellow=需算法验证，red=纯理论前沿）\",\"affiliation\":\"作者单位（机构名，未知写 未知）\",\"influence\":\"行业影响力一句话（引用量、工业采用、标准跟进等；未知写 暂无公开数据）\",\"heat\":\"hot|warm|cold（hot=领域热议/大厂跟进，warm=有引用有讨论，cold=少人问津）\",\"verified\":\"验证状态：已复现 / 工业验证 / 仅论文实验\",\"openSource\":\"开源代码仓库链接，没有则空字符串\"}\n\
+         {\"title\":\"一句话钩子：它打破了什么常规\",\"trick\":\"核心机制：用什么巧妙的架构/公式/算法解决（可含两句话，覆盖最多两个 Idea 的共性）\",\"transfer\":\"业务迁移联想：把这个思想迁移到清单中的业务问题会产生什么新方案\",\"limits\":\"局限与前提：在什么场景会失效（算力、数据标注、信噪比等隐藏假设）\",\"problem\":\"最相关的业务问题代号（从清单中选，如 P2）\",\"techTags\":[\"3 个技术机制标签，如 动态门控、状态解耦、跨层联合优化\"],\"maturity\":\"green|yellow|red（green=工程可落地，yellow=需算法验证，red=纯理论前沿）\",\"affiliation\":\"作者单位（机构名，未知写 未知）\",\"influence\":\"行业影响力一句话（引用量、工业采用、标准跟进等；未知写 暂无公开数据）\",\"heat\":\"hot|warm|cold（hot=领域热议/大厂跟进，warm=有引用有讨论，cold=少人问津）\",\"verified\":\"验证状态：已复现 / 工业验证 / 仅论文实验\",\"openSource\":\"开源代码仓库链接，没有则空字符串\",\"modelStructure\":\"论文的模型结构信息一句话：骨干网络、关键模块与数据流（摘要没写就写 摘要未披露）\",\"mathTools\":\"用到的数学工具及它解决的难题，格式「数学工具→所解难题」（如 分数阶傅里叶变换→远场角度-距离联合聚焦；没有明显数学工具写 无）\"}\n\
          只输出 JSON。",
     );
     prompt
@@ -324,6 +337,8 @@ pub(crate) fn parse_idea_card(raw: &str) -> Result<IdeaCard, String> {
     card.heat = normalize_heat(&card.heat).to_string();
     card.verified = card.verified.trim().to_string();
     card.open_source = card.open_source.trim().to_string();
+    card.model_structure = card.model_structure.trim().to_string();
+    card.math_tools = card.math_tools.trim().to_string();
     if card.title.is_empty() && card.trick.is_empty() {
         return Err("模型输出的 Idea 卡片缺少标题与核心机制。".into());
     }
@@ -673,6 +688,8 @@ mod tests {
             heat: "Hot".into(),
             verified: "工业验证".into(),
             open_source: "https://github.com/foo/bar".into(),
+            model_structure: "轻量复值输入层 + 通道注意力".into(),
+            math_tools: "复数反向传播→不展开复数卷积的梯度推导".into(),
             created_at: 7,
             ..Default::default()
         };
@@ -683,17 +700,21 @@ mod tests {
         assert_eq!(stored.heat, "hot");
         assert_eq!(stored.verified, "工业验证");
         assert_eq!(stored.open_source, "https://github.com/foo/bar");
+        assert_eq!(stored.model_structure, "轻量复值输入层 + 通道注意力");
+        assert_eq!(stored.math_tools, "复数反向传播→不展开复数卷积的梯度推导");
     }
 
     #[test]
     fn parse_extracts_provenance_and_normalizes_heat() {
-        let raw = "```json\n{\"title\":\"钩子\",\"trick\":\"机制\",\"transfer\":\"联想\",\"limits\":\"局限\",\"problem\":\"P1\",\"techTags\":[\"a\",\"b\",\"c\"],\"maturity\":\"yellow\",\"affiliation\":\" 清华大学 \",\"influence\":\"引用 800\",\"heat\":\"领域热议，大厂跟进\",\"verified\":\"仅论文实验\",\"openSource\":\" https://github.com/x/y \"}\n```";
+        let raw = "```json\n{\"title\":\"钩子\",\"trick\":\"机制\",\"transfer\":\"联想\",\"limits\":\"局限\",\"problem\":\"P1\",\"techTags\":[\"a\",\"b\",\"c\"],\"maturity\":\"yellow\",\"affiliation\":\" 清华大学 \",\"influence\":\"引用 800\",\"heat\":\"领域热议，大厂跟进\",\"verified\":\"仅论文实验\",\"openSource\":\" https://github.com/x/y \",\"modelStructure\":\" 复值 CNN + 注意力 \",\"mathTools\":\" 复数域反向传播→复数卷积梯度 \"}\n```";
         let card = parse_idea_card(raw).unwrap();
         assert_eq!(card.affiliation, "清华大学");
         assert_eq!(card.influence, "引用 800");
         assert_eq!(card.heat, "hot");
         assert_eq!(card.verified, "仅论文实验");
         assert_eq!(card.open_source, "https://github.com/x/y");
+        assert_eq!(card.model_structure, "复值 CNN + 注意力");
+        assert_eq!(card.math_tools, "复数域反向传播→复数卷积梯度");
         // 缺省：旧格式输出没有这些字段 → 空 + warm 默认
         let legacy = parse_idea_card(
             "{\"title\":\"t\",\"trick\":\"m\",\"transfer\":\"\",\"limits\":\"\",\"problem\":\"\",\"techTags\":[],\"maturity\":\"red\"}",
@@ -702,6 +723,8 @@ mod tests {
         assert_eq!(legacy.affiliation, "");
         assert_eq!(legacy.heat, "warm");
         assert_eq!(legacy.open_source, "");
+        assert_eq!(legacy.model_structure, "");
+        assert_eq!(legacy.math_tools, "");
     }
 
     #[test]

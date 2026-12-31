@@ -40,6 +40,8 @@ function card(id: string, problem: string, maturity: IdeaCard["maturity"] = "gre
     heat: "hot",
     verified: "工业验证",
     openSource: "https://github.com/foo/bar",
+    modelStructure: "复值 CNN 输入层 + 通道注意力 + 残差门控",
+    mathTools: "复数域反向传播→不展开复数卷积的梯度推导",
     createdAt: 1767000000000,
   };
 }
@@ -78,7 +80,10 @@ describe("IdeaView", () => {
     expect(prov.text()).toContain("🔥 高热");
     expect(prov.text()).toContain("工业验证");
     expect(prov.get(".prov-item.repo").attributes("href")).toBe("https://github.com/foo/bar");
-    expect(w.get('[data-idea-id="idea-1"] .card-line').text()).toContain("引用 1200+");
+    expect(w.get('[data-idea-id="idea-1"] [data-role="card-influence"]').text()).toContain("引用 1200+");
+    // 模型结构 + 数学工具两行
+    expect(w.get('[data-idea-id="idea-1"] [data-role="card-model"]').text()).toContain("通道注意力");
+    expect(w.get('[data-idea-id="idea-1"] [data-role="card-math"]').text()).toContain("复数域反向传播");
     // 业务问题 chips：全部 + P1 + P2
     expect(w.findAll("[data-problem]").map((chip) => chip.attributes("data-problem")))
       .toEqual(["", "P1", "P2"]);

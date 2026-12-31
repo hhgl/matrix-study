@@ -182,7 +182,9 @@ onMounted(load);
           <span v-if="card.verified" class="prov-item" :title="`验证状态：${card.verified}`">✅ {{ card.verified }}</span>
           <a v-if="card.openSource" class="prov-item repo" :href="card.openSource" target="_blank" rel="noopener">代码</a>
         </div>
-        <p v-if="card.influence" class="card-line"><span class="card-label">影响</span>{{ card.influence }}</p>
+        <p v-if="card.modelStructure" class="card-line" data-role="card-model"><span class="card-label">结构</span>{{ card.modelStructure }}</p>
+        <p v-if="card.mathTools" class="card-line" data-role="card-math"><span class="card-label">数学</span>{{ card.mathTools }}</p>
+        <p v-if="card.influence" class="card-line" data-role="card-influence"><span class="card-label">影响</span>{{ card.influence }}</p>
         <p v-if="card.limits" class="card-line"><span class="card-label">局限</span>{{ card.limits }}</p>
         <p v-if="card.transfer" class="card-line"><span class="card-label">迁移</span>{{ card.transfer }}</p>
         <div class="card-foot">

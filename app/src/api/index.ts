@@ -2334,6 +2334,10 @@ export interface IdeaCard {
   verified: string;
   /** 开源仓库链接，没有则空串。 */
   openSource: string;
+  /** 论文的模型结构信息（骨干/模块/数据流一句话）。 */
+  modelStructure: string;
+  /** 用到的数学工具及其解决的难题（「工具→难题」）。 */
+  mathTools: string;
   createdAt: number;
 }
 

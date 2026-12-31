@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 33;
+pub const SCHEMA_VERSION: i64 = 34;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -725,6 +725,36 @@ impl SessionStore {
             } else {
                 let sql = format!(
                     "BEGIN IMMEDIATE;\n {}\n PRAGMA user_version = 33;\n COMMIT;",
+                    missing
+                        .iter()
+                        .map(|d| format!("ALTER TABLE idea_cards ADD COLUMN {d};"))
+                        .collect::<Vec<_>>()
+                        .join("\n ")
+                );
+                conn.execute_batch(&sql).map_err(e)?;
+            }
+        }
+        if version < 34 {
+            // Idea 卡片补论文结构两字段（用户 m54913）：模型结构信息、
+            // 数学工具及其解决的难题。同样幂等：逐列检查后条件 ALTER。
+            let mut stmt = conn.prepare("PRAGMA table_info(idea_cards)").map_err(e)?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1)).map_err(e)?;
+            let have: Vec<String> = rows.filter_map(|r| r.ok()).collect();
+            drop(stmt);
+            let wanted = [
+                ("model_structure", "model_structure TEXT NOT NULL DEFAULT ''"),
+                ("math_tools", "math_tools TEXT NOT NULL DEFAULT ''"),
+            ];
+            let missing: Vec<&str> = wanted
+                .iter()
+                .filter(|(name, _)| !have.iter().any(|c| c == name))
+                .map(|(_, decl)| *decl)
+                .collect();
+            if missing.is_empty() {
+                conn.execute_batch("PRAGMA user_version = 34;").map_err(e)?;
+            } else {
+                let sql = format!(
+                    "BEGIN IMMEDIATE;\n {}\n PRAGMA user_version = 34;\n COMMIT;",
                     missing
                         .iter()
                         .map(|d| format!("ALTER TABLE idea_cards ADD COLUMN {d};"))
