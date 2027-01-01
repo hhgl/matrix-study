@@ -85,7 +85,7 @@ describe("NewsView", () => {
     const w = await mountView();
     const tabs = w.findAll("[data-channel]").map((t) => t.text());
     expect(tabs).toEqual(["通信 AI / AI-RAN", "Agentic AI", "大模型架构 / 推理系统", "无线电地图", "通信世界模型"]);
-    expect(discoverPapers).toHaveBeenCalledTimes(1);
+    expect(discoverPapers).toHaveBeenCalledTimes(2); // 列表拉取 + 近30天窗口池各一次
     expect(w.findAll("[data-role='news-list'] li")).toHaveLength(2);
     expect(w.find("[data-role='news-error']").exists()).toBe(false);
   });
@@ -95,7 +95,7 @@ describe("NewsView", () => {
     discoverPapers.mockClear();
     await w.get("[data-channel='agentic']").trigger("click");
     await flushPromises();
-    expect(discoverPapers).toHaveBeenCalledTimes(1);
+    expect(discoverPapers).toHaveBeenCalledTimes(2); // 列表拉取 + 近30天窗口池各一次
     expect(discoverPapers.mock.calls[0][0]).toContain("agentic");
     // 新频道：无线电地图 / 通信世界模型各自带检索式
     discoverPapers.mockClear();
@@ -183,7 +183,7 @@ describe("NewsView multi-source", () => {
     discoverPapers.mockClear();
     await w.get("[data-source='arxiv']").trigger("click");
     await flushPromises();
-    expect(discoverPapers).toHaveBeenCalledTimes(1);
+    expect(discoverPapers).toHaveBeenCalledTimes(2); // 列表拉取 + 近30天窗口池各一次
     expect(w.findAll("[data-role='news-list'] li")).toHaveLength(2);
   });
 });
@@ -301,13 +301,24 @@ describe("NewsView auto distill", () => {
     expect(distillIdea).not.toHaveBeenCalled();
   });
 
-  it("每轮最多提炼 8 篇", async () => {
+  it("提炼最近一个月内所有未入库论文（不再限 8 篇）", async () => {
     listIdeaCards.mockResolvedValue([]);
     const many = Array.from({ length: 11 }, (_, i) => paper(`2601.0001${i}`, `论文 ${i}`));
     discoverPapers.mockResolvedValue({ query: "q", total: 11, papers: many });
     await mountView();
     await flushPromises();
-    expect(distillIdea).toHaveBeenCalledTimes(8);
+    expect(distillIdea).toHaveBeenCalledTimes(11);
+  });
+
+  it("窗口外（一个月以前）的论文不提炼", async () => {
+    listIdeaCards.mockResolvedValue([]);
+    const oldPaper = paper("2506.00009", "旧论文");
+    oldPaper.published = "2025-06-01";
+    discoverPapers.mockResolvedValue({ query: "q", total: 2, papers: [paper("2601.00009", "新论文"), oldPaper] });
+    await mountView();
+    await flushPromises();
+    expect(distillIdea).toHaveBeenCalledTimes(1);
+    expect((distillIdea.mock.calls[0][0] as { title: string }).title).toBe("新论文");
   });
 
   it("开关按钮切换并持久化", async () => {

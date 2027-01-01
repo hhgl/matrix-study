@@ -143,7 +143,7 @@ async function load() {
       // arXiv API 自带排序，但多关键词检索可能交叉返回；统一按提交日期倒序，最新在前。
       papers.value = [...feed.papers].sort((a, b) => (b.published || "").localeCompare(a.published || ""));
       if (translateOn.value) void translateListing(papers.value);
-      void autoDistillPapers(papers.value);
+      enqueueAutoDistill(papers.value);
     } else {
       // GitHub/HN 的多词查询是 AND 语义，太严容易空：逐个短语（带引号）回退。
       let list: NewsItem[] = [];
@@ -240,11 +240,18 @@ const importNote = ref("");
 const distillingId = ref("");
 const distilledIds = ref(new Set<string>());
 
-// —— 刷新后自动提炼：新论文逐篇拆卡入库（灵感库按 problem 归类 P1–P4）——
+// —— 刷新后自动提炼：把最近一个月未入库的论文逐篇拆卡入库（灵感库按 problem 归类 P1–P4）——
 const AUTO_DISTILL_KEY = "news.autodistill";
-const AUTO_DISTILL_LIMIT = 8;
+/** 回看窗口：自动提炼最近一个月（用户 m55276）。 */
+const AUTO_DISTILL_WINDOW_DAYS = 30;
+/** 窗口池抓取上限：按日期倒序取前 100 篇再过滤。 */
+const AUTO_DISTILL_FETCH = 100;
+/** 单轮安全上限，防检索式意外过宽时失控。 */
+const AUTO_DISTILL_LIMIT = 100;
 const autoDistill = ref(localStorage.getItem(AUTO_DISTILL_KEY) !== "0");
 const autoBusy = ref(false);
+/** 自动提炼任务串行队列：切换频道时旧任务在下一步中断，新频道排队执行。 */
+let autoQueue: Promise<void> = Promise.resolve();
 
 /** arXiv 链接归一成不带版本号的 id，用于和已入库卡片的 sourceUrl 比对。 */
 function arxivKey(url: string): string {
@@ -259,10 +266,14 @@ function toggleAutoDistill() {
 
 /**
  * 刷新完成后：先按库里已有卡片的 sourceUrl 标「✓ 已入库」，
- * 再把没入库的新论文逐篇自动提炼（每轮最多 AUTO_DISTILL_LIMIT 篇，
- * 串行避免压垮模型；单篇失败跳过不打断）。卡片由蒸馏提示词按
- * 业务痛点分类（P1–P4），灵感库侧栏的分组即是归类结果。
+ * 再把最近 AUTO_DISTILL_WINDOW_DAYS 天内没入库的新论文逐篇自动提炼
+ * （按日期倒序、串行避免压垮模型；单篇失败跳过不打断；用户切走频道即停）。
+ * 卡片由蒸馏提示词按业务痛点分类（P1–P4），灵感库侧栏的分组即是归类结果。
  */
+function enqueueAutoDistill(feedPapers: FeedPaper[]) {
+  autoQueue = autoQueue.then(() => autoDistillPapers(feedPapers)).catch(() => {});
+}
+
 async function autoDistillPapers(feedPapers: FeedPaper[]) {
   let existingTitles: string[] = [];
   let seen: Set<string>;
@@ -280,11 +291,25 @@ async function autoDistillPapers(feedPapers: FeedPaper[]) {
       distilledIds.value = new Set([...distilledIds.value, id]);
     }
   }
-  if (!autoDistill.value || autoBusy.value || distillingId.value) return;
-  const fresh = feedPapers
+  if (!autoDistill.value || distillingId.value) return;
+  // 窗口池：光靠当前列表（20 条）覆盖不了一个月，单独按同一检索式多拉一批。
+  const cutoff = new Date(Date.now() - AUTO_DISTILL_WINDOW_DAYS * 86400000).toISOString().slice(0, 10);
+  let pool = feedPapers;
+  try {
+    const feed = await discoverPapers(queries.value[activeId.value] || active.value.query, "", AUTO_DISTILL_FETCH);
+    pool = [...feed.papers].sort((a, b) => (b.published || "").localeCompare(a.published || ""));
+  } catch {
+    // 拉窗口池失败就退回当前列表，聊胜于无
+  }
+  const runChannel = activeId.value;
+  const fresh = pool
     .filter((feedPaper) => {
       const id = feedPaper.version || feedPaper.arxivId;
-      return !distilledIds.value.has(id) && !seen.has(arxivKey(`https://arxiv.org/abs/${id}`));
+      return (
+        feedPaper.published >= cutoff &&
+        !distilledIds.value.has(id) &&
+        !seen.has(arxivKey(`https://arxiv.org/abs/${id}`))
+      );
     })
     .slice(0, AUTO_DISTILL_LIMIT);
   if (!fresh.length) return;
@@ -293,10 +318,12 @@ async function autoDistillPapers(feedPapers: FeedPaper[]) {
     const tally: Record<string, number> = {};
     let failed = 0;
     for (let index = 0; index < fresh.length; index++) {
+      // 用户切到别的频道：本轮立即让位（新频道的任务已在队列里）
+      if (activeId.value !== runChannel) return;
       const feedPaper = fresh[index];
       const id = feedPaper.version || feedPaper.arxivId;
       const url = `https://arxiv.org/abs/${id}`;
-      importNote.value = `自动提炼 ${index + 1}/${fresh.length}：${feedPaper.title.slice(0, 18)}…`;
+      importNote.value = `自动提炼 ${index + 1}/${fresh.length}（近${AUTO_DISTILL_WINDOW_DAYS}天）：${feedPaper.title.slice(0, 18)}…`;
       try {
         const context = distillContext("arxiv", feedPaper.comment, url, feedPaper.abstract);
         const card = await distillIdea({
@@ -317,7 +344,7 @@ async function autoDistillPapers(feedPapers: FeedPaper[]) {
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([problem, count]) => `${problem}×${count}`)
       .join(" ");
-    importNote.value = `自动提炼完成：入库 ${fresh.length - failed} 篇${failed ? `，失败 ${failed} 篇` : ""}${summary ? `（${summary}）` : ""}`;
+    importNote.value = `自动提炼完成（近${AUTO_DISTILL_WINDOW_DAYS}天）：入库 ${fresh.length - failed} 篇${failed ? `，失败 ${failed} 篇` : ""}${summary ? `（${summary}）` : ""}`;
   } finally {
     autoBusy.value = false;
   }
