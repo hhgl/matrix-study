@@ -81,10 +81,10 @@ beforeEach(() => {
 });
 
 describe("NewsView", () => {
-  it("renders the three preset channels and loads the first one", async () => {
+  it("renders the five preset channels and loads the first one", async () => {
     const w = await mountView();
     const tabs = w.findAll("[data-channel]").map((t) => t.text());
-    expect(tabs).toEqual(["通信 AI / AI-RAN", "Agentic AI", "大模型架构 / 推理系统"]);
+    expect(tabs).toEqual(["通信 AI / AI-RAN", "Agentic AI", "大模型架构 / 推理系统", "无线电地图", "通信世界模型"]);
     expect(discoverPapers).toHaveBeenCalledTimes(1);
     expect(w.findAll("[data-role='news-list'] li")).toHaveLength(2);
     expect(w.find("[data-role='news-error']").exists()).toBe(false);
@@ -97,6 +97,15 @@ describe("NewsView", () => {
     await flushPromises();
     expect(discoverPapers).toHaveBeenCalledTimes(1);
     expect(discoverPapers.mock.calls[0][0]).toContain("agentic");
+    // 新频道：无线电地图 / 通信世界模型各自带检索式
+    discoverPapers.mockClear();
+    await w.get("[data-channel='radiomap']").trigger("click");
+    await flushPromises();
+    expect(discoverPapers.mock.calls[0][0]).toContain("channel knowledge map");
+    discoverPapers.mockClear();
+    await w.get("[data-channel='worldmodel']").trigger("click");
+    await flushPromises();
+    expect(discoverPapers.mock.calls[0][0]).toContain("channel foundation model");
   });
 
   it("translates listing when 双语 stays on", async () => {

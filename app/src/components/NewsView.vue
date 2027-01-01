@@ -56,6 +56,20 @@ const CHANNELS: Channel[] = [
     query:
       'cat:cs.LG OR cat:cs.DC OR cat:cs.AR AND (abs:"KV cache" OR abs:"PD disaggregation" OR abs:"LLM serving" OR abs:"mixture-of-experts" OR abs:"speculative decoding" OR abs:"edge inference")',
   },
+  {
+    id: "radiomap",
+    label: "无线电地图",
+    hint: "信道知识地图、无线环境重建、环境感知通信",
+    query:
+      'cat:eess.SP OR cat:cs.NI OR cat:cs.IT AND (abs:"radio map" OR abs:"channel knowledge map" OR abs:"radio imaging" OR abs:"environment-aware" OR abs:"site-specific" OR abs:"sensing-assisted" OR abs:"ray tracing" OR abs:"channel prediction")',
+  },
+  {
+    id: "worldmodel",
+    label: "通信世界模型",
+    hint: "信道生成模型、神经信道仿真、信道基础模型",
+    query:
+      'cat:eess.SP OR cat:cs.NI OR cat:cs.LG AND (abs:"world model" OR abs:"channel foundation model" OR abs:"generative channel" OR abs:"channel generation" OR abs:"neural channel" OR abs:"wireless world model" OR abs:"channel simulator" OR abs:"diffusion channel")',
+  },
 ];
 
 const PAGE = 20;
@@ -375,6 +389,18 @@ const RADAR: Record<string, { label: string; url: string; note?: string; rss?: {
     { label: "MLSys", url: "https://mlsys.org", note: "PD 分离 / KV cache / 调度首选" },
     { label: "OSDI / SOSP / ASPLOS", url: "https://www.usenix.org/conference/osdi", note: "系统与硬件协同" },
     { label: "CVPR", url: "https://www.thecvf.com", note: "多模态与世界模型（2027-06 西雅图）" },
+  ],
+  radiomap: [
+    { label: "DeepMIMO", url: "https://deepmimo.net", note: "标准信道/射线数据集，CKM 与波束空间研究基座" },
+    { label: "NVIDIA Sionna", url: "https://developer.nvidia.com/sionna", note: "可微射线追踪 (Sionna RT)，环境重建首选工具" },
+    { label: "IEEE ComSoc", url: "https://www.comsoc.org", note: "通信学会期刊与白皮书动态" },
+    { label: "ITU-R", url: "https://www.itu.int/en/ITU-R", note: "频谱与传播建议书（P 系列传播模型）" },
+  ],
+  worldmodel: [
+    { label: "NVIDIA Sionna", url: "https://developer.nvidia.com/sionna", note: "神经信道仿真 / 可微射线追踪" },
+    { label: "DeepMIMO", url: "https://deepmimo.net", note: "生成式信道数据集与场景库" },
+    { label: "IEEE TWC / TCOM", url: "https://www.comsoc.org/publications/journals", note: "信道建模与生成模型主刊" },
+    { label: "ITU IMT-2030 (6G)", url: "https://www.itu.int/en/ITU-R/studygroups/r5/Pages/IMT-2030.aspx", note: "6G 愿景与信道数字孪生议题" },
   ],
 };
 
