@@ -23,7 +23,7 @@ vi.mock("../api", async (importOriginal) => {
   };
 });
 
-function card(id: string, problem: string, maturity: IdeaCard["maturity"] = "green"): IdeaCard {
+function card(id: string, problem: string, maturity: IdeaCard["maturity"] = "green", topic = "通信 AI / AI-RAN"): IdeaCard {
   return {
     id,
     title: `卡片 ${id}`,
@@ -42,6 +42,7 @@ function card(id: string, problem: string, maturity: IdeaCard["maturity"] = "gre
     openSource: "https://github.com/foo/bar",
     modelStructure: "复值 CNN 输入层 + 通道注意力 + 残差门控",
     mathTools: "复数域反向传播→不展开复数卷积的梯度推导",
+    topic,
     createdAt: 1767000000000,
   };
 }
@@ -59,7 +60,14 @@ async function mountView() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  listIdeaCards.mockResolvedValue([card("idea-1", "P2"), card("idea-2", "P1", "yellow")]);
+  // 清掉上个用例记住的分类筛选（localStorage 持久化）
+  localStorage.removeItem("idea.topic");
+  listIdeaCards.mockResolvedValue([
+    card("idea-1", "P2"),
+    card("idea-2", "P1", "yellow"),
+    card("idea-3", "P1", "green", "无线电地图"),
+    card("idea-4", "P2", "yellow", ""),
+  ]);
   listBusinessProblems.mockResolvedValue(PROBLEMS);
   addBusinessProblem.mockResolvedValue("P5");
   deleteBusinessProblem.mockResolvedValue(true);
@@ -70,7 +78,7 @@ describe("IdeaView", () => {
   it("loads cards and problems, lists every card with maturity and problem badge", async () => {
     const w = await mountView();
     expect(listIdeaCards).toHaveBeenCalledWith(null);
-    expect(w.findAll('[data-role="idea-cards"] .idea-card')).toHaveLength(2);
+    expect(w.findAll('[data-role="idea-cards"] .idea-card')).toHaveLength(4);
     expect(w.get('[data-idea-id="idea-1"] .card-title').text()).toContain("卡片 idea-1");
     expect(w.get('[data-idea-id="idea-1"] .card-problem').text()).toBe("P2");
     expect(w.get('[data-idea-id="idea-1"] .card-dot').classes()).toContain("green");
@@ -89,12 +97,36 @@ describe("IdeaView", () => {
       .toEqual(["", "P1", "P2"]);
   });
 
+  it("filters cards by source topic chips", async () => {
+    const w = await mountView();
+    // 分类行只出现卡片里实际有过的分类（去空、去重、保序）
+    expect(w.findAll("[data-role='idea-topics'] [data-topic]").map((chip) => chip.attributes("data-topic")))
+      .toEqual(["", "通信 AI / AI-RAN", "无线电地图"]);
+    // 卡片头部显示 topic 标签
+    expect(w.get('[data-idea-id="idea-3"] .card-topic').text()).toBe("无线电地图");
+    // 点分类过滤
+    await w.get("[data-topic='无线电地图']").trigger("click");
+    const shown = w.findAll('[data-role="idea-cards"] .idea-card');
+    expect(shown).toHaveLength(1);
+    expect(shown[0].attributes("data-idea-id")).toBe("idea-3");
+    // 与业务问题双过滤叠加：P1 ∩ 无线电地图 = idea-3 一张
+    await w.get('[data-problem="P1"]').trigger("click");
+    const both = w.findAll('[data-role="idea-cards"] .idea-card');
+    expect(both).toHaveLength(1);
+    expect(both[0].attributes("data-idea-id")).toBe("idea-3");
+    // 回到全部分类（业务问题 P1 仍生效 → idea-2、idea-3）
+    await w.get('[data-topic=""]').trigger("click");
+    expect(w.findAll('[data-role="idea-cards"] .idea-card')).toHaveLength(2);
+    // 本地过滤，不重新请求
+    expect(listIdeaCards).toHaveBeenCalledTimes(1);
+  });
+
   it("filters cards by the picked business problem", async () => {
     const w = await mountView();
     await w.get('[data-problem="P1"]').trigger("click");
     const shown = w.findAll('[data-role="idea-cards"] .idea-card');
-    expect(shown).toHaveLength(1);
-    expect(shown[0].attributes("data-idea-id")).toBe("idea-2");
+    expect(shown).toHaveLength(2);
+    expect(shown.map((c) => c.attributes("data-idea-id"))).toEqual(["idea-2", "idea-3"]);
     // 本地过滤，不重新请求
     expect(listIdeaCards).toHaveBeenCalledTimes(1);
   });
@@ -104,7 +136,7 @@ describe("IdeaView", () => {
     await w.get('[data-action="idea-delete-idea-1"]').trigger("click");
     await flushPromises();
     expect(deleteIdeaCard).toHaveBeenCalledWith("idea-1");
-    expect(w.findAll('[data-role="idea-cards"] .idea-card')).toHaveLength(1);
+    expect(w.findAll('[data-role="idea-cards"] .idea-card')).toHaveLength(3);
   });
 
   it("shows the empty-state hint when nothing is stored yet", async () => {
@@ -133,6 +165,6 @@ describe("IdeaView", () => {
     await flushPromises();
     expect(deleteBusinessProblem).toHaveBeenCalledWith("P1");
     // 当前筛选被清空
-    expect(w.findAll('[data-role="idea-cards"] .idea-card')).toHaveLength(2);
+    expect(w.findAll('[data-role="idea-cards"] .idea-card')).toHaveLength(4);
   });
 });

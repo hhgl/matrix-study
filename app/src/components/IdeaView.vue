@@ -2,7 +2,7 @@
 // 灵感库（Idea 库）：原子化 Idea 卡片 × 业务痛点清单。
 // 卡片来自资讯页的「✦ 提炼」（模型按固定模板萃取，落库 SQLite）；
 // 本页按业务问题筛选碰撞，支持痛点清单管理（新增 / 删除）。
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import {
   addBusinessProblem,
   deleteBusinessProblem,
@@ -20,6 +20,9 @@ const emit = defineEmits<{
 const cards = ref<IdeaCard[]>([]);
 const problems = ref<BusinessProblem[]>([]);
 const problemFilter = ref<string>("");
+/** 来源分类过滤（空=全部）。记忆用户上次的选择。 */
+const topicFilter = ref<string>(localStorage.getItem("idea.topic") || "");
+watch(topicFilter, (t) => localStorage.setItem("idea.topic", t));
 const loading = ref(false);
 const error = ref("");
 const managing = ref(false);
@@ -40,10 +43,22 @@ const HEAT_LABEL: Record<string, string> = {
 };
 
 const filtered = computed(() =>
-  problemFilter.value
-    ? cards.value.filter((card) => card.problem === problemFilter.value)
-    : cards.value,
+  cards.value.filter(
+    (card) =>
+      (!problemFilter.value || card.problem === problemFilter.value) &&
+      (!topicFilter.value || card.topic === topicFilter.value),
+  ),
 );
+
+/** 卡片里出现过的来源分类（保持出现顺序，去空）。 */
+const topics = computed(() => {
+  const seen: string[] = [];
+  for (const card of cards.value) {
+    const topic = card.topic?.trim();
+    if (topic && !seen.includes(topic)) seen.push(topic);
+  }
+  return seen;
+});
 
 function nameOf(code: string): string {
   return problems.value.find((problem) => problem.code === code)?.name ?? code;
@@ -153,6 +168,26 @@ onMounted(load);
       </form>
     </div>
 
+    <div v-if="topics.length" class="problem-row topic-row" data-role="idea-topics">
+      <button
+        type="button"
+        class="chip"
+        :class="{ on: topicFilter === '' }"
+        data-topic=""
+        @click="topicFilter = ''"
+      >全部分类</button>
+      <button
+        v-for="topic in topics"
+        :key="topic"
+        type="button"
+        class="chip"
+        :class="{ on: topicFilter === topic }"
+        :data-topic="topic"
+        :title="topic"
+        @click="topicFilter = topic"
+      >{{ topic }}</button>
+    </div>
+
     <p class="maturity-legend">🟢 工程可落地 · 🟡 需算法验证 · 🔴 纯理论前沿</p>
     <p v-if="error" class="ideas-error" data-role="idea-error">{{ error }}</p>
     <p v-else-if="loading" class="ideas-loading">加载中…</p>
@@ -167,6 +202,7 @@ onMounted(load);
           <span class="card-dot" :class="card.maturity" :title="MATURITY_LABEL[card.maturity] ?? card.maturity" />
           <span class="card-title">{{ card.title }}</span>
           <span v-if="card.problem" class="card-problem" :title="nameOf(card.problem)">{{ card.problem }}</span>
+          <span v-if="card.topic" class="card-topic">{{ card.topic }}</span>
           <button
             type="button"
             class="ghost card-del"
@@ -218,6 +254,8 @@ onMounted(load);
   background: var(--accent); color: var(--on-accent); cursor: pointer; font-size: 12.5px;
 }
 .problem-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.topic-row { margin-top: 8px; }
+.topic-row .chip { opacity: 0.9; }
 .chip-wrap { display: inline-flex; align-items: center; gap: 2px; }
 .chip {
   padding: 4px 12px; border: 1px solid var(--line); border-radius: 999px;
@@ -256,6 +294,10 @@ onMounted(load);
 .card-problem {
   flex: none; font-size: 11px; padding: 1px 8px; border-radius: 999px;
   background: var(--accent-soft); color: var(--accent); cursor: help;
+}
+.card-topic {
+  flex: none; font-size: 11px; padding: 1px 8px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--fg-dim); opacity: 0.9;
 }
 .card-del { flex: none; }
 .card-trick { margin: 0; font-size: 13px; line-height: 1.6; color: var(--fg); }

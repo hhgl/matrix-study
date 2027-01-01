@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 34;
+pub const SCHEMA_VERSION: i64 = 35;
 
 /// A conversation row (the message list lives in `messages`).
 #[derive(Debug, Clone, PartialEq)]
@@ -762,6 +762,23 @@ impl SessionStore {
                         .join("\n ")
                 );
                 conn.execute_batch(&sql).map_err(e)?;
+            }
+        }
+        if version < 35 {
+            // Idea 卡片补 topic（用户 m55044）：蒸馏时记录来源频道（无线电地图 /
+            // 通信世界模型…），灵感库按此二次分类。幂等 ALTER。
+            let mut stmt = conn.prepare("PRAGMA table_info(idea_cards)").map_err(e)?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1)).map_err(e)?;
+            let have: Vec<String> = rows.filter_map(|r| r.ok()).collect();
+            drop(stmt);
+            let missing_topic = !have.iter().any(|c| c == "topic");
+            if missing_topic {
+                conn.execute_batch(
+                    "BEGIN IMMEDIATE;\n ALTER TABLE idea_cards ADD COLUMN topic TEXT NOT NULL DEFAULT '';\n PRAGMA user_version = 35;\n COMMIT;",
+                )
+                .map_err(e)?;
+            } else {
+                conn.execute_batch("PRAGMA user_version = 35;").map_err(e)?;
             }
         }
         Ok(Self { conn })

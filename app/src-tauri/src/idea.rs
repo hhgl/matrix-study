@@ -61,6 +61,9 @@ pub(crate) struct IdeaCard {
     /// 用到的数学工具及其解决的难题（如「分数阶傅里叶变换→远场稀疏波束聚焦」）。
     #[serde(default)]
     pub math_tools: String,
+    /// 来源分类（资讯频道标签，如 无线电地图；空=未分类）。
+    #[serde(default)]
+    pub topic: String,
     #[serde(default)]
     pub created_at: i64,
 }
@@ -143,7 +146,8 @@ fn card_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IdeaCard> {
         open_source: row.get(14)?,
         model_structure: row.get(15)?,
         math_tools: row.get(16)?,
-        created_at: row.get(17)?,
+        topic: row.get(17)?,
+        created_at: row.get(18)?,
     })
 }
 
@@ -158,13 +162,13 @@ pub(crate) fn load_idea_cards(
     let sql = if code.is_some() {
         "SELECT id, title, trick, transfer, limits, problem, tech_tags, maturity, \
          source_title, source_url, affiliation, influence, heat, verified, open_source, \
-         model_structure, math_tools, \
+         model_structure, math_tools, topic, \
          created_at FROM idea_cards \
          WHERE problem = ?1 ORDER BY created_at DESC, id DESC"
     } else {
         "SELECT id, title, trick, transfer, limits, problem, tech_tags, maturity, \
          source_title, source_url, affiliation, influence, heat, verified, open_source, \
-         model_structure, math_tools, \
+         model_structure, math_tools, topic, \
          created_at FROM idea_cards \
          ORDER BY created_at DESC, id DESC"
     };
@@ -197,8 +201,8 @@ pub(crate) fn upsert_idea_card(conn: &Connection, card: &IdeaCard) -> Result<(),
     conn.execute(
         "INSERT INTO idea_cards(id, title, trick, transfer, limits, problem, tech_tags, \
          maturity, source_title, source_url, affiliation, influence, heat, verified, \
-         open_source, model_structure, math_tools, created_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
+         open_source, model_structure, math_tools, topic, created_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
          ON CONFLICT(id) DO UPDATE SET
            title=excluded.title, trick=excluded.trick, transfer=excluded.transfer,
            limits=excluded.limits, problem=excluded.problem, tech_tags=excluded.tech_tags,
@@ -206,7 +210,7 @@ pub(crate) fn upsert_idea_card(conn: &Connection, card: &IdeaCard) -> Result<(),
            source_url=excluded.source_url, affiliation=excluded.affiliation,
            influence=excluded.influence, heat=excluded.heat, verified=excluded.verified,
            open_source=excluded.open_source, model_structure=excluded.model_structure,
-           math_tools=excluded.math_tools",
+           math_tools=excluded.math_tools, topic=excluded.topic",
         rusqlite::params![
             card.id,
             card.title,
@@ -225,6 +229,7 @@ pub(crate) fn upsert_idea_card(conn: &Connection, card: &IdeaCard) -> Result<(),
             card.open_source,
             card.model_structure,
             card.math_tools,
+            card.topic,
             card.created_at,
         ],
     )
@@ -339,6 +344,7 @@ pub(crate) fn parse_idea_card(raw: &str) -> Result<IdeaCard, String> {
     card.open_source = card.open_source.trim().to_string();
     card.model_structure = card.model_structure.trim().to_string();
     card.math_tools = card.math_tools.trim().to_string();
+    card.topic = card.topic.trim().to_string();
     if card.title.is_empty() && card.trick.is_empty() {
         return Err("模型输出的 Idea 卡片缺少标题与核心机制。".into());
     }
@@ -409,6 +415,7 @@ pub(crate) async fn distill(
         input.source_title.trim().to_string()
     };
     card.source_url = input.url.trim().to_string();
+    card.topic = input.topic.trim().to_string();
     let store = state.open_store()?;
     upsert_idea_card(store.conn(), &card)?;
     Ok(card)
@@ -429,6 +436,9 @@ pub(crate) struct DistillInput {
     /// 模型据此判断热度与开源字段，不许凭空编。
     #[serde(default)]
     pub extra_context: String,
+    /// 来源分类（资讯频道标签，如 无线电地图；空=未分类）。
+    #[serde(default)]
+    pub topic: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -690,6 +700,7 @@ mod tests {
             open_source: "https://github.com/foo/bar".into(),
             model_structure: "轻量复值输入层 + 通道注意力".into(),
             math_tools: "复数反向传播→不展开复数卷积的梯度推导".into(),
+            topic: "无线电地图".into(),
             created_at: 7,
             ..Default::default()
         };
@@ -702,6 +713,7 @@ mod tests {
         assert_eq!(stored.open_source, "https://github.com/foo/bar");
         assert_eq!(stored.model_structure, "轻量复值输入层 + 通道注意力");
         assert_eq!(stored.math_tools, "复数反向传播→不展开复数卷积的梯度推导");
+        assert_eq!(stored.topic, "无线电地图");
     }
 
     #[test]

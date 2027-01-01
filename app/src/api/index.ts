@@ -2338,6 +2338,8 @@ export interface IdeaCard {
   modelStructure: string;
   /** 用到的数学工具及其解决的难题（「工具→难题」）。 */
   mathTools: string;
+  /** 来源分类（资讯频道标签，空=未分类）。 */
+  topic: string;
   createdAt: number;
 }
 
@@ -2378,6 +2380,8 @@ export function distillIdea(input: {
   url?: string;
   /** 客观信号：HF 赞数 / GitHub 星数 / 摘要中的仓库链接，供模型判断热度与开源。 */
   extraContext?: string;
+  /** 来源分类（资讯频道标签，如 无线电地图），灵感库按此二次分类。 */
+  topic?: string;
 }): Promise<IdeaCard> {
   return invoke("distill_idea", {
     input: {
@@ -2386,6 +2390,7 @@ export function distillIdea(input: {
       sourceTitle: input.sourceTitle ?? "",
       url: input.url ?? "",
       extraContext: input.extraContext ?? "",
+      topic: input.topic ?? "",
     },
   });
 }

@@ -304,6 +304,7 @@ async function autoDistillPapers(feedPapers: FeedPaper[]) {
           sourceTitle: feedPaper.title,
           url,
           extraContext: context,
+          topic: active.value.label,
         });
         distilledIds.value = new Set([...distilledIds.value, id]);
         tally[card.problem] = (tally[card.problem] || 0) + 1;
@@ -327,7 +328,7 @@ async function distillOne(key: string, title: string, sourceText: string, url: s
   if (distillingId.value) return;
   distillingId.value = key;
   try {
-    const card = await distillIdea({ title, sourceText, sourceTitle: title, url, extraContext });
+    const card = await distillIdea({ title, sourceText, sourceTitle: title, url, extraContext, topic: active.value.label });
     distilledIds.value = new Set([...distilledIds.value, key]);
     importNote.value = `已提炼灵感卡片《${card.title.slice(0, 24)}》`;
   } catch (e) {
