@@ -50,6 +50,20 @@ describe("useLinkageStore", () => {
     expect(s.currentTime).toBe(0);
   });
 
+  it("bindIndex clears a stale playhead from the previous course", () => {
+    const s = useLinkageStore();
+    s.bindIndex(INDEX as never);
+    s.jumpTo("p03", 600, 45);
+    expect(s.currentEpisodeId).toBe("p03");
+    // 切到另一门课（如论文课程）：旧集号必须清掉，否则提问附带 unknown episode。
+    s.bindIndex({ episodes: [] } as never);
+    expect(s.currentEpisodeId).toBe("");
+    expect(s.currentTime).toBe(0);
+    expect(s.pdfPage).toBe(0);
+    expect(s.activeSection).toBe("");
+    expect(s.followSuspended).toBe(false);
+  });
+
   it("jumpTo sets episode, seeks time, and sets the PDF page from the segment", () => {
     const s = useLinkageStore();
     s.bindIndex(INDEX as never);

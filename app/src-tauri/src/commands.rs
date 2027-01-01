@@ -859,7 +859,8 @@ fn prepare_turn(state: &AppState, request: ChatRequest) -> Result<(String, ChatI
         None => None,
     };
     let playback_label = match request.playback.as_ref() {
-        Some(pb) => Some(state.playback_label(&pb.episode_id, pb.position_sec)?),
+        // 未知集号（如换课残留的播放头）降级为无标签，不让整轮提问失败。
+        Some(pb) => state.playback_label(&pb.episode_id, pb.position_sec).ok(),
         None => None,
     };
     // PR2: 长期记忆块 —— 统一内核入口 build_context。scope 只由本轮显式

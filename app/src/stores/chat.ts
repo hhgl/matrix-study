@@ -272,6 +272,8 @@ export const useChatStore = defineStore("chat", {
           );
         } catch (e) {
           // Context is best-effort; a transcript failure shouldn't block asking.
+          // 播放头也一并丢弃：集号失效（如换课残留）时后端会因 unknown episode 整轮失败。
+          playback = null;
           this.error = `转写获取失败(将不附带上下文): ${
             e instanceof Error ? e.message : String(e)
           }`;

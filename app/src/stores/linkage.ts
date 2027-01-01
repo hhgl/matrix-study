@@ -36,6 +36,13 @@ export const useLinkageStore = defineStore("linkage", {
   actions: {
     bindIndex(index: Index) {
       this.index = index;
+      // 换课程 = 播放头清零：旧课程的集在新课程的索引里不存在，
+      // 残留会让提问附带 unknown episode（用户 m55324 遇到 p05）。
+      this.currentEpisodeId = "";
+      this.currentTime = 0;
+      this.pdfPage = 0;
+      this.activeSection = "";
+      this.followSuspended = false;
     },
     /** Programmatic jump (clicking the index tree): sets episode/time and the
      *  matching PDF page, always resuming follow. */
