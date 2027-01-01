@@ -1769,11 +1769,9 @@ pub async fn fetch_feed(
 ) -> Result<Feed, String> {
     let max = max.clamp(1, 2000);
     let query = kind.query();
-    let sort = if matches!(kind, FeedKind::Latest(_) | FeedKind::Author(_)) {
-        "submittedDate"
-    } else {
-        "relevance"
-    };
+    // 统一按提交日期倒序（用户 m55221：资讯页最新在前）。相关性排序会让
+    // 旧高引论文压住新论文；前端列表与自动提炼都依赖这个顺序。
+    let sort = "submittedDate";
     let url = format!(
         "{API_URL}?search_query={}&sortBy={sort}&sortOrder=descending&max_results={max}",
         urlencode(&query)

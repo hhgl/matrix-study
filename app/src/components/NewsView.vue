@@ -140,9 +140,10 @@ async function load() {
     if (source.value === "arxiv") {
       const feed = await discoverPapers(queries.value[activeId.value] || active.value.query, "", PAGE);
       if (request !== `${activeId.value}:${source.value}`) return;
-      papers.value = feed.papers;
-      if (translateOn.value) void translateListing(feed.papers);
-      void autoDistillPapers(feed.papers);
+      // arXiv API 自带排序，但多关键词检索可能交叉返回；统一按提交日期倒序，最新在前。
+      papers.value = [...feed.papers].sort((a, b) => (b.published || "").localeCompare(a.published || ""));
+      if (translateOn.value) void translateListing(papers.value);
+      void autoDistillPapers(papers.value);
     } else {
       // GitHub/HN 的多词查询是 AND 语义，太严容易空：逐个短语（带引号）回退。
       let list: NewsItem[] = [];
